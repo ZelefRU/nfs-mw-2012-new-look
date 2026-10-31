@@ -3922,3 +3922,16 @@ Waiting for the user's screenshots of the current glitches.
 - NL_VERSION "2.0.0". Release notes with the new defaults and the known issues (the paint finish spreading to traffic
   cars pressed against the player's car; the grass's ripple, its sticking at the edges, blades on kerbs and paths).
 - Packaged: publish/release/NewLook_2.0.0(.zip); the repo copy, CHANGELOG, READMEs and the Nexus texts refreshed.
+
+## 2.0.0 (rebuild, 2026-11-01): every section off is the game alone again
+- The user at 5120x1440 (RTX 3080): 118 FPS without the mod, ~30 with it, ~90 with every section off. The log: with
+  all off, the grass still drew (1.6 ms of ours + its work in the game's G-buffer): Grass (261) was in no section's
+  kill list. Added to the kill lists: MATERIALS + Grass; REFLECTIONS + WaterReflect, CarCubeMiss, PaintFinish;
+  SUN & MOON + FarSunOurs; COLOUR + AeMode 0 and EyeAdapt 1 (the game's eye adaptation).
+- Why one section off saves little: our full-size sun pass runs while any of 11 sections is on (SecSunPass), and the
+  half-res pass while any of AO / sky occlusion / bounce / the shadow mask is; their cost goes only with the last.
+- The profile at 5120x1440 (day): ours 13.6 ms: half-res pass 3.0, reflections' rays 2.5, sun pass 2.3, grass 1.6,
+  shadow mask 1.0, refl. apply 0.9, air 0.8, look 0.7. Every pass scales with the pixels (3.6x 1080p's).
+- The new defaults (the user's values) are above Ultra in the costly ones: ShadowDistance 810 (Ultra 450),
+  ReflectionScale 100, SsrRay 380 (Ultra 250), BounceLight 4, ShadowFarBudget 400. Asked the user whether to ship
+  Quality High instead.
