@@ -3915,8 +3915,9 @@ Waiting for the user's screenshots of the current glitches.
 ## Release 2.0.0 (2026-11-01): the author's settings as the defaults
 - The defaults in the g_p table (newlook.cpp) are now the values in the author's NewLook.ini (130 changed), except the
   menu / test ones (MenuAdvanced, Sec*, SunPathDebug, SkyTest, PerfTest, CarTest, GrassDebug) and Grass (0: off).
-  WEATHER is on by default now (still marked experimental); the player's car gets the colour shift paint finish.
-- The included NewLook.ini: the author's, with Grass 0, the tests 0, Enabled 1 and ShowOverlay 1 (1.98's had
+  WEATHER is on by default now (still marked experimental). PaintFinish 0 (the author's 3 not taken: players keep the
+  car's own paint by default; the user's request after packaging).
+- The included NewLook.ini: the author's, with Grass 0, PaintFinish 0, the tests 0, Enabled 1 and ShowOverlay 1 (1.98's had
   Enabled=0: the mod was off after install until Y), SkyOvercastExpo (gone) dropped.
 - NL_VERSION "2.0.0". Release notes with the new defaults and the known issues (the paint finish spreading to traffic
   cars pressed against the player's car; the grass's ripple, its sticking at the edges, blades on kerbs and paths).

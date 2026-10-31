@@ -108,7 +108,7 @@ the real system D3D11 / DXGI, not ReShade's proxy.
 ## Known issues
 See [TODO.md](TODO.md). The main ones: far buildings' shadows can still pop or come in ragged where the shadow
 cascades meet; night cost with many lamps; the weather and the grass are not finished (the grass ripples a little,
-sticks at the edges at times and now and then grows on kerbs); the player's paint finish can spread to traffic cars
+sticks at the edges at times and now and then grows on kerbs); a paint finish, when on, can spread to traffic cars
 pressed against the player's car.
 
 ## Building from source

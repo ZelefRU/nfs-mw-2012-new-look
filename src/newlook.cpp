@@ -367,7 +367,7 @@ static Param g_p[] = {
     { "SkyProbeSpeed", "  their sky: how fast it follows (1 slow, 6 every face each frame)", 2.0f, 1.0f, 6.0f, 1.0f, 0 },
     { "CarCubeMiss", "Car paint: the city round it where a reflection leaves the screen", 1.0f, 0.0f, 1.0f, 0.05f, 0 },
     // 1.98c: finishes for the player's car's paint (our reflections' pass, on the paint mask: water.inc)
-    { "PaintFinish", "Player's car: paint finish", 3.0f, 0.0f, 8.0f, 1.0f, 0 },
+    { "PaintFinish", "Player's car: paint finish", 0.0f, 0.0f, 8.0f, 1.0f, 0 },
     { "PaintFinishStrength", "  its strength", 1.0f, 0.0f, 1.0f, 0.05f, 0 },
     { "PaintFinishHue", "  its colour (0: the car's own; then round the colour wheel)", 0.48f, 0.0f, 1.0f, 0.02f, 0 },
     { "PaintFinishBright", "  its colour's brightness, %", 63.0f, 1.0f, 150.0f, 1.0f, 0 },
