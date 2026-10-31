@@ -307,7 +307,7 @@ static Param g_p[] = {
     { "MenuAdvanced", "Menu", 0.0f, 0.0f, 1.0f, 1.0f, 0 },
     { "SecSunMoon", "Section: sun & moon", 1.0f, 0.0f, 1.0f, 1.0f, 0 },
     { "SecSky", "Section: sky & clouds", 1.0f, 0.0f, 1.0f, 1.0f, 0 },
-    { "SecWeather", "Section: weather", 1.0f, 0.0f, 1.0f, 1.0f, 0 },
+    { "SecWeather", "Section: weather", 0.0f, 0.0f, 1.0f, 1.0f, 0 },
     { "SecShadows", "Section: shadows", 1.0f, 0.0f, 1.0f, 1.0f, 0 },
     { "SecAO", "Section: ambient occlusion & bounce light", 1.0f, 0.0f, 1.0f, 1.0f, 0 },
     { "SecAir", "Section: air", 1.0f, 0.0f, 1.0f, 1.0f, 0 },

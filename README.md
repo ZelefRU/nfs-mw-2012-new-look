@@ -51,7 +51,7 @@ reflections, wet streets, volumetric clouds, street-lamp lights and haze, all tu
 - Grass on the city's lawns (MATERIALS, off by default: it costs). The lawns never get puddles, with the grass off too.
 - Storms and overcast: under a thick cloud deck the light comes from the clouds (grey, even, from above), not the sun.
 - Weather (rain by hand or by itself, weather kinds, falling rain, splashes, ripples, rain on the lens): in the menu's
-  WEATHER section, on by default, still being finished.
+  WEATHER section, **off** in the release while it is being finished.
 
 **Tools**
 - An in-game menu: a simple view (14 sections, each on / off with its main settings) and an advanced one (every

@@ -4,7 +4,7 @@ NewLook was called NFSLight up to 1.63.
 
 Newest first. Every entry is detailed in [docs/DEVLOG.md](docs/DEVLOG.md).
 
-- 2.0.0 (2026-11-01): release: the author's settings are the defaults (WEATHER on, grass off, the paint finish off), the mod on after install; green dots for what is new since 1.98, orange for the experimental parts; versions are MAJOR.MINOR.PATCH from now on ([docs/VERSIONING.md](docs/VERSIONING.md))
+- 2.0.0 (2026-11-01): release: the author's settings are the defaults (WEATHER, grass and the paint finish off), the mod on after install; green dots for what is new since 1.98, orange for the experimental parts; versions are MAJOR.MINOR.PATCH from now on ([docs/VERSIONING.md](docs/VERSIONING.md))
 - 2.0.0-dev.1 / dev.2 (2026-11-01): the split view shows the game's own picture on its left half again; grass also on the lawns with the dense green texture
 - 1.98c (31 test builds, 2026-10-29 .. 2026-11-01): our own eye adaptation; the river reflects the city; far mountains lit by our sun; paint finishes for the player's car; reflections only on the paint; solid grass (no see-through), twice as cheap, clean kerb edges, no "wave"; fixes: cars changing colour under an overcast sky, the bright outline round buildings, the dry square ahead of the car
 - 1.98a / 1.98b (2026-10-27): AMD: slow frames and a too bright sun from an extra 4096x4096 lit view; white stars round glints and green cars (invalid values)
