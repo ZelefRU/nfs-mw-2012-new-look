@@ -31,11 +31,11 @@ struct SecDef {
 };
 static const SecDef kSec[kSecN] = {
     { "SUN & MOON (time of day)", "our sun and moon cross the sky by a clock (shadows turn with them); off: the game's own sun loop",
-      { 135, 9, 14 }, { 0, 1, 0 }, 3, { 138, 139, 140 }, 3,
-      { H_CLOCK, 138, 139, 140, H_SUN, 141, 142, 136, 9, 148, 14, 143, H_NIGHT, 137, 144, 153, 154, 155, 146, 147, H_DEBUG, 145 }, 22 },
+      { 135, 9, 14 }, { 0, 1, 0 }, 3, { 135, 138, 139, 140 }, 4,   // (1.98b: the sun's path back as its own row: the game's / ours, for showing)
+      { 135, H_CLOCK, 138, 139, 140, H_SUN, 141, 142, 136, 9, 148, 14, 143, 282, H_NIGHT, 137, 144, 153, 154, 155, 146, 147, H_DEBUG, 145 }, 24 },   // (1.99: 270 CarTest out: a test)
     { "SKY & CLOUDS", "our sky: moving clouds with their shadows, the city's glow, stars; off: the game's sky (saves the cloud pass)",
       { 91 }, { 0 }, 1, { 103, 93, 104 }, 3,
-      { 103, 93, 100, 101, 102, 99, 236, 269, H_LOOK, 94, 95, 96, 97, 98, 92, H_QUAL, 104, 105, 256, 267 }, 20 },   // (1.98: SkyTest out of the menu: the pass profile only)
+      { 103, 93, 100, 101, 102, 99, 236, 269, 271, H_LOOK, 94, 95, 96, 97, 98, 279, 92, H_QUAL, 104, 105, 256, 267, 283 }, 23 },   // (1.98: SkyTest out of the menu: the pass profile only)
     { "WEATHER", "(experimental) weather that changes: rain, fog, clouds, roads getting wet and drying; off: as set by hand",
       { 208 }, { 0 }, 1, { 237, 211, 238 }, 3,
       { 237, 211, 238, 212, H_BYHAND, 209, 210, 216, H_GROUND, 213, 214, 215 }, 12 },
@@ -51,13 +51,13 @@ static const SecDef kSec[kSecN] = {
       { 16, 17, 70, 20, H_BYTIME, 149, 150, 151, 152, 18, 19, 69 }, 12 },
     { "REFLECTIONS", "real reflections (screen space) on wet roads, puddles, glossy floors, car paint; off: the game's own",
       { 64, 239, 173 }, { 0, 0, 0 }, 3, { 64, 67, 265 }, 3,
-      { 64, 67, 265, 66, 165, 166, 180, 227, 109, 239, 257, H_RSKY, 191, 193, 194, 192, H_NOISE, 173, 168, 170, 176, 171, 169, 172, 174 }, 25 },
+      { 64, 67, 265, 66, 165, 166, 180, 227, 109, 239, 257, 280, 281, 284, 285, 286, 287, 288, 289, H_RSKY, 191, 193, 194, 192, H_NOISE, 173, 168, 170, 176, 171, 169, 172, 174 }, 33 },
     { "WET ROADS & PUDDLES", "roads that stay wet after rain, puddles that mirror the street; off: dry (as the game's own wetness)",
       { 65, 167, 112, 177, 110 }, { 0, 0, 0, 0, 1 }, 5, { 65, 112, 177 }, 3,
       { 65, 167, 175, 110, H_PSMALL, 112, 182, 183, 184, H_PBIG, 177, 178, 179, 181 }, 14 },
     { "MATERIALS (relief, parallax, lighting)", "depth on roads and walls, small shadows in their bumps, the light model; off: flat as the game's",
       { 121, 125, 129, 132 }, { 0, 0, 0, 0 }, 4, { 129, 125, 121 }, 3,
-      { H_MODEL, 121, 122, 123, 124, 111, H_RELIEF, 125, 126, 127, 128, H_PARALLAX, 129, 130, 131, 132, 261, 262, 263, 264 }, 20 },
+      { H_MODEL, 121, 122, 123, 124, 111, H_RELIEF, 125, 126, 127, 128, H_PARALLAX, 129, 130, 131, 132, 261, 262, 263, 264, 291 }, 21 },   // (1.99: 290 GrassDebug out: a test)
     { "STREET LAMPS (night)", "the city's lamps light the streets at night, with shadows; off: the game's own baked light",
       { 26, 68 }, { 0, 0 }, 2, { 26, 39, 44 }, 3,
       { 26, 35, 28, 164, 44, 30, 68, 258, H_SHADOWS, 36, 37, 39, 40, 41, 42, 259, H_POSTS, 34, 33, 32, H_LGROUPS, 156, 157, 160, 158, 159, 161, 162, 163 }, 29 },
@@ -72,7 +72,7 @@ static const SecDef kSec[kSecN] = {
       { 222, 223, 224, 225, 231, 232 }, 6 },
     { "COLOUR (look)", "colour grading: exposure, contrast, a film look, bloom, sharpening; off: the game's colours",
       { 45 }, { 0 }, 1, { 61, 46, 47 }, 3,
-      { 61, H_LIGHT, 46, 268, 47, 106, 48, 49, H_COLOUR, 50, 51, 107, 108, 52, 53, 58, H_DETAIL, 54, 55, 56, H_LENSFX, 57, 59, 60, H_AA, 195, 196 }, 27 },
+      { 61, H_LIGHT, 46, 272, 268, 273, 274, 275, 276, 277, 47, 106, 48, 49, H_COLOUR, 50, 51, 107, 108, 52, 53, 58, H_DETAIL, 54, 55, 56, H_LENSFX, 57, 59, 60, H_AA, 195, 196 }, 33 },
 };
 static bool g_qbForceRain, g_qbHold;   // (bench.inc: the quick bench's rain (weather.inc), the sun path's guard held (sunshadow.inc))
 static float g_secKeep[kSecN][6];   // the player's values of a section's kill list while it is off

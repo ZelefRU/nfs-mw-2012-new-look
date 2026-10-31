@@ -3504,3 +3504,420 @@ Waiting for the user's screenshots of the current glitches.
   (Grass 0, SkyTest / PerfTest 0, SkyOvercastExpo line dropped; SecWeather 0 as he saved it), his lamps, zones,
   presets, templates, carlights. No FPS Unlock. um publish check: PASS. READMEs: only the version changed.
 - TODO: our own eye adaptation (the plan).
+- GitHub: repo refreshed (src with grass.inc, TODO, docs/DEVLOG, CHANGELOG 1.96i .. 1.98, READMEs: version, grass,
+  storm light), commit bbbd8c6 pushed to main (asked by the user). Texts: publish/github/release_1.98.md (EN, full),
+  publish/nexus/update_1.98.txt (EN + RU), description_en/ru "what's new", summary. The release zip rebuilt with the
+  repo's READMEs (1,723,572 bytes). MODLOG repaired first: the 1.98ab wait-and-copy (PowerShell Get-Content /
+  Set-Content) had re-encoded it (cp1251 read, UTF-8 BOM written): fixed by a cp1251 -> UTF-8 round trip
+  (MODLOG.md.mojibake.bak kept). Note: never rewrite MODLOG from PowerShell 5.1 without -Encoding UTF8.
+
+## 1.98 (rebuild, 2026-10-26): the sun's path back as its own menu row
+- The user: the row to switch the sun's path (the game's / ours), needed for showing it, was gone. It went in 1.96:
+  the SUN & MOON section switch took its place, but that also resets SunScale / SunWarmth. SunPath (135, label now
+  "Sun path": "the game's (a loop)" / "ours (by the clock)") is the first row of SUN & MOON again, simple and advanced.
+- The release zip rebuilt with this asi (still 1.98). Installed 23:27 (wait-and-copy).
+- The user's report of puddles flowing onto the car's top: put aside by the user (could not reproduce).
+
+## 1.98a (2026-10-27): a lit view of another shape left alone (an AMD player's slow frames and too bright sun)
+- The AMD player's log (RX 9060 XT, 1080p, a dxgi.dll proxy in the game folder): `sun passes/frame 2` always; the
+  game lit a 4096x4096 view too (frame map: `to view 4096x4096 1.34, 124` before its lighting). SunPassLocked only
+  skipped views smaller than the screen, so our passes ran on it as well, and the half-res / shadow mask / lamp tile
+  targets were made anew twice a frame (46 600 "half-res targets" lines, 960x540 <-> 2048x2048; resources made 2-3 ms
+  CPU, mod CPU 5 ms mean, 10.7 most; hitches ~100-130 ms all with our effects on). The profile's 6.45 ms "in the
+  game's draws and untimed" is this. The player also saw a sun far too bright.
+- Fix: a sun pass whose view is not of the screen's shape (2 %) is skipped (logged once); g_rtW/H only from the view
+  we light. The game's own 2x AA (same shape) still goes through. Not reproducible here (no such view on the 3080):
+  waiting for the player's new log (`sun passes/frame 1`, no repeated "half-res targets").
+- publish/release/NewLook_1.98a.zip (1.98 + this asi).
+
+## 1.98b (2026-10-27): no NaN / infinity out of the sun pass; our targets cleared when made (the AMD player's glare)
+- The player (1.98a: 55-60 FPS, sun passes/frame 1, the 4096x4096 view logged as left alone): by day a white star
+  round the car's glint, a car turned green, surfaces reflecting far too hard. Gone with MATERIALS off, and with the
+  lighting model back to the game's: the modern lighting (GGX / split sum) gives NaN or infinite values on AMD (NVIDIA
+  hides them), the game's bloom blows one pixel up into a star. Not seen here.
+- Out() (PS_Sun's one exit): S cleaned with max(S, 0) + min(S, 0) (D3D min / max return the other operand for a NaN)
+  and held to +-256, K to 0..16. Checked in the fxc assembly (O3): the min / max kept.
+- MakeRT clears each new target (AMD gives new textures old memory's contents).
+- Still to find: which term gives the NaN (debug views 34 sky reflected, 35 roughness on his PC).
+- publish/release/NewLook_1.98b.zip (asi + NewLook.hlsl).
+
+## 1.98c (2026-10-29): the cars' colours under a deck (a guard + what is in that buffer); the rectangle by the car
+- User (on 1.98): over cover 0.60 the cars change colour (traffic and the player's: a white car black with a red top
+  and cyan sides, a blue one with a red roof); and a light-blue rectangle on uneven ground ahead of the car, uphill.
+- The colours start where SkyDeckSunK drops below 1: KlBefore (1.98m/o) swaps the cars' paint / glass shaders'
+  KeyLightColour buffer for a copy (WeCbNow's CPU copy, KeyLightColour x k). Suspect: that buffer holds per-draw data
+  (or is bound by a range), the copy carries another draw's colours. 1.98c: the swap only where the game's buffer is
+  exactly the shader's cbuffer size and our copy as big; each shader's cbuffer and its variables logged once
+  ("game's glass / paint"), and each buffer's size once. If the colours stay, the log says what to look at next.
+- The rectangle: not ours by the shape (UnderPlayer is rounded and soft). Suspect the game's car blob shadow decal
+  (blobbyShadowOpacity) writing gloss / spec into the G-buffer, the modern lighting's sky reflection (envS) then shows
+  its quad. To check with debug views 34 / 25 / 26 and the lighting model off.
+- 1.98c, the colours (user's tests): not KlBefore. Gone with REFLECTIONS off, weaker with less SSR, gone with
+  "our sky where the screen has none" off: PanoSky. Its probe match took the seen sky's ratio to the probe per channel
+  (clamp 0.02 .. 1 each): under a deck a grey seen sky over a probe of another hue made a red / cyan sky in the paint.
+  Now the channels' ratios held within 0.7 .. 1.4 of the brightness's ratio, and the reflected sky greyed by SunDeck
+  (as the sky itself under a deck). Shader only (Shift+P).
+- 1.98c: the KlBefore buffer guard and its logs taken out again (not the cause; a GetDesc a draw). The PanoSky change
+  only "a little better" (user): the colour is in the reflections but not only the off-screen sky's; next: views 30 /
+  28 on a tinted car and the off-screen sky's source 1 / 2 / 3.
+- 1.98c, the colours again (user: not the reflections after all; by day only, a red car teal, a white one black, with
+  REFLECTIONS off too; linked to the cloud shadows and to SkyViews): the cars' own sun was taken out twice. KlBefore
+  scales KeyLightColour (k = the cloud shadow at the camera x the deck's) in the cars' shaders, in the main view too for
+  the ones that are not the deferred sun; drawn before our sun pass, that light is in dest, and PS_Sun then takes out the
+  game's sun in full (sunOrig x K) and adds ours: below 0 per channel (the hue inverted). Now in the main view KlBefore
+  only after our sun pass of the frame (g_frameSun > 0): the glass drawn after it still loses its glint.
+- The views' list (U) and the title line show each view's number (the user).
+- 1.98c, the colours, third try (the KlBefore order alone did not do it; view 7 on the car: the game's sun as sunOrig
+  bright on a silver car where the frame had far less): on cars (carK) the sun no longer replaced by subtraction. The
+  pixel x (sky + ours) / (sky + the game's) by brightness (sky = the game's cube term, 4 c^2 D.w (1 - F0) albedo),
+  clamped 0 .. 1.5, plus the rest (bounce, lamps, envS); lerped in by carK. Cannot go below 0. All four PS_Sun variants
+  compile (ps_4_0). The KlBefore change kept (dest then holds the car's full game sun, scaled once by the ratio).
+- 1.98c, the cars' ratio did not do it either (a white car orange and black, a van orange). Tests for one run:
+  CarTest (270, SUN & MOON's debug group; out before a release): 1 KlBefore off, 2 CrBefore off (the game's cube),
+  3 SkyReflBefore off, 4 GfBefore off, 5 PS_Sun's old sun on cars, 6 no sky light change (ambD 0), 7 car pixels left as
+  the game drew them. Views 39 the cars found (OnCar), 40 the sun: red the game's taken out, green ours (x4), 41 the
+  cars' ratio (0.5 grey = 1).
+
+- 1.98c (cars under a full deck): CarTest 6 (ambD off) cured it; view 39 showed OnCar found no car by day. Cause: 1.98j
+  stopped CarAfterDraw in full day, so the traffic's boxes (RC, RN1.z) were empty and ambD's (1 - carK) never held.
+  carlights.inc: by day the CPU's staging capture kept (every other frame, big parts only), the GPU list (lamps) still off.
+- User: still there (view 39: no car red, the player's either); only near the player (the near cars' full shader with
+  their own cube; far ones drawn simpler). OnCar fails in PS_Sun for every car (cause unknown yet). Guard now also by
+  paint: paintG = saturate((Lum(Sp) - 0.1) * 5) (view 26: paint bright), ambD x (1 - max(carK, paintG)). View 39: red =
+  OnCar, green = paint.
+- Paint guard reverted (it caught road marks, windows, wet spots; missed matte paint after a respray). View 39 with box
+  diagnostics: no squares, no blue: the shader gets no car boxes at all (OnCar dead in PS_Sun; still to find).
+- User: fix the approach, not exceptions. Deck light now a ratio in K: fA = lerp(1, clamp(ovUp x eO(n.y) / cube(n)^2,
+  0.2, 2.5), dkA); K x= fA; ambD / ambG / kD gone (both returns). The game's own sky light scaled, whatever its cube:
+  cannot go below 0. Backup NewLook_v198c_additive.hlsl.bak. Shader only (asi unchanged).
+- User: colours fixed by the ratio; the cars too dark under the deck; CarTest 1 (KlBefore off) brings their sheen back
+  but peach (the game's warm KeyLightColour). KlBefore: kl = kl x k + (1 - k) x Lum(kl) x 0.3 x grey (0.95, 0.99, 1.04)
+  instead of kl x k (0 under a deck).
+- ROOT CAUSE of OnCar = 0: no "car boxes" / "rain map" lines in the log: g_rainCb (b13) was made only in RainEnsure,
+  reached only from RainAfterDraw, which returns with wetness (P_SSR+1) 0 (WEATHER off). RainFrame returned at once:
+  no car boxes, no player car (RC, RN4.w, RP) for any shader. rain.inc: RainFrame makes the cb itself (logged once),
+  RainEnsure only if not made; RainBind calls RainFrame first. The car paths (OnCar, ratio path, UnderPlayer, ...)
+  now live with WEATHER off: watch for side effects.
+- User: OnCar works (view 39 red), but 1 box only (log: tracked cars 19, boxes 1): CarsRead was called only from the
+  lamps' upload (night): RainFrame calls it too. Peach = fA per channel on cars (grey / blue clear cube): fA x (1 - carK).
+- User wants the game's eye adaptation fully off (EyeAdapt 0 still drifts: = its ~20 s average) and our own. Plan pending.
+- User (boxes live): near parked cars missed (by day big parts only: near LODs split under 2.5 m: removed); a band at
+  the sills (OnCar from 0.3 m): OnCarLow(world, ny): -0.1..0.3 m, |lx| < 1.25, not facing up (gN, else n); the detected
+  cars' colours odd: the car ratio path (carM) off by default (CarTest 5 = on now); fA on cars by luminance only.
+- User: the cars fine now. Asked: a switch for the cars' care -> CarCare (271, SKY & CLOUDS after 269, red dot; P34.w:
+  carK x 0 when off). The pink on the world (absent with CarTest 6): fA's colour per channel boosted the warm left in a
+  pixel: fA = clamp(Lum ratio, 0.2, 1.25) x (its chroma held to +-10%, unit luminance); cars chroma 1.
+- User: CarCare on/off hardly seen, slightly worse on; off +4 FPS (65 -> 69). CarCare default 0; off: by day no traffic
+  capture (as 1.98j; view 39 still captures), the shader's OnCar / OnCarLow skipped ([branch] on P34.w or view 39).
+  Kept: the b13 fix (the player's car for drops, UnderPlayer, history; the traffic for the lamps at night), the ratio.
+- User: CarCare off by default, keep the tracking code. Go for our own eye adaptation with settings.
+- autoexpo.inc (new, included after grass.inc): GPU only. At the game's first tone-mapping draw (ExpoGrab, views 0/1/24)
+  with AeMode 1: a 2x1 pass (MRT: state R32G32B32A32 ping-pong + out in the game's format group) meters g_sceneSrv (our
+  HDR scene: 32 x 18 Loads, centre-weighted, top 35% x 0.4, then clipped to +-1.5 EV of the mean), k = the game's key
+  (its log2 exposure + metered, ~10 s), anc = a clear day's metered level (learned in full day, deck < 0.2, ~60 s;
+  read back every 30 frames into AeAnchor 278 -> ini), target = k - (s m + (1 - s) anc) + EV (day/night by g_nightF +
+  deck EV x SkyDeck()); to brighter tau 3 s / speed, to darker 1 s / speed; out = the game's 4 channels x 2^(ours -
+  its). Copied into its 1x1 (CopySubresourceRegion), its own value kept in g_eaSave and put back after (1.98aa).
+  Falls back to ExpoAdapt when not made / no scene SRV. g_eaSave / g_eaRestore moved to autoexpo.inc.
+- Params 272 AeMode (1), 273 AeStrength (0.5), 274 AeSpeed (1), 275 AeDayEV (0), 276 AeNightEV (+1), 277 AeDeckEV (0),
+  278 AeAnchor (hidden, learned). COLOUR > light: 272 before 268, then 273-277; red dots. Menu: 272 shows the scene vs a
+  clear day and ours vs the game's; 268 "(the game's only)" with ours.
+- User: blinks and brightness wandering in a storm. Log: the game's value as read by our pass jumped 2.0 / 11.5 / 5.2
+  (still scene); k (learned from it) wandered; startup ours 0.000 for ~30 s (k from a 0 read). Also 1.98aa's restore
+  after the FIRST tone draw left every later reader in the frame with the game's jumping value.
+  Key fixed -2.95 (log: clear day 2.0 @ -3.9 EV, storm 11.5 @ -6.5 EV: both -2.95); ours copied in before EVERY
+  HDRToneMapping draw (ExpoGrab: ours bypasses the once-a-frame guard; AeRun computes once a frame, then copies);
+  nothing put back (ours never reads the game's). AeAnchor default -3.8, used at once (no first-frame learning).
+  The user's ini AeAnchor set to -3.6 (the learned value in the log; backup NewLook.ini.bak_ae).
+
+### 1.98c: the game's own cloud layers, the bright outline round the city (2026-10-29)
+- The game's 4 cloud layers (dark streaks among ours) now x SkyGameLayers (param 279, SKY & CLOUDS, default 0: none; SK12.w).
+  The sky gradient, sun glow and the rest of the vanilla sky are untouched.
+- The 1 px bright outline round buildings against a storm sky: hidden-by-the-city quarter-size pixels were marked "no cloud"
+  (transmittance 1), and the sky's Catmull-Rom upsample (reaching 2 px out) mixed that clear sky into the sky pixels next to
+  the city. clouds(): a pixel now counts as hidden only if nothing of the sky lies within 3 quarter-size pixels round it
+  (8 more depth taps), so the edge ones are marched for real.
+
+### 1.98c: the water's sky, its shimmer, the far mountains (2026-10-29)
+- User: the river's reflections too contrasty and saturated, twitching, no screen-space reflections; the far mountain
+  not taking our look (lit, hazy in a storm).
+- The river PS (SHADERS1: RiverFloor / Surf textures) reflects the car's cube (ReflectionTextureSampler, t7) x the sky cube
+  (cubeSkyReflectionSampler, t8) decoded as t8^2 x 4. The game fills that 128^2 cube with a variant of its sky shader
+  ending in sqrt(sky x 0.25). Ours replaced all 3 variants and wrote linear values: the water squared our sky.
+  SkyNoteGame finds the variant by a sqrt opcode (75) in its SHDR chunk (tested on the 3 blobs: only it); main()
+  compiled once more with SKY_SQRT (SKY_OUT: sqrt(max(c,0) x 0.25)), g_skyPSk[2], bound for it in SkySubstitute.
+- The reflections' views (SkyViews 2, no history) and the probe: SK8.y (the march's start) 0: the same dither every
+  frame (it shimmered there, a new one each frame).
+- The far backdrop PS (diffuse x (KeyLightColour x v3.w + ambient) + cube reflection x SkyReflectionAverage*, the fog
+  from GradientTextureA, SunCoronaDirection; no shadow map): KlNote marks it (KlSh.bd): its fog in g_gf (grey under
+  a deck), its KeyLightColour x g_klK as the glass (KlScale); in SkyReflBefore, since its gGlobalCB is the one the
+  reflections' tint swaps (KlBefore skips that slot). Cache version includes g_klVer.
+- Not done: SSR on the water (it is forward, after our passes; would need a water mask from a re-draw).
+
+### 1.98c: our reflections on the river; the far mountains by our sun (2026-10-29)
+- User (after the sqrt fix): the mountain's light follows the game's sun, not ours; the water still twitches, no SSR.
+- The backdrop PS's v3.w is the VS's N.L by the game's key light. water.inc: PS_Backdrop, a copy of it (signature
+  checked against the game's with fxc) with nl = saturate(dot(normalize(v4), -our sun)) (b12 BD0: g_sunOurs, on while
+  our sun is up; else the game's v3.w). Swapped in BeforeDraw (BdBefore, after the cb swaps: they still apply),
+  put back in AfterDraw. KlNote collects the backdrop PSs (g_bdPS). FarSunOurs (282, SUN & MOON).
+- The river: its VS (found by the PS's signature: TEXCOORD6 in o4.z) gives o5 = ViewPosition - point. After each
+  river draw in the main view: the same draw (Replay) into our R16G16B16A16F target (cleared at the frame's first),
+  depth LESS_EQUAL, no write, PS_WaterMask: n from the two normal-map layers (t5/s0, as the game's) via TEXCOORD7..9,
+  w = length(TEXCOORD5). t91 + P35 (LightCB grows by 16 bytes) in the air pass.
+- PS_SSR / PS_SSRApply: where the target has water, the point is moved to its distance (dd scaled), gN up, standing
+  water (wet, puddle, pWater 1, gloss 0.97), no paint, no edge test, n = lerp(up, its normal, WaterRipple).
+  Apply: o.c x WaterReflect, o.k = 1 - F x vis: ours replaces that share of the game's (its car-cube reflection).
+- WaterReflect (280, 1), WaterRipple (281, 0.35) in REFLECTIONS; red dots.
+- Not verified in game yet.
+
+### 1.98c: the reflections' sky probe faster; the game's sun / moon out of its reflections (2026-10-29)
+- User: the river's reflection now works (FPS 87 / 77 / 65: no SSR + no clouds in the game's views / SSR, SkyViews 1 /
+  SSR, SkyViews 2). The twitch is the reflections' sky: SkyViews 1 (the probe, with our clouds) updates slowly
+  (a face every 4th frame, blended 0.25), SkyViews 2 (a march per view) is heavy and noisy. Wants 1 but 4-6x faster.
+  Also: the game's sun and moon in the water where ours are not.
+- SkyProbeSpeed (283, 1..6, SKY & CLOUDS after SkyViews): 1 as before; 2 a face every 2nd frame (blend 0.35); 3 every
+  frame (0.5); 4 two faces a frame (0.6); 5 three (0.75); 6 all six each frame (1, no blend).
+- KlVfxSkip: the game's effects with gVfxConstants + TonemapSampler (its sun / moon sprites) left out of its
+  reflections' views while our sun is on too (before: only under our clouds).
+- main(), the probe path (SkyViews 1 in the game's views): + our sun's disc (as the main view's), x the deck's factor;
+  SK9.z there x g_csSunHere (our clouds between the camera and the sun). The probe already has our moon.
+
+### 1.98c: SkyViews two modes; the game's moon out of its reflections; the car's cube for paint's misses (2026-10-29)
+- User: the probe speed works. Wants SkyViews' 3rd mode (a march per view) gone: "the game's (default)" / "ours".
+  The moon still in the water (from the game's reflection, not ours). Clouds in the car's paint beside a wall.
+- SkyViews 0..1 (2 read as 1); menu text.
+- SunSpriteSkip: the game's sun / moon sprite (g_flareSh[6], [7]) left out of every view but the main one while our
+  sun is on (the main one: as before, by its occlusion texture).
+- CrBefore: the game's own car cube (a render target: the 512^2 view round the player's car) kept (g_carCubeSrv);
+  t92 + P36 (LightCB +16 bytes) in the air pass. SsrRay: a paint pixel's miss (off the screen / the sky) takes that
+  cube along the ray (mip (1 - gloss) x 6) instead of the panorama, x CarCubeMiss (284, REFLECTIONS, 1).
+- Build note: a failed build once still copied the old .asi with the new .hlsl (21:55:43); rebuilt and installed
+  the pair at 21:55:57. The install step now copies only when build.bat exits 0.
+
+- 1.98c fix: CarCubeMiss was put before SkyProbeSpeed in the table: 283 / 284 swapped (the paint setting showed under SKY
+  and moved the probe's speed; the probe's speed, up to 6, went in as the cube's amount: overdone). Order fixed (283
+  SkyProbeSpeed, 284 CarCubeMiss); the ini is by name. Installed 22:08.
+
+- 1.98c (fix): KlVfxSkip went back to its 1.98o rule (only while the deck hides the sun). The 1.98c widening (any time our sun was on) also dropped the game's light sprites and coronas from its reflection views, so at night the car cube lost the city lights and the paint looked flat/matte (user screenshots). The sun and moon sprites are still left out by SunSpriteSkip.
+- 1.98c: CarPaintReflections (109) seemed to do nothing (user). Cause: above 1 it only scaled the clear coat's Fresnel (4% face on) by up to 1.5x. Now between 1 and 2 it raises the coat's face-on reflectance from 4% to 30% (a mirror-like look for shots); at 1 or below nothing changes. Red dot added (kNewParams).
+- 1.98c: the player's car paint got no SSR on a white 918 (rims and lamps did): PaintOf needs specular luminance over 0.1, and that paint's G-buffer specular is darker. New PlayerPaint(world, alb) in NewLook.hlsl: on the player's car (OnPlayer), from 0.5-0.7 m over its place up, lower only where the albedo is light (no tyres or dark plastic), times CarPaintReflections; max with PaintOf in PS_SSR (SsrRay) and PS_SSRApply. Both compile (fxc ps_4_0). User note: CarCubeMiss shows in the menu by its label, not its name.
+- 1.98c: the cars' paint mask (water.inc), replacing PlayerPaint. By place it put the mirror onto the 918's rims, tyres, brakes and driver (user screenshots). The game's car PSs (CrumpleTextureSampler) split into paint (PbrPaintClearcoatSettings, PbrPaintDiffuseColour...) and other materials (PbrMaterialRoughness, Scuff...: rims, tyres, plastics). PaintNote (from SkyReflNote) lists the paint PSs. PaintAfterDraw replays each of their G-buffer draws in the main view (rt[2] bound) with PS_PaintMask (SV_Position only: the car PSs' input starts with it) into an R8 target, depth LESS_EQUAL, no write, cleared once a frame. t93 / P36.z. PaintAt() in NewLook.hlsl: the mask x CarPaintReflections, else PaintOf as before.
+- 1.98c: paint finishes for the player's car (user request), params 285 PaintFinish (0 the game's, 1 pearl, 2 colour shift, 3 candy, 4 chrome), 286 PaintFinishStrength (0.7), 287 PaintFinishHue (0: the car's own). P37 in LightCB. Applied in PS_SSRApply on the paint mask x OnPlayer, through the dual-source blend: frame x k + add (k recolours the lit paint, add = our reflection tinted). Pearl: a pastel hue sheen turning with the angle; colour shift: the hue turns 0.4 of the wheel from face-on to grazing; candy: own/hue colour squared, darker at grazing, tinted reflections; chrome: frame x 0.08 + the reflection. REFLECTIONS menu, red dots. Untested in game at build time.
+- 1.98c: paint mask fixes and finish colour UI (user screenshots).
+  - Reflections through walls: a car drawn before a wall left its mask behind the wall. The mask is now R32F with the paint's depth (PS_PaintMask returns pos.z). PaintAt(uv, Sp, t1, dist) takes it only where its distance matches this pixel's (1% + 3 cm).
+  - The finish skipped the sills: OnPlayer starts 0.2 m up. New OnPlayerBody (down to -0.4 m) for the finish; the mask already limits it to paint.
+  - New 288 PaintFinishBright (1, 0.1..1.5) and 289 PaintFinishSat (1, 0..1). P38 in LightCB. FinishTint() applies them to the finish's colours.
+  - Menu: MLine.bar draws a colour strip under 287/288/289 (the hue wheel, with a grey piece for 0 = the car's own; brightness; saturation) with a white arrow at the value. Shown in the advanced menu while a finish is on. GDI DIB pixels written directly; the text hash includes the three values.
+- 1.98c: more paint finishes (user request). PaintFinish (285) is now 0..8: 0 the game's, 1 colour (plain recolour), 2 pearl, 3 colour shift, 4 candy, 5 chrome, 6 satin, 7 matte, 8 matte metallic.
+  - Earlier numbers shifted by one; the ini stores the number.
+  - The player's paint is told in the mask: PaintIsPlayer reads the draw's world matrix through DrawVs/WeCbNow and checks it is within 3.5 m (+ speed) of g_playerMat, as CarMapRecord does. Those draws write -pos.z (PS_PaintMaskP). P36.w says so; the shader then uses the sign instead of the box.
+  - Matte kinds work in the G-buffer itself. Right after each player paint draw, PS_PaintMatte replays it with a blend of dest x blend factor: target 0 alpha (gloss) x 0.75 / 0.4 / 0.55, target 3 rgb (the game's baked clear-coat and env reflection, sqrt-coded) x sqrt(0.5 / 0.1 / 0.25), all lerped by strength.
+  - In PS_SSRApply our reflection on that paint is cut by 50 / 90 / 75 %. The colour kinds recolour through k = own/base. Matte metallic gets a soft bright edge.
+- 1.98c: the finish's colour moved into the G-buffer (user screenshots).
+  - The problem: the car's mirror image in puddles kept its old colour, because SSR reads the frame before our recolour. The plate and badges were recoloured too.
+  - Now, right after each player paint draw, PS_PaintColour replays it into target 1 (albedo, sqrt-coded) with SRC_ALPHA / INV_SRC_ALPHA, writing the finish colour.
+  - Alpha = 1 - the paint PS's diffuse texture alpha. The game lerps the paint colour to that texture by its alpha (decals, plate, badges, livery), so decals are kept. Variants without a t0/s0 DiffuseTextureSampler use PS_PaintColourN.
+  - The colour: the hue's (x 0.8), or with hue 0 the paint's own PbrPaintDiffuseColour, read through WeCbNow at the slot and offset found by reflection in PaintNote. Then saturation and brightness are applied (PaintTarget).
+  - PaintFinish in NewLook.hlsl no longer recolours the frame (base = the new albedo).
+  - Brightness (288) is now a percentage: 1..150, step 1, default 100. The user's ini 0.2 became 20.
+- 1.98c: a dry square of road in front of the player's car again (user screenshot, view 39: the box reached past the nose). The wet ground's car test is now OnCarWet(world, ny): the height is measured along the car's own up (cross of its axes), so a slope or a pitched car no longer lifts the road ahead over 0.3 m. Up-facing surfaces count as the car only from 0.5 m (bonnet and roof are higher). Used by PS_SSR and PS_SSRApply's wetness; OnCar is unchanged elsewhere.
+- 1.98c: the finishes' colour by angle moved into the G-buffer: it was put over the game's tyre smoke (user screenshot), since PS_SSRApply runs after the effects when ReflEarly (180) is off.
+  - PS_PaintColour / N compute it (PFinish in water.inc), with cb b13 = 3 float4s. Inputs used: TEXCOORD0 (view vector) and TEXCOORD1 (the surface normal), as the paint PSs' Fresnel uses them.
+  - Pearl: pastel tint; colour shift: hue by angle; candy: deeper, darker edges; chrome: dark base; matte metallic: bright edge.
+  - PS_SSRApply keeps only their tinted reflections (add). The SSR reflections themselves still go over smoke unless 180 is on.
+  - TODO: the finish reaches traffic cars pressed against the player's car (kept, the user likes it).
+- 1.98c: the user's pass profile (2026-10-31 21:33, 2560x1440, no traffic note):
+  - Day: NewLook 8.35 ms (the game alone 6.07); night 9.25 (6.57). For comparison, 1.98i without traffic: 7.59 / 9.42; 1.98h: 7.20 / 8.86.
+  - The day growth is the grass: 2.46 ms in its pass, 1.56 ms frame by day, 1.77 at night. The user's ini has GrassDist 100 (default 18) and GrassDensity 5 (default 1); 1.97's log had 0.57-0.89 ms at the defaults. Without it, day ~6.8: cheaper than before.
+  - Reflections 1.85 / 1.67 (unchanged). Lamps 2.11 at night at half res (1.98c-old full res: 5.22). Relief 0.45 / 0.56 (was 1.12 / 0.60). Our sky ~0.9 day / 0.56 night in the frame. The new paint mask and finish replays are not timed: "in the game's draws and untimed" is -0.62 / -1.05, so no sign of a cost.
+- 1.98c: the pass profile's results in the menu. The user: after the full profile the menu said nothing (only Shift+B single-setting and Ctrl+B section results were shown).
+  - PpReport stores each real setting's (not useAlt) whole-frame saving per scene in g_ppCost[p][day/night] with its error.
+  - BuildMenu adds "costs: day X ms night Y ms" (~0 within 1.5 x the error; red over 1 ms) to the setting's row.
+  - Held until the game closes (not saved).
+- TODO: tyre smoke plan (user request).
+- 1.98c: the grass cheaper (the user: "strongly optimise it without losing quality"; the log at 100 m / density 5: grass 3.4-5.0 ms over lawns, 394805 clumps a frame).
+  - All N x N cells of every ring were drawn, each vertex of each blade fetching the map, the depth, the mask. Two thirds were behind the camera or outside their ring.
+  - GrassTiles (CPU): each ring's cells in tiles of 8 x 8. A tile is kept if it lies within the ring (handover start .. outer edge, plus the clumps' reach) and not wholly outside the view (all 8 corners outside one clip plane; its height taken as 60 m under the eye to 15 over).
+  - The kept tiles go into one dynamic per-instance buffer (R16G16_UINT, step 64; one ring's from its byte offset). vsBlade: cell = base + tile * 8 + (inst & 7, inst >> 3 & 7).
+  - Blades indexed (DrawIndexedInstanced): a near blade's 3 triangles share its 5 corners (9 vertex shader runs before); the far ones 3 (from index 63).
+  - The look is unchanged.
+  - Profiler: PR_GRASSMAP "grass map (in grass)" (the scatter, the history, the mips) apart.
+  - Log: "N clumps last frame (tiles drawn of all)".
+  - Builds; the grass shaders compile with fxc. Backups *_v198c15. Installed 21:54 (the game closed).
+- The user: the shadows and puddles show "through" the grass, as if it were transparent. Not found in the code. The blades write the G-buffer and depth before the game's lighting; lawns have no puddles; their shadows are the ground's at their height.
+  - Candidates:
+    - the far rings are sparse: coverage relative to the first ring 57 / 34 / 18 / 7 % (blades a clump x width / cell area), so at 40-100 m the ground shows between them;
+    - the blades' colour and baked light are the ground's at mip 2-4 (1.6-6 m at a 202 m map): whatever is on the ground is on them, blurred.
+  - Asked for a screenshot (Grass 1 / 0).
+- 1.98c (grass, after the user's screenshots: blades see-through above a line on the screen where the ground behind them stops being lawn; the road's puddle reflections and the pink car's paint on them; view 31's map lawn (red) a blob spreading onto the car and to the screen's edges; on a sloped lawn a staircase of squares).
+  - Its cause, from the log: "the depth read is not the depth the blades write". The game's lighting and all our passes read a depth texture the game copied before the blades. Everything after the G-buffer lit, shadowed and reflected the blades as what stood behind them.
+  - GrassDepthOut: after the blades, the depth they wrote (the DSV's texture) is copied over the depth read (CopyResource) when size, mips, samples and format match. Both formats and the outcome are logged once ("grass: the depth read WxH format ..."). Explains the TODO's open items too (a puddle and the car through the blades).
+  - SoftGroundW (the lawn by the map from above): the map's first level filtered (the 2nd where the first saw nothing), lawn ratio smoothstep 0.6..0.85, only -0.4..+0.3 m round the ground. Its 3rd level and up to 1.3 m over the ground had made it a blob 1.5-6 m round the lawns at 100 m. The blades are the screen test's now.
+  - The blades' foot height: the map filtered between texels at its level (SampleLevel A, x / z). Load stood them in steps of a texel (0.4 m at 100 m) on slopes.
+  - Tiles: their height range is 6 m + 30 % of the distance under the eye to 3 m + 20 % over it. Only 3235 of 6480 tiles were culled with 60 m / 15 m.
+  - The map's scatter: every 4th pixel each way, from a corner turning over 4 frames (WND.zw). The even pixels are covered in 4 frames and the map keeps them; the map was 0.7-1.2 ms. The user's log 1.98c15: grass 1.6-2.8 ms with the map 0.7-1.2 (was 3.4-5.0).
+  - Builds; the grass shaders and PS_SSRApply / PS_SSR / PS_WetGlossMul compile with fxc. Backups *_v198c16. Installed 22:04.
+- 1.98c: the user after GrassDepthOut (its log: format 44 both, "the blades' copied over it"): still see-through (the car and the sky through the blades), still the staircase (a square notch at the lawn's edge).
+  - So the blades were drawn too late. At the sun draw the game had already put the sky, the baked light and the cars' reflections into the picture behind them, and the sun's light was added on top.
+  - GrassEarly (BeforeDraw, first): after the main G-buffer's terrain draw, the first draw whose RTV 0 is not a G-buffer target and whose PS reads the depth read or a G-buffer target (by resource) gets the blades first. GrassBeforeSun only draws them if that never happened.
+  - Logged every 20 s: "drawn N times at the G-buffer's end, M at the sun draw".
+  - The grass share: the terrain's mask sampled by our linear wrap sampler at s15 (saved and restored around the replay), not the game's (its squares: the grass in steps).
+  - Builds. Backups *_v198c17. Installed 22:11.
+- 1.98c: the user: "drawn 1168 times at the G-buffer's end, 0 at the sun draw", every problem the same. So neither the depth copy nor drawing at the G-buffer's end is the cause of the see-through.
+  - Diagnostics (grass.inc GrassDiagSrvs, every 30 s): the textures (t0..15) and targets (o0..7, depth) bound at:
+    - the G-buffer's terrain draw (before ours);
+    - the draw the blades now go before;
+    - the sun draw.
+    Each with its size, format, and which of ours it is (G0..G3, DSV, depth read). The frames counted in the "drawn" line (the blades may be missing on some).
+  - Staircase: a seen foot takes the grass share from the screen mask at its pixel. The map's texel at the first level with data (0.4-1.6 m at 100 m; coarser since the scatter is a quarter a frame) set the share: squares.
+  - Builds; vsBlade compiles. Installing when the game closes.
+- 1.98c: the user's diag lines and views.
+  - The G-buffer is the 4 targets (f27) + the DSV (f44). The blades go before the sun draw itself (deferred_* shader: reads the depth read, G0..G3; writes the picture, 2560x1440 f1). So the lighting reads our blades.
+  - View 7 (the game's sun light) still shows the background through the blades.
+  - So the picture already held, before the sun draw, what the game drew there by the depth without the blades: the sky, the roads' and the cars' reflections. The sun's light is added on top.
+  - psClear (vsFull): before the sun draw, the picture (the sun draw's target, at the frame's size) is cleared to 0 where a blade is. A blade's pixel: the mask's x = 1 and its depth changed from the copy before the blades (g_grassMaskB). Logged twice ("the picture under the blades cleared / not cleared").
+  - Builds; psClear compiles. Backup grass_v198c18.inc.bak.
+- 1.98c: the user after psClear: "the picture under the blades cleared" logged, nothing changed; asked for every debug and check.
+  - Found: view 7 is ours (sunOrig = U * gOrig * F from the G-buffer in PS_Sun), not the game's picture. Its blades see-through too, so even our sun pass's inputs mix them with the background.
+  - The order: the game's sun draw, then our SunPass in AfterDraw.
+  - GrassDebug (290, MATERIALS after the grass's settings; red dot):
+    - 1: the blades magenta in the G-buffer (vsBlade, WND.z).
+    - 2-5: the picture copied after the blades and the clear / after the game's sun draw / after our sun pass / after the air, put back (CopyResource) before the game's final draw.
+    - 6 / 7: the albedo target copied right after the blades / at the game's sun draw, drawn into the picture (rgb^2 x 2) before the final draw.
+  - Log (20 s): the game's sun draws, its draws into the G-buffer after the blades (and the first one's PS), the frames.
+  - Diag every 30 s while the debug is on: the final draw's textures and targets.
+  - Builds; vsBlade and the show PS compile. Backups *_v198c19.
+
+- 1.98c grass see-through, round 2 (user test of the debug):
+  - Mode 1 (blades magenta, normal up, alphas 1) gave solid blades; modes 2-7 changed nothing. So the blades' coverage, depth and timing are right: the see-through comes from the VALUES they write (copied from the ground's map).
+  - Modes 2-7 showed nothing because the game's final draw (DOF, g_DOF_True_K4K) reads its own 2560x1440 f9 copy of the picture (f1), made earlier: the snapshot put back at the final draw was never seen.
+  - What the channels are (from our PS_Sun): G1.a = the game's AO / sun term (F = 1-(1-D.w)*0.8, the sky light x D.w); G3.rgb = the additive buffer (added squared); G3.a = the material flag (> 0.992: Ashikhmin); G0.w = gloss (power = 2^(11-11w)).
+  - GrassDebug 290 now 0-14: 1 all magenta; 2 albedo magenta; 3 additive G3 magenta; 4 no additive; 5 normal up; 6 both alphas 1; 7 G1.a 1; 8 G3.a 1; 9 matte, no specular; 10-12 the picture before the game's sun draw (now at its BeforeDraw, after the game's draws before it) / after it / after our sun pass; 13 / 14 the albedo after the blades / at the game's sun. Shown at our air pass's end (GrassDbgStage 5), not the final draw.
+  - Builds; vsBlade compiles. Backups *_v198c20.
+
+- 1.98c grass see-through, round 3 (user screenshots of 4, 5, 11, 13, 14):
+  - 13 / 14 (the albedo after the blades / at the game's sun draw): solid blades. 4 (no additive) and 5 (normal up): still see-through.
+  - 11 (the picture right after the game's sun draw, before any of ours): a level shadow edge runs across the blades, and the tree and lamp post behind them show in their light. The game lit the blade pixels by the depth of what stood BEHIND them (the shadow-map lookup at the background's position). Mode 1 looked solid only because its magenta additive (G3, added squared) swamped the light.
+  - So the depth the lighting reads did not hold the blades, despite GrassDepthOut's copy at the blades' end.
+  - GrassSunDepth (BeforeDraw of the game's sun draw): its t0 (the depth it reads) gets the G-buffer DSV's contents (the blades in it) copied in, when it is a texture like it. It counts whether t0 is the texture GrassDepthOut copied into, and logs that every 20 s.
+  - GrassDebug 15: that depth copied before our copy, drawn at our air pass's end: on the mask's pixels green where it equals the blades' depth (mask.y), red where it does not.
+  - Builds; the check PS compiles. Backups *_v198c21.
+
+- 1.98c grass see-through, round 4:
+  - Log: the sun draw's t0 was the texture GrassDepthOut copied into, every frame (1233 / 0 / 0). So that copy hit the right texture, but the game wrote it again between the blades and its sun draw.
+  - With GrassSunDepth the near grass is solid (user screenshot). Still see-through: a screen box where the game's reflections of the cars on the wet road are, drawn before its sun draw, so by the overwritten depth.
+  - Mode 15 tinted the whole picture red, not only the lawn (unexplained; the debug draw at the air pass's end).
+  - GrassDepthWatch (every draw after the blades until the sun draw, in GrassDbgAfter) notes writes to the depth read: a draw with it the depth target (depth or stencil write on, not a read-only DSV) or a colour target. GrassNoteCopy (from the CopyResource / CopySubresourceRegion hooks) notes copies into it whose source is not the G-buffer DSV. Before the next draw that reads it, the G-buffer DSV is copied in again. Logged every 20 s with the first writer.
+  - Builds. Backups *_v198c22.
+
+- 1.98c grass see-through, round 5:
+  - Log: no writes to the depth read between the blades and the sun draw (0 / 0 / 0). The diag shows why: the draw the blades go before IS the game's sun draw (ps 4DD31638, the same textures). GrassDepthOut and GrassSunDepth run in the same BeforeDraw with no game call between them.
+  - Yet mode 15 (taken after GrassDepthOut, before GrassSunDepth's copy) was red on every blade and green on the bare lawn, near and far. So GrassDepthOut's copy did not happen.
+  - The cause: its static state locked at "not copied" after any one frame where the sizes differed (a menu or a load), and it logged only the first time. g_grassDepthOutRes stayed the old pointer, which is why the sun-draw counter still said "the one the blades went into".
+  - Fix: checked every call, logged on change, counted (copied / not) in the 20 s log. GrassSunDepth kept as a second guard.
+  - Mode 15's red tint over the whole picture is bloom from the bright red / green written into the HDR picture.
+  - Backup grass_v198c23.inc.bak.
+
+- 1.98c grass see-through, round 6 (the likely root cause):
+  - User: no change; in mode 15 the blade colour goes by HEIGHT, not distance: green at the feet, red up the blade. So the depth holds no blades at all, only the ground. At the foot a blade is within tolerance of the ground; up the blade the ground behind is farther.
+  - The copies were fine; the source (the G-buffer DSV) never had the blades. The likely reason: the game's G-buffer DSV view (captured at the terrain draw) is READ-ONLY (its depth comes from a pass before it). The blades passed its depth test but their depth writes were silently dropped. The G-buffer colours (albedo etc.) still came out solid.
+  - Fix: GrassNoteGb logs the view's format and flags. When it is read-only, it makes a writable DSV of the same texture (Flags 0), cached while the texture is the same. The blades draw with it, so they now write depth (and the terrain's stencil, 1.97m).
+  - Not verified in game yet. Backup grass_v198c24.inc.bak.
+
+- 1.98c grass see-through, round 7:
+  - User: nothing changed; asked to recheck the whole method from scratch, since the fixes may be in the wrong place.
+  - Log: the G-buffer's DSV is format 45, flags 0 (already writable, so round 6's guess was wrong). The terrain's depth test is 4 (LESS_EQUAL); the blades' state writes depth (ALL) and stencil 144. The blades' depth copied into the depth read every frame (941-1041 / 0 per 20 s).
+  - The earlier car-paint case (3707: a car drawn before a wall left its paint mask behind the wall) was the same kind of thing: a screen mask from an earlier draw, valid only where the depth still matches. Here every depth-matched test of ours (SoftGroundPx, PaintAt) and the game's lighting need the depth read to hold the blades.
+  - GrassDepthProbe (mode 15, every 3 s, at the sun draw before our copy there): staging read-backs of the DSV, the depth read (t0), the mask and the mask before the blades. On the blades' pixels (mask y changed by them) and the bare lawn's, it counts DSV = mask y, read = mask y, read = DSV, and logs one failing blade pixel's values. No shader of ours is involved.
+  - Backup grass_v198c25.inc.bak.
+
+- 1.98c grass see-through, round 8: the probe settles it.
+  - User log: on the blades' pixels (101 247), the G-buffer depth = theirs 101 247; the depth read = theirs only 10; read = G-buffer depth 0. On the bare lawn (797) all equal.
+  - So the blades ARE in the G-buffer's depth, and our CopyResource(depth read, G-buffer depth), called every frame and counted, leaves the read unchanged. Every depth-based test (the game's lighting and shadows, our SoftGround, puddles, SSR, air) saw the ground behind the blades. That is the see-through from the start.
+  - Probe extended: logs both textures' format, bind, usage, misc and CPU flags and mips, then does a CopyResource(read, G-buffer depth) right there, reads it back and counts equal pixels (does the copy work at all?).
+  - GrassDepthOut: when the read can be a depth target (BIND_DEPTH_STENCIL, R24G8_TYPELESS), a D24_UNORM_S8_UINT view of it and a full-screen pass (vsFull + PS writing SV_Depth = mask y where mask x >= 0.999 and mask y changed from the copy before the blades; depth ALWAYS, written, stencil off) write the blades' depth into it. Otherwise it falls back to CopyResource. Logged when the way changes, with the bind flags.
+  - fxc ps_4_0 compiles; builds; installing when the game closes.
+
+- 1.98c grass see-through FIXED (user confirmed: the grass is solid now; only its edges against the reflections are pixelly).
+  - Log: the blades' depth goes into the depth read by the pass (SV_Depth from the mask). The read's bind flags are 0x48 (DEPTH_STENCIL | SHADER_RESOURCE).
+  - Root cause, for the record: CopyResource from the G-buffer's DSV texture into the depth read (both R24G8_TYPELESS, same size) did nothing, silently. Every fix before (the copy at the blades' end, at the sun draw, the writable view) built on that copy.
+  - GrassSunDepth's copy removed (a no-op); its counter and the probe stay for now.
+- 1.98c: squares at the lawn's kerb edge (user screenshot: a stepped notch in the grass along the kerb).
+  - vsBlade dropped a blade when the map's first level with ground seen held no lawn (a.z: 0.4 m texels at 100 m), before its foot's screen test.
+  - Now: the height, share and colours come from the first level with lawn (Lh, up to 4); the map's no-lawn rule applies to unseen feet only. A seen foot is decided by the screen mask alone. Colours from mip max(L, Lh) (2..4).
+- 1.98c: "sticking" (the map's lawn, lawnW, spreading onto car sills and kerb sides): in PS_SSR and PS_SSRApply, lawnW now x saturate((n.y - 0.8) x 10), up-facing ground only. The blades and lawns are lawnP's (the screen test) now that their depth is right.
+  - fxc: vsBlade, PS_SSR, PS_SSRApply compile. Builds. Backups *_v198c26. Installed.
+
+- 1.98c user (after the kerb fix): the edge is straight now in most places; in some a strip along the kerb has no blades, with a sharp vertical step on the screen. "Still sticks to the screen." New: driving, the grass ahead changes height "like a wave".
+  - The wave: the rings' coverage (blades x width per ground) was 100 / 70 / 40 / 20 %. Ring widths were x1.6^l; the clumps 2^l apart had 7, 12, 18, 24 blades. Each ring's edge rides with the car. Also the far edge shrank every clump with the distance (75-100 m).
+    - cb[51] (LV.w, the width) = 7 x 4^l x 1.4 / nb (1.4: a near blade's 3-triangle shape against a far one's single triangle), at most 10: 1, 3.3, 8.7, 10.
+    - The far edge (fade): clumps drop one by one by a threshold (Hf lk+42, each growing in over 1/12 of it), not all shrinking.
+  - GrassDebug 16 "why blades drop" (WND.z bit 128): blades drawn instead of dropped, coloured by the reason. Red: the screen mask is not lawn (m.x < 0.02). Blue: the lawn's depth is not the pixel's. Cyan: the ground seen there lies far behind the foot. Magenta: an unseen foot, the map's rule. Orange: share. Kept ones are green (seen) or yellow (map).
+  - vsBlade compiles. Builds. Backups *_v198c27. Installing when the game closes.
+
+- 1.98c user (GrassDebug 16 shots): the yellow blades (an unseen foot, the map trusted) are the "sticking". They sit round the car's outline on the road (feet hidden behind the car) and on the kerb at the screen's bottom (feet below the screen). Magenta (dropped by the map rule) cut real lawn along the screen's bottom.
+  - Cause: for an unseen foot the map was trusted on any lawn in the texel (a.z > 0). Behind a car it accepted up to level 2 (1.6 m texels), so the lawn spread past the kerbs. Below the screen, ground the map had not seen yet was dropped.
+  - Now:
+    - edgeLawn: a foot off the screen but within 1.3x of its edge (NDC) is tested on the screen mask at the nearest edge pixel (lawn, its depth the lawn's). It is drawn white in mode 16.
+    - The map (mapOk): level 0 only (behind a car or post, level 1). The lawn's part of the ground seen, filtered between texels (tA SampleLevel at L: z / y), must be >= 0.5 at level 0 and >= 0.8 at level 1.
+  - vsBlade compiles. Builds. Backup grass_v198c28.inc.bak. Installing when the game closes.
+
+- 1.98c user: the screen-bottom blades are white now (edgeLawn). The wave got STRONGER ("too strong a change of quality"). And a pixel ripple on the blades (dark dots; the grass looked soft before).
+  - Wave: the coverage-matched widths (x3.3, x8.7, x10 single triangles) made a coarse step at each ring. Now:
+    - ring 1 (6-20 m) has the near blades' shape (5 corners), 10 a clump, x2.4 wide (86 % of ring 0's cover);
+    - rings 2 and 3 have single triangles, 24 a clump, x4.5 and x8;
+    - the hand-over band is 0.4 of the inner ring's radius (was 0.2): a ring starts at 0.6 R_inner (rIn, cb[48]), its grow-in span lb = LV.x x 0.4/0.6;
+    - the index buffer has 10 near blades (90 indices), then 72 identity indices from 90.
+    - Draw: vpb 5 gives nb x 9 indices from 0, vpb 3 gives nb x 3 from 90.
+  - Ripple: with the blades in the depth read, the screen AO, contact shadows and relief speckled them. PS_Sun scales ao and contact to 0.2 of their strength on SoftGround (after the car's 0.3).
+  - MSVC C2026 (literal > 16 KB): kGrassDrawSrc split before vsBlade into two concatenated raw strings.
+  - fxc: vsBlade, PS_Sun compile. Builds. Backups *_v198c29. Installed.
+
+- 1.98c user: the ripple is worse in the sun, fine in shade ("can the grass ignore AO?"). The wave: the coarse clumps sink into the ground and the fine ones grow up, each its own size; they should just swap.
+  - PS_Sun: on SoftGround, ao and contact are set to 1 (no screen AO, contact shadows or relief on the blades; the shadow maps stay). The dots in the sun were the contact rays to the sun hitting the next blades.
+  - vsBlade: the ring hand-over is binary per clump. Outer: drawn when dist >= LV.x + (0.05 + 0.9 Hf) lb. Inner: drawn when dist <= LV.y - band + (0.05 + 0.9 Hf) band. Each clump is at full height or absent. The far edge is the same (dropped when fade < Hf, fk = 1).
+  - fxc: vsBlade, PS_Sun compile. Builds. Backups *_v198c30. Installed.
+
+- 1.98c (v198c31): the grass after the binary swap (the user: the wave better; the far blades "huge triangles"; the ripple in the sun still there; asked for the full quality to 50 m).
+  - New 291 GrassNear "full detail to, m" (10-50, default 10, red dot): the first ring's radius. Each ring has about the same clumps (R0^2/s^2), so the cost grows with R0^2 but fewer rings are needed: estimated at GrassDist 100: the blades' cost x3 at 20-25 m, x4.4 at 30 m, x5.7 at 50 m (the blades were 1-1.6 ms of the grass's 1.6-2.8 at density 5). N cap 400 -> 1600, kGrassTileMax 16384 -> 65536.
+  - Far rings (2+): 32 single triangles x2.6 / x3.6 wide (were 24, x4.5 / x8). Index buffer 90 + 96.
+  - Ripple: blades never thinner than about 1.2 px (width from fc.w and |R0.xyz|); the normal's tilt 0.4 -> 0.12 over 25 m; per-blade shade fades out by 36 m; gloss at most broad (G0.w >= 0.75), spec 0.15 -> 0.08.
+  - Not yet checked in game.
+
+## 2.0.0-dev.1 (2026-11-01, built as "1.99"): getting ready to publish; the split view honest
+- Version strings 1.99 (title, log, bench / profile files). Not packaged yet: waiting for the user's check in game.
+- Menu dots (user): the last published version is 1.98. Green (C_NEW): new or changed since 1.98: 109 (CarPaintReflections above 1), 271 CarCare, 272-277 our eye adaptation, 279 SkyGameLayers, 280-281 the river, 282 FarSunOurs, 283 SkyProbeSpeed, 284 CarCubeMiss, 285-289 paint finish. Orange (C_EXP, kExpParams): the grass 261-264 + 291 and WEATHER 208-216, 237, 238 (experimental), as in 1.98. A legend line under the title ("new since 1.98", "experimental"). ParamDot() replaces IsNewParam().
+- Release cleanup: 270 CarTest and 290 GrassDebug out of the menu (kept as ini values: keep them 0 in the shipped ini); views 39-41 (cars' tests) out of the U list; rain.inc's "car boxes" log out; grass: GrassDepthWatch (per draw), GrassNoteCopy (texreplace's copy hooks) and the GrassDiagSrvs lists no longer called, the 20 s summary without the depth-watch lines.
+- Split view (view 1, the user: "the original on the left is not quite the original"). Since 1.98 much of ours lives in the game's own draws, so it showed on the left too. Now:
+  - SplitBegin / SplitEnd (newlook.cpp): for a draw whose viewport is the game's picture or the back buffer, the rasterizer state's copy with a scissor (cached per game state, its own scissor intersected) and the right or left half.
+  - SplitGameDraw (in the 4 draw hooks, after BeforeDraw): a game draw we changed (our PS bound instead by HkPSSetShader: sky, parallax, buildings, headlights (g_psFin != g_lastPS); or the wind GS, the game's puddle map, the headlights' blend, the exposure, the flare / corona VS, the reflections' tint, the glass's key light, the cars' cube, the fog gradient, the backdrop) or left out (the sun / moon sprites): ours on the right half; then the restores AfterDraw would do (no-ops after) and the game's PS; its own on the left; ours bound again.
+  - The exposure: ExpoKeep saves the game's 1x1 before ours goes in (g_eaSave / g_eaRestore), put back between the halves.
+  - Ours into the game's picture / G-buffer on the right half only: the blades, the paint colour and matte replays, the wet gloss (x a, + b), the car's glass drops, the rain streaks / splashes / lens drops (ReplaySplit or SplitBegin round the draw). PS_SSRApply returns untouched on the left (as PS_Sun, the air, the grade did).
+  - The game's sun-shadow casters are not left out in the split view (SkipGameShadows' skip off): its left half lit by its own maps.
+  - Still shared by both halves: what the game draws into its reflection views and cube maps (our sky there), the textures replaced from replace\, the world editor's changes.
+- Other views checked against the newer passes: AO / contact (2, 3) show the values after the lawns' and cars' overrides; the reflection views 28-32 include the river; the debug views keep the game's exposure at 1 and ours off. No change needed there.
+- fxc: PS_SSRApply compiles. Builds; installed.
+- TODO: the grass's clump pass (full detail far out, cheaply).
+- Texts: publish/nexus/update_1.99.txt (EN + RU), publish/github/release_1.99.md.
+
+## 2.0.0-dev.2 (2026-11-01): the version scheme; grass on the dense green lawn texture
+- The user: 1.99 checked, all fine (split view, dots). Asked for a sound version scheme.
+- VERSIONING.md (new): MAJOR.MINOR.PATCH + "-dev.N" for test builds; no letters, no number reused. Why: the decimal-looking
+  1.07 .. 1.98 ran out at 1.99, and the letters meant both pre-release builds (1.98a .. ab) and, after 1.98, a fix zip
+  (1.98a, 1.98b) and a long feature run (1.98c, 31 builds). This release becomes 2.0.0 (1.99 never published).
+- NL_VERSION (newlook.cpp) used by the menu's title, the log line, the bench and profile files. Texts renamed:
+  publish/github/release_2.0.0.md, publish/nexus/update_2.0.0.txt (the scheme mentioned in the GitHub one).
+- Grass missing on some lawns (user's Shift+X there): the draw's terrain shader has Tiling1 = 881af2945adab64f, a dense
+  green grass texture, red in the mask (the lawn's main layer); only a2b6bb46a43d55e5 (Tiling2 here, patchy grass)
+  was known as grass. Added to g_grassTex (2 now). Tiling3 9a6614fbc95af39c (dirt with sparse grass, the paths) left out.
+- Builds; installing when the game closes.
+
+## Release 2.0.0 (2026-11-01): the author's settings as the defaults
+- The defaults in the g_p table (newlook.cpp) are now the values in the author's NewLook.ini (130 changed), except the
+  menu / test ones (MenuAdvanced, Sec*, SunPathDebug, SkyTest, PerfTest, CarTest, GrassDebug) and Grass (0: off).
+  WEATHER is on by default now (still marked experimental); the player's car gets the colour shift paint finish.
+- The included NewLook.ini: the author's, with Grass 0, the tests 0, Enabled 1 and ShowOverlay 1 (1.98's had
+  Enabled=0: the mod was off after install until Y), SkyOvercastExpo (gone) dropped.
+- NL_VERSION "2.0.0". Release notes with the new defaults and the known issues (the paint finish spreading to traffic
+  cars pressed against the player's car; the grass's ripple, its sticking at the edges, blades on kerbs and paths).
+- Packaged: publish/release/NewLook_2.0.0(.zip); the repo copy, CHANGELOG, READMEs and the Nexus texts refreshed.

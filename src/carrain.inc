@@ -869,7 +869,7 @@ static void CarGlassDo(ID3D11DeviceContext* ctx, VsInfo* e, const DrawCall& d)
     ctx->PSSetSamplers(11, 3, smp);
     ctx->OMSetBlendState(g_crGlassBlend, 0, 0xffffffff);
     oPSSetShader(ctx, g_psCarGlass, 0, 0);
-    Replay(ctx, d);
+    ReplaySplit(ctx, d);   // (1.99: the split view's right half)
     ++g_crGlassDraws;
     // the game's again
     oPSSetShader(ctx, sPs, 0, 0);

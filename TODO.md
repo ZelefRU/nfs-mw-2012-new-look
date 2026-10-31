@@ -14,7 +14,7 @@ Rule: features first, polish later. (check) = done, not yet seen in game.
   Needs the per-frame rotation of the sample and full-size history to be steady; low value (the reflections' rays are
   ~1.4 ms at 70 %).
 - Procedural grass (1.97, grass.inc), left as it is at 1.97p (user, 2026-10-26):
-  - A puddle on paving next to a lawn still shows through the blades. 1.97p stopped lawns and blades reflecting
+  - (1.98c: the depth read had no blades: GrassDepthOut copies them in; check these two below) A puddle on paving next to a lawn still shows through the blades. 1.97p stopped lawns and blades reflecting
     anything; not confirmed to be enough. Next ideas: cut the half-size reflection's spread at lawn pixels, or let no
     puddle within ~0.5 m of the lawn map's edge.
   - The car shows through the blades. 1.97m's lawn stencil did not fix it; cause unknown. Ask for screenshots with
@@ -22,6 +22,12 @@ Rule: features first, polish later. (check) = done, not yet seen in game.
   - Shadows on the blades may still jump in soft squares (the sun shadow's half-size smoothing?) if 1.97p's map
     history did not cure it.
   - Cost: ~3.3 ms at range 100 / density 5. Stage 4 optimisation still to do.
+  - (1.99) Full detail far out, cheaply (the user wants the grass coarser only past ~50 m; GrassNear 50 costs ~x5.7 the
+    blades now). Today every vertex of a blade redoes its whole clump's work (the map, the screen test, the colours:
+    5-9 times a clump). Plan: a clump pass first (compute shader or a point-list VS with stream-out) over each ring's
+    tiles writing the visible clumps (place, height, colours, normal tilt) to an append buffer, then the blades drawn
+    from it with DrawIndexedInstancedIndirect (their VS reading one record). Expected several times cheaper, so
+    GrassNear 30-50 affordable; also the far rings could then keep the near blades' shape.
   - Optional: a pressed trail left behind the car.
 - Lamps: lights not always going out when a post is knocked down; lamp shadow faces redrawn one by one; night cost.
 - Parallax: a zigzag seam along some slabs; more wall shaders to rewrite.
@@ -144,6 +150,8 @@ Rule: features first, polish later. (check) = done, not yet seen in game.
 - PS_SunMask: does it read every cascade per tap (0.9 ms; needs a harness).
 - Modern lighting with real roughness data (with the materials work).
 - 1.98h: traffic: with the frame map, off / on (by day and at night) to see which part of the game's frame grows; at night our lamps (car headlights among them?). Our sun-shadow casters' CPU (SsAfterDraw 1.7-2.4 ms a frame) if the frame ever gets CPU-bound. The sky's other views: what they are (the log's "sky: the game's views").
+- 1.98c: paint finish spreads to a traffic car pressed against the player's (PaintIsPlayer: any paint draw whose world matrix is within 3.5 m + speed of g_playerMat). A known bug the user likes: keep for now; later tell the player's draws by their mesh key (g_playerKey, rain.inc) instead of by distance.
+- 1.98c: the game's moon still in the river's reflections (SkyViews 0, the game's) after SunSpriteSkip skips g_flareSh[6]/[7] in non-main views: another shader draws it there (find it: the river's sky-cube views). Deferred by the user 2026-10-29.
 - 1.98k: the far mountain stays hazy / bright under a storm sky (find its draw; our haze colour?). Storm clouds: sharp contour steps, worse with SkyFast 2.
 
 ## Our own eye adaptation (replace the game's; planned 2026-10-26, after 1.98)
@@ -161,3 +169,14 @@ answer and reads its value on the CPU (2 frames late; odd reads up to 7x off, 1.
   storm darkening becomes part of it.
 - First check: who else reads the 1x1 (bloom? the HUD? the odd 11.5 reads), the game's light units by time of day.
 - About 2 versions: diagnostics + the exposure behind a switch; then tuning by day / storm / night shots.
+
+## Tyre smoke (planned 2026-10-31, the user: realistic drift / burnout smoke that fills the place)
+- When: drift from the player's car's motion (slip angle: velocity vs heading, from its matrices); burnout / donuts from
+  the game's own tyre-smoke particle draws near the wheels (find them first: their PS / VS, where they are spawned).
+- Our GPU particles: born at the wheels, grow and rise, carried back by the airflow and the wind, linger several
+  seconds, fill the space in donuts; soft against the ground and walls.
+- Lit by our sun, sky and lamps; self-shadowed (dense inside, bright edges in the sun), shadows of the car and walls on
+  it; headlights / tail lights glow in it at night.
+- The game's smoke kept or replaced by ours (a setting). Aim ~1-2 ms with a lot of smoke, ~0 without.
+- Steps: 1) find the game's tyre smoke and the emit signal; 2) emit + simulate (simple shading); 3) lighting and
+  shadows; 4) tuning from the user's shots.

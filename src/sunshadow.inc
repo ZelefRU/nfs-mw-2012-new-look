@@ -1424,7 +1424,10 @@ static void SunDbgDraw(ID3D11DeviceContext* ctx, float aspect)
 static bool SunSpriteSkip(ID3D11DeviceContext* ctx)
 {
     void* ps = g_lastPS;
-    if (!ps || (ps != g_flareSh[6] && ps != g_flareSh[7]) || !g_sunOccRes || !g_sunActive || g_sunG >= 0.5f || !Immediate(ctx)) return false;
+    if (!ps || (ps != g_flareSh[6] && ps != g_flareSh[7]) || !g_sunActive || g_sunG >= 0.5f || !Immediate(ctx)) return false;
+    // 1.98c: in the game's reflections' views (the river's, the cars') always: there it stood where our sun / moon are not
+    if (!MainTarget(ctx)) return true;
+    if (!g_sunOccRes) return false;
     ID3D11ShaderResourceView* v = 0;
     ctx->PSGetShaderResources(1, 1, &v);
     if (!v) return false;
@@ -2173,7 +2176,7 @@ static bool SsAfterDraw(ID3D11DeviceContext* ctx, const DrawCall& d)
         if (g_ssMoverN && SsIsMover(mesh, T)) still = false;
     }
     // the game's own draw left out when its shadow cannot reach where the game's map is read (both placements of our widest)
-    bool skip = g_p[P_SS_SKIP].v > 0.5f && R >= 0 && g_ssFar[2].valid && SsInsideWidest(g_ssCbData + 36, T, R) &&
+    bool skip = g_p[P_SS_SKIP].v > 0.5f && g_view != 1 && R >= 0 && g_ssFar[2].valid && SsInsideWidest(g_ssCbData + 36, T, R) &&
                 (!g_ssFar[2].building || SsInsideWidest(g_ssFar[2].bRows, T, R));
     if (skip) ++g_ssGameSkipped;
     // where it goes: up to 1 + 2 + 3 + 3 maps

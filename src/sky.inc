@@ -32,7 +32,8 @@
 static const char* kCloudCommon = R"HLSL(
 // ---- our clouds (sky.inc): shared by the sky draw and the sun pass's cloud shadows
 cbuffer SkyCB : register(b11) { float4 SK0, SK1, SK2, SK3, SK4, SK5, SK6, SK7, SK8, SK9, SK10, SK11, SK12; };
-// SK12.x (1.89): how much of the sun a thick cloud deck lets through (SkyOvercastSun; 1: as before)
+// SK12.x (1.89): how much of the sun a thick cloud deck lets through (SkyOvercastSun; 1: as before); w (1.98c): the
+// game's own cloud layers (SkyGameLayers; 0 none)
 // a thick deck (1.89): full cover (rain clouds: more), 0 under ~75%
 float CloudDeck() { return saturate((SK0.y - 0.75) / 0.2) * (0.6 + 0.4 * SK4.z); }
 // 1.98x: how much of the sun a thick deck takes, by the cover alone: a full cover (0.95) is a deck with rain clouds or
@@ -195,6 +196,14 @@ float4 clouds(PSIn i) : SV_Target
         float z = max(max(tSceneDepth.SampleLevel(sP, c + float2(-e.x, -e.y), 0), tSceneDepth.SampleLevel(sP, c + float2(e.x, -e.y), 0)),
                       max(tSceneDepth.SampleLevel(sP, c + float2(-e.x, e.y), 0), tSceneDepth.SampleLevel(sP, c + float2(e.x, e.y), 0)));
         z = max(z, tSceneDepth.SampleLevel(sP, c, 0));
+        // 1.98c: and nothing of the sky within 3 quarter-size pixels round it: the sky's upsampling reaches 2 out; a hidden
+        // one next to the sky was read there as no cloud (the clear sky behind showed: a bright outline round the city
+        // against a storm sky, the user)
+        float3 r = float3(SK8.zw * 3, 0);
+        [unroll] for (int q = 0; q < 8; ++q) {
+            float2 o = float2(q == 0 || q == 3 || q == 5 ? -1 : q == 1 || q == 6 ? 0 : 1, q < 3 ? -1 : q < 5 ? 0 : 1);
+            z = max(z, tSceneDepth.SampleLevel(sP, c + o * r.xy, 0));
+        }
         if (z < 0.99999) return float4(0, 0, 0, 1.0009765625);   // (1.96o: marked as hidden for the resolve)
     }
     SkyIn s = Setup(i);
@@ -361,6 +370,13 @@ float shadowmap(PSIn i) : SV_Target
 )HLSL"   // (1.98k: two pieces: MSVC's limit on one literal)
 R"HLSL(
 // ---- the sky draw
+// 1.98c: the game's sky into the water's sky cube (128^2, cubeSkyReflectionSampler) is a variant writing sqrt(sky / 4)
+// (the river decodes x^2 x 4); ours wrote it as it is: squared in the water (too contrasty, too saturated, the user)
+#ifdef SKY_SQRT
+#define SKY_OUT(c) float4(sqrt(max(c, 0) * 0.25), 1)
+#else
+#define SKY_OUT(c) float4(c, 1)
+#endif
 float4 main(PSIn i) : SV_Target
 {
     SkyIn s = Setup(i);
@@ -368,7 +384,15 @@ float4 main(PSIn i) : SV_Target
     float el = d.y;
     // 1.98m: no cloud picture of ours here (the game's reflections, SkyViews 1): our sky from the probe, our clouds in it
     // (the car reflected no clouds at all, the user)
-    if (SK12.z > 0.5 && SK5.z < 0.5) return float4(tSkyProbe.SampleLevel(sW, d, 0).rgb, 1);
+    // 1.98c: + our sun's disc (the probe has none; the game's sprite there is left out while our sun is on: skyrefl.inc)
+    if (SK12.z > 0.5 && SK5.z < 0.5) {
+        float3 p = tSkyProbe.SampleLevel(sW, d, 0).rgb;
+        if (SK9.z > 0) {
+            float k = lerp(1, SK12.x, SunDeck()), c = dot(d, normalize(SK10.xyz));
+            p += lerp(float3(1, 0.96, 0.88), float3(1, 0.42, 0.1), SK9.w) * SK9.z * k * k * (smoothstep(0.99996, 0.99998, c) * 30 + pow(saturate(c), 3000) * 1.5);
+        }
+        return SKY_OUT(p);
+    }
     // the game's sky (its glow in the true direction)
     float sunK = lerp(1, SK12.x, SunDeck());   // (1.89: the sun's glow and disc behind a thick deck: weaker)
     // 1.98k: no cloud picture of ours here (the game's reflections, SkyViews 1): its cloud layers fade with our cover and
@@ -406,25 +430,27 @@ float4 main(PSIn i) : SV_Target
     float sharp = CloudParamsPS2.y;
     float4 thr = CloudParamsPS - SK0.x * 0.6;
     float4 c;
-    c = t0.Sample(s0, i.t1.xy); sky = lerp(sky, c.rgb * cc, saturate((c.a - thr.x) * sharp) * (1 - hideG));
-    c = t1.Sample(s1, i.t1.zw); sky = lerp(sky, c.rgb * cc, saturate((c.a - thr.y) * sharp) * (1 - hideG));
-    c = t2.Sample(s2, i.t2.xy); sky = lerp(sky, c.rgb * cc, saturate((c.a - thr.z) * sharp) * (1 - hideG));
-    c = t3.Sample(s3, i.t2.zw); sky = lerp(sky, c.rgb * cc, saturate((c.a - thr.w) * sharp) * (1 - hideG));
+    float gK = (1 - hideG) * SK12.w;   // 1.98c: the game's own layers x SkyGameLayers (0: none: its dark streaks spoilt ours, the user)
+    c = t0.Sample(s0, i.t1.xy); sky = lerp(sky, c.rgb * cc, saturate((c.a - thr.x) * sharp) * gK);
+    c = t1.Sample(s1, i.t1.zw); sky = lerp(sky, c.rgb * cc, saturate((c.a - thr.y) * sharp) * gK);
+    c = t2.Sample(s2, i.t2.xy); sky = lerp(sky, c.rgb * cc, saturate((c.a - thr.z) * sharp) * gK);
+    c = t3.Sample(s3, i.t2.zw); sky = lerp(sky, c.rgb * cc, saturate((c.a - thr.w) * sharp) * gK);
     sky = lerp(sky, Lum(sky) * float3(0.85, 0.9, 1.0) * (0.75 - SK4.z * 0.35), hideG * 0.7);
     // our clouds, from the cloud pass (a quarter of the size: sharp upsampling)
     if (SK5.z > 0.5) {
         float4 cl = SampleCR(tClouds, i.pos.xy * SK5.xy);
         sky = sky * saturate(cl.a) + cl.rgb;
     }
-    return float4(sky, 1);
+    return SKY_OUT(sky);
 }
 )HLSL";
 
 static const char* CloudCommonSrc() { return kCloudCommon; }
 
 static ID3D11PixelShader *g_skyPS, *g_cloudPS;   // (1.98l: the variant for the game's shader being replaced)
-static ID3D11PixelShader *g_skyPSk[2], *g_cloudPSk[2], *g_csPSk[2], *g_resolvePSk[2];   // [1] for its second-layer one
+static ID3D11PixelShader *g_skyPSk[3], *g_cloudPSk[2], *g_csPSk[2], *g_resolvePSk[2];   // [1] for its second-layer one; g_skyPSk[2] its sqrt one (1.98c)
 static bool g_skyGameSec[8];   // the game's sky shader of g_skyGame has a second cloud layer
+static bool g_skyGameSqrt[8];  // 1.98c: it writes sqrt(sky / 4) (the water's sky cube)
 // 1.98h: a view's cloud pictures. The game draws its sky in 3 views a frame (the main one and two of other sizes, its
 // reflections'): one set of targets for all was made anew at each (~3 a frame: "cloud targets made" in the log) and
 // never had a last frame to blend with. Now the main view's set is its own, the others' each theirs (found by size).
@@ -519,10 +545,27 @@ static void SkyNoteGame(const void* code, SIZE_T size, ID3D11PixelShader* ps, co
     r->GetDesc(&sd);
     r->Release();
     if (!ga || sd.InputParameters != 5) return;
+    // 1.98c: a sqrt in its code (the SHDR chunk's opcodes): the water's sky cube's variant
+    bool sq = false;
+    const unsigned* w = (const unsigned*)code;
+    UINT nc = size >= 32 ? w[7] : 0;
+    for (UINT c = 0; c < nc && 32 + c * 4 + 4 <= size && !sq; ++c) {
+        UINT off = w[8 + c];
+        if (off + 16 > size || (memcmp((const char*)code + off, "SHDR", 4) && memcmp((const char*)code + off, "SHEX", 4))) continue;
+        const unsigned* t = (const unsigned*)((const char*)code + off + 8);
+        UINT len = t[1], i = 2;
+        if (off + 8 + len * 4 > size) break;
+        while (i < len) {
+            unsigned op = t[i] & 0x7ff, l = op == 0x35 ? t[i + 1] : (t[i] >> 24) & 0x7f;
+            if (op == 75) { sq = true; break; }   // (D3D10_SB_OPCODE_SQRT)
+            if (!l) break;
+            i += l;
+        }
+    }
     // 1.98l: its second-layer one too (the same inputs; SecondaryCloudColour before SunColour): it drew the game's own
     // clouds where ours were not (the car's reflections in a storm: the game's clouds drifting there, the user)
     LONG k = InterlockedIncrement(&g_skyGameN) - 1;
-    if (k < 8) { g_skyGameSec[k] = sec; g_skyGame[k] = ps; Log("sky: the game's sky shader %p%s (replaced by ours)", ps, sec ? ", a second cloud layer" : ""); } else g_skyGameN = 8;
+    if (k < 8) { g_skyGameSec[k] = sec; g_skyGameSqrt[k] = sq; g_skyGame[k] = ps; Log("sky: the game's sky shader %p%s%s (replaced by ours)", ps, sec ? ", a second cloud layer" : "", sq ? ", sqrt-encoded (the water's sky cube)" : ""); } else g_skyGameN = 8;
 }
 
 // ---- tiling noises
@@ -650,6 +693,15 @@ static void SkyCompile()
             if (err) err->Release();
         }
     }
+    {   // 1.98c: main for the game's sqrt-encoded one (the water's sky cube)
+        static const D3D_SHADER_MACRO sq[2] = { { "SKY_SQRT", "1" }, { 0, 0 } };
+        ID3DBlob *code = 0, *err = 0;
+        if (SUCCEEDED(g_compile(src, strlen(src), "sky", sq, 0, "main", "ps_4_0", D3DCOMPILE_OPTIMIZATION_LEVEL3, 0, &code, &err)))
+            g_dev->CreatePixelShader(code->GetBufferPointer(), code->GetBufferSize(), 0, &g_skyPSk[2]);
+        else Log("sky shader main (sqrt): %s", err ? (const char*)err->GetBufferPointer() : "failed");
+        if (code) code->Release();
+        if (err) err->Release();
+    }
     g_skyPS = g_skyPSk[0]; g_cloudPS = g_cloudPSk[0]; g_csPS = g_csPSk[0]; g_resolvePS = g_resolvePSk[0];
     free(src);
     D3D11_BUFFER_DESC bd = {};
@@ -741,13 +793,15 @@ static bool SkyFill(ID3D11DeviceContext* ctx, UINT w = 0, UINT h = 0, ID3D11Buff
         g_sunActive && g_sunG < 0.5f ? g_sunDisc[0] : 0.0f, g_sunDisc[1],                                         // (SK9.zw: our sun's disc)
         -g_sunSky[0], -g_sunSky[1], -g_sunSky[2], g_sunActive ? 1 - g_sunG : 0.0f,     // (1.33: the sun, at night under the horizon)
         g_moonDisc[0], g_moonDisc[1], g_moonDisc[2], 0.0f,     // (SK11: the moon's disc: 1.37 none, the game's moon moved to ours)
-        g_p[236].v, g_p[256].v, g_probeSrv && g_probeFrame && g_frame + 1 - g_probeFrame < 30 ? 1.0f : 0.0f, 0 };   // (SK12.z: 1.98m: the probe for the reflections)                         // (SK12.x: 1.89: the sun through a thick deck; y: 1.96f the faster march)
+        g_p[236].v, g_p[256].v, g_probeSrv && g_probeFrame && g_frame + 1 - g_probeFrame < 30 ? 1.0f : 0.0f, g_p[279].v };   // (SK12.w: 1.98c SkyGameLayers)   // (SK12.z: 1.98m: the probe for the reflections)                         // (SK12.x: 1.89: the sun through a thick deck; y: 1.96f the faster march)
     if (!probe) {   // 1.98b: at night the clouds hardly show (dark on a dark sky; the user, 2026-10-26): the march cheaper
         // as it gets dark: the quality down with the night, the faster march (SkyFast) 1 past half of it, 2 past 85 %
         float nf = g_nightF < 0 ? 0.0f : g_nightF > 1 ? 1.0f : g_nightF;
         k[19] *= 1 - nf;
         k[49] = fmaxf(k[49], nf > 0.85f ? 2.0f : nf > 0.5f ? 1.0f : 0.0f);
         if (g_clOther) k[19] = 0;   // 1.98h: the game's other views (its reflections): the lowest quality (as the probe's)
+        if (g_clOther) k[38] *= g_csSunHere;   // 1.98c: our sun's disc there: behind our clouds as seen from the camera
+        if (g_clOther) k[33] = 0;   // 1.98c: and the march's start the same each frame (no history there: a new one each frame shimmered in the water)
     }
     if (probe) {
         k[20] = k[21] = 1.0f / probe; k[22] = 1;   // SK5: the face's own clouds (t10)
@@ -755,6 +809,7 @@ static bool SkyFill(ID3D11DeviceContext* ctx, UINT w = 0, UINT h = 0, ID3D11Buff
         k[36] = 0; k[38] = 0;                      // SK9: no depth test; no sun disc (its highlight is the sun pass's)
         k[19] = 0;                                 // SK4.w: the clouds' lowest quality (1.52: blurred in reflections anyway)
         k[50] = 0;                                 // SK12.z: not itself
+        k[33] = 0;                                 // SK8.y: 1.98c: the march's start the same each time (no history)
     }
     ID3D11Buffer* b = dst ? dst : g_skyCb;
     D3D11_MAPPED_SUBRESOURCE m;
@@ -851,8 +906,13 @@ static void SkyProbePass(ID3D11DeviceContext* ctx, const DrawCall& d)
     vcb->GetDesc(&bd);
     if (bd.ByteWidth < 240) { vcb->Release(); return; }
     bool all = !g_probeFrame || g_frame + 1 - g_probeFrame > 120;   // none yet / old (our sky or the reflections were off)
-    if (!all && (g_frame & 3)) { vcb->Release(); return; }   // (1.52: a face every other frame; 1.96o: every 4th: no
-                                                              // camera in it, only directions; the clouds drift slowly)
+    // (1.52: a face every other frame; 1.96o: every 4th: no camera in it, only directions; the clouds drift slowly.
+    // 1.98c: SkyProbeSpeed: faster (the game's reflections' sky, the river's: its faces a step behind each other jerked)
+    int sp = (int)(g_p[283].v + 0.5f);
+    sp = sp < 1 ? 1 : sp > 6 ? 6 : sp;
+    static const int every[7] = { 4, 4, 2, 1, 1, 1, 1 }, faces[7] = { 1, 1, 1, 1, 2, 3, 6 };
+    static const float bw[7] = { 0.25f, 0.25f, 0.35f, 0.5f, 0.6f, 0.75f, 1.0f };
+    if (!all && (g_frame % every[sp])) { vcb->Release(); return; }
     ID3D11RasterizerState* rs = 0;
     ctx->RSGetState(&rs);
     ctx->RSSetState(g_rsNoCull);   // (a face's view may be mirrored)
@@ -864,10 +924,11 @@ static void SkyProbePass(ID3D11DeviceContext* ctx, const DrawCall& d)
     SkyFill(ctx, 0, 0, g_probeSkyCb, kProbe);
     ctx->PSSetConstantBuffers(11, 1, &g_probeSkyCb);
     float zero[4] = {}, bf[4];
-    for (int j = 0; j < 4; ++j) bf[j] = all ? 1.0f : 0.25f;
+    for (int j = 0; j < 4; ++j) bf[j] = all ? 1.0f : bw[sp];
     ID3D11ShaderResourceView* none = 0;
-    for (int k = 0; k < (all ? 6 : 1); ++k) {
-        int f = all ? k : g_probeFace;
+    int nf = all ? 6 : faces[sp];
+    for (int k = 0; k < nf; ++k) {
+        int f = all ? k : (g_probeFace + k) % 6;
         ctx->CopySubresourceRegion(g_probeVsCb, 0, 112, 0, 0, g_probeRows[f], 0, &rows);   // rows 7..14: the face's
         ctx->OMSetBlendState(0, 0, 0xffffffff);
         ctx->OMSetRenderTargets(1, &g_probeClRtv, 0);
@@ -882,7 +943,7 @@ static void SkyProbePass(ID3D11DeviceContext* ctx, const DrawCall& d)
         Replay(ctx, d);
         ctx->PSSetShaderResources(10, 1, &none);
     }
-    if (!all) g_probeFace = (g_probeFace + 1) % 6;
+    if (!all) g_probeFace = (g_probeFace + nf) % 6;
     ctx->OMSetRenderTargets(0, 0, 0);
     ctx->GenerateMips(g_probeSrv);
     ctx->OMSetBlendState(0, 0, 0xffffffff);
@@ -910,6 +971,7 @@ static ID3D11PixelShader* SkySubstitute(ID3D11DeviceContext* ctx, ID3D11PixelSha
     int sv = g_skyGameSec[hi] ? 1 : 0;   // (1.98l: our variant for its kind)
     if (!g_skyPSk[sv] || !g_skyCb || !g_skyW || !g_skyS || !g_skyD) return ps;
     g_skyPS = g_skyPSk[sv]; g_cloudPS = g_cloudPSk[sv]; g_csPS = g_csPSk[sv]; g_resolvePS = g_resolvePSk[sv];
+    if (g_skyGameSqrt[hi] && g_skyPSk[2]) g_skyPS = g_skyPSk[2];   // (1.98c)
     static bool secSeen;
     if (sv && !secSeen) { secSeen = true; Log("sky: the game's second-layer sky shader drawn (ours instead)"); }
     static DWORD lastLog;
@@ -993,6 +1055,7 @@ static void SkyBeforeDraw(ID3D11DeviceContext* ctx, const DrawCall& d)
     bool mainV = isMain || noMain;
     SkyViewNote(W, H, mainV, noMain);
     int views = (int)(g_p[P_SKY_VIEWS].v + 0.5f);
+    if (views > 1) views = 1;   // (1.98c: 2 out)
     if (!mainV && views < 2) {   // (SkySubstitute's fill: no cloud picture)
         if (views <= 0 && g_skyGamePS) oPSSetShader(ctx, g_skyGamePS, 0, 0);
         for (int k = 0; k < 8; ++k) if (rt[k]) rt[k]->Release();

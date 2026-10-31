@@ -239,10 +239,10 @@ static void WetGlossPass(ID3D11DeviceContext* ctx, const DrawCall& d, UINT W, UI
     GrassSoftBind(ctx);   // 1.97k: the lawns soak it up (grass.inc)
     ProfMark(ctx, PR_WETGLOSS, 0);   // (1.98b: timed)
     oPSSetShader(ctx, g_psWetGloss, 0, 0);      // the game's gloss x a
-    Replay(ctx, d);
+    ReplaySplit(ctx, d);   // (1.99: the split view's right half)
     ctx->OMSetBlendState(g_glossBlendAdd, 0, 0xffffffff);
     oPSSetShader(ctx, g_psWetGlossAdd, 0, 0);   // + b (our even wet gloss)
-    Replay(ctx, d);
+    ReplaySplit(ctx, d);
     ProfMark(ctx, PR_WETGLOSS, 1);
     ID3D11ShaderResourceView* none[4] = {};
     ctx->PSSetShaderResources(52, 4, none);   // (the depth goes back to being the depth target)

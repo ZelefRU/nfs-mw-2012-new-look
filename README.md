@@ -8,7 +8,7 @@ reflections, wet streets, volumetric clouds, street-lamp lights and haze, all tu
 
 [Русская версия](README.ru.md) · [Changelog](CHANGELOG.md) · [Known issues / TODO](TODO.md) · [Dev log](docs/DEVLOG.md)
 
-> Version **1.98** (formerly **NFSLight**). Work in progress: it runs and looks good on the author's PC; expect rough edges (see
+> Version **2.0.0** (formerly **NFSLight**). Work in progress: it runs and looks good on the author's PC; expect rough edges (see
 > [Known issues](#known-issues)).
 
 ## Features
@@ -32,7 +32,7 @@ reflections, wet streets, volumetric clouds, street-lamp lights and haze, all tu
 **Reflections and wet streets**
 - Screen-space reflections with temporal anti-aliasing, the sky (and the clouds) in them when the ray leaves the
   screen.
-- A clear coat on car paint.
+- A clear coat on car paint; paint finishes for the player's car (pearl, colour shift, candy, chrome, satin, matte).
 - Wet ground from a rain map seen from above (dry under roofs and bridges), small mirror puddles, big matte puddles,
   a "wetness" control from damp patches to standing water.
 
@@ -42,6 +42,7 @@ reflections, wet streets, volumetric clouds, street-lamp lights and haze, all tu
 
 **Look**
 - Colour grading presets, sharpening (CAS-like), a "photo" look.
+- Our own eye adaptation: the exposure follows the real light, so a storm stays darker than a clear day.
 - Parallax on roads, pavements and building walls (heights made from the normal maps), texture replacement.
 
 **Rain, weather, wind** (experimental)
@@ -50,7 +51,7 @@ reflections, wet streets, volumetric clouds, street-lamp lights and haze, all tu
 - Grass on the city's lawns (MATERIALS, off by default: it costs). The lawns never get puddles, with the grass off too.
 - Storms and overcast: under a thick cloud deck the light comes from the clouds (grey, even, from above), not the sun.
 - Weather (rain by hand or by itself, weather kinds, falling rain, splashes, ripples, rain on the lens): in the menu's
-  WEATHER section, **off** in the release while it is being finished.
+  WEATHER section, on by default, still being finished.
 
 **Tools**
 - An in-game menu: a simple view (14 sections, each on / off with its main settings) and an advanced one (every
@@ -106,7 +107,9 @@ the real system D3D11 / DXGI, not ReShade's proxy.
 
 ## Known issues
 See [TODO.md](TODO.md). The main ones: far buildings' shadows can still pop or come in ragged where the shadow
-cascades meet; night cost with many lamps; the weather is not finished (off by default).
+cascades meet; night cost with many lamps; the weather and the grass are not finished (the grass ripples a little,
+sticks at the edges at times and now and then grows on kerbs); the player's paint finish can spread to traffic cars
+pressed against the player's car.
 
 ## Building from source
 - Visual Studio 2022 Build Tools (x86, C++). `src\build.bat` builds `build\NewLook.asi` (one translation unit:

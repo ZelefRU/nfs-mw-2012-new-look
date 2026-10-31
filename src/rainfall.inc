@@ -51,6 +51,8 @@ static void RainfallDraw(ID3D11DeviceContext* ctx, int cur, ID3D11ShaderResource
     ctx->IASetInputLayout(0);
     ctx->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLESTRIP);
     ctx->OMSetBlendState(g_rfBlend, 0, 0xffffffff);
+    SplitSave ss;   // (1.99: the split view's right half)
+    SplitBegin(ctx, ss, false);
     if (splashes) {
         ctx->VSSetShader(g_vsSplash, 0, 0);
         oPSSetShader(ctx, g_psSplash, 0, 0);
@@ -61,6 +63,7 @@ static void RainfallDraw(ID3D11DeviceContext* ctx, int cur, ID3D11ShaderResource
         oPSSetShader(ctx, g_psRain, 0, 0);
         oDrawInstanced(ctx, 4, kRfStreaks, 0, 0);
     }
+    SplitEnd(ctx, ss);
     // back
     ctx->VSSetConstantBuffers(5, 1, &sVcb[0]); ctx->VSSetConstantBuffers(13, 1, &sVcb[1]);
     ctx->VSSetShaderResources(51, 1, &sVsrv[0]); ctx->VSSetShaderResources(79, 1, &sVsrv[1]); ctx->VSSetShaderResources(17, 1, &sVsrv[2]);
@@ -222,7 +225,10 @@ static void LensDraw(ID3D11DeviceContext* ctx)
     ctx->OMSetBlendState(g_rfBlend, 0, 0xffffffff);
     ctx->VSSetShader(g_vsLens, 0, 0);
     oPSSetShader(ctx, g_psLens, 0, 0);
+    SplitSave ss;   // (1.99: the split view's right half)
+    SplitBegin(ctx, ss, false);
     oDrawInstanced(ctx, 4, n, 0, 0);
+    SplitEnd(ctx, ss);
     // back
     ctx->VSSetConstantBuffers(10, 1, &sVcb); ctx->VSSetShader(sVs, 0, 0); ctx->IASetInputLayout(sIl); ctx->IASetPrimitiveTopology(sTop);
     ctx->PSSetShaderResources(67, 2, sPsrv); ctx->PSSetShaderResources(80, 1, &sBg); ctx->OMSetBlendState(sBl, sBf, sBm); ctx->PSSetSamplers(11, 3, sSmp);

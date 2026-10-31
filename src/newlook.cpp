@@ -21,6 +21,10 @@
 #include <string.h>
 #include <math.h>
 
+// 2.0.0: the version, one place (the menu's title, the log, the bench / profile files). MAJOR.MINOR.PATCH, and
+// "-dev.N" for the test builds before it is published (_NFSLight/VERSIONING.md)
+#define NL_VERSION "2.0.0"
+
 #pragma comment(lib, "d3d11.lib")
 #pragma comment(lib, "dxguid.lib")
 #pragma comment(lib, "gdi32.lib")
@@ -55,45 +59,45 @@ static void Log(const char* fmt, ...)
 struct Param { const char* key; const char* label; float def, mn, mx, step, v; };
 static Param g_p[] = {
     { "ContactStrength", "Contact shadows (screen space)", 0.0f, 0.0f, 1.0f, 0.1f, 0 },
-    { "ContactLength", "Contact length, m", 0.8f, 0.1f, 4.0f, 0.1f, 0 },
+    { "ContactLength", "Contact length, m", 0.9f, 0.1f, 4.0f, 0.1f, 0 },
     { "ContactThickness", "Contact thickness, m", 0.5f, 0.05f, 3.0f, 0.05f, 0 },
     { "SunSize", "Sun size (x real sun)", 3.0f, 0.0f, 40.0f, 0.5f, 0 },
     { "MinSoftCm", "Shadow softness near, cm", 1.0f, 0.0f, 20.0f, 0.5f, 0 },
-    { "MaxSoftCm", "Shadow softness far, cm", 40.0f, 5.0f, 300.0f, 5.0f, 0 },
+    { "MaxSoftCm", "Shadow softness far, cm", 200.0f, 5.0f, 300.0f, 5.0f, 0 },
     { "AOStrength", "Ambient occlusion", 0.6f, 0.0f, 1.5f, 0.05f, 0 },
-    { "AORadius", "AO radius, m", 1.0f, 0.1f, 4.0f, 0.1f, 0 },
+    { "AORadius", "AO radius, m", 1.4f, 0.1f, 4.0f, 0.1f, 0 },
     { "AmbientScale", "Ambient light", 1.0f, 0.0f, 2.0f, 0.05f, 0 },
     { "SunScale", "Sun strength", 1.0f, 0.0f, 3.0f, 0.05f, 0 },
     { "ContactBias", "Contact start offset, m", 0.03f, 0.0f, 0.5f, 0.01f, 0 },
     { "SharpCm", "Sharp shadow up to, cm", 45.0f, 0.0f, 300.0f, 5.0f, 0 },
     { "ShadowDarkness", "Shadow darkness (1 = game)", 0.85f, 0.3f, 1.5f, 0.05f, 0 },
-    { "SkyTint", "Sky-blue tint in shadow", 0.5f, 0.0f, 2.0f, 0.1f, 0 },
+    { "SkyTint", "Sky-blue tint in shadow", 1.1f, 0.0f, 2.0f, 0.1f, 0 },
     { "SunWarmth", "Sun warmth (- cool + warm)", 0.3f, -1.0f, 1.0f, 0.05f, 0 },
-    { "AmbientTint", "Ambient tint (- cool + warm)", 0.0f, -1.0f, 1.0f, 0.05f, 0 },
-    { "HazeAmount", "Haze", 1.0f, 0.0f, 6.0f, 0.1f, 0 },
-    { "HazeHeight", "Haze height, m", 60.0f, 5.0f, 500.0f, 5.0f, 0 },
+    { "AmbientTint", "Ambient tint (- cool + warm)", 0.2f, -1.0f, 1.0f, 0.05f, 0 },
+    { "HazeAmount", "Haze", 0.6f, 0.0f, 6.0f, 0.1f, 0 },
+    { "HazeHeight", "Haze height, m", 180.0f, 5.0f, 500.0f, 5.0f, 0 },
     { "SunGlow", "Glow around the sun", 1.0f, 0.0f, 4.0f, 0.1f, 0 },
     { "Shafts", "Light shafts", 1.0f, 0.0f, 1.0f, 0.1f, 0 },
     { "HazeBlue", "Haze colour (0 grey, 1 sky blue)", 0.6f, 0.0f, 1.0f, 0.05f, 0 },
-    { "BounceLight", "Bounce light", 1.0f, 0.0f, 4.0f, 0.1f, 0 },
-    { "BounceRadius", "Bounce light reach, m", 2.5f, 0.5f, 8.0f, 0.25f, 0 },
+    { "BounceLight", "Bounce light", 4.0f, 0.0f, 4.0f, 0.1f, 0 },
+    { "BounceRadius", "Bounce light reach, m", 8.0f, 0.5f, 8.0f, 0.25f, 0 },
     { "FastPath", "Fast path (no frame copies)", 1.0f, 0.0f, 1.0f, 1.0f, 0 },
     { "BounceAllLights", "Bounce light source", 1.0f, 0.0f, 1.0f, 1.0f, 0 },
-    { "BounceSmoothing", "Bounce smoothing over frames", 0.75f, 0.0f, 0.95f, 0.05f, 0 },
-    { "LampLight", "Lamp light", 1.0f, 0.0f, 10.0f, 0.1f, 0 },
+    { "BounceSmoothing", "Bounce smoothing over frames", 0.95f, 0.0f, 0.95f, 0.05f, 0 },
+    { "LampLight", "Lamp light", 2.5f, 0.0f, 10.0f, 0.1f, 0 },
     { "LampThreshold", "Lamp detection threshold", 6.0f, 2.0f, 40.0f, 1.0f, 0 },
     { "LampReach", "Lamps drawn up to, m", 200.0f, 20.0f, 1000.0f, 10.0f, 0 },
-    { "LampSource", "Lamps used", 1.0f, 0.0f, 2.0f, 1.0f, 0 },
+    { "LampSource", "Lamps used", 2.0f, 0.0f, 2.0f, 1.0f, 0 },
     { "LampMapByDay", "Map lamps by day", 0.0f, 0.0f, 1.0f, 0.1f, 0 },
     { "LampAutoLearn", "Learn steady lamps into the map", 0.0f, 0.0f, 1.0f, 1.0f, 0 },
     { "ManualLampPower", "First hand-placed lamp power", 20.0f, 1.0f, 200.0f, 1.0f, 0 },
     { "KnockedLamp", "Lamp of a knocked-down post", 0.0f, 0.0f, 1.0f, 1.0f, 0 },
-    { "AutoLamps", "Lamps on every post (templates)", 1.0f, 0.0f, 1.0f, 1.0f, 0 },
+    { "AutoLamps", "Lamps on every post (templates)", 0.0f, 0.0f, 1.0f, 1.0f, 0 },
     { "LampRadius", "Lamp light radius, m", 40.0f, 5.0f, 150.0f, 1.0f, 0 },
     { "LampShadows", "Lamp shadows (screen space)", 1.0f, 0.0f, 1.0f, 0.1f, 0 },
     { "LampShadowThickness", "Lamp shadow caster thickness, m", 1.5f, 0.2f, 6.0f, 0.1f, 0 },
-    { "NightAmbient", "Night ambient (baked light, sky)", 0.75f, 0.1f, 1.0f, 0.05f, 0 },
-    { "LampShadowMaps", "Lamp shadow maps (walls, buildings)", 1.0f, 0.0f, 1.0f, 1.0f, 0 },
+    { "NightAmbient", "Night ambient (baked light, sky)", 0.65f, 0.1f, 1.0f, 0.05f, 0 },
+    { "LampShadowMaps", "Lamp shadow maps (walls, buildings)", 0.0f, 0.0f, 1.0f, 1.0f, 0 },
     { "LampSize", "Lamp size (shadow softness), m", 0.3f, 0.02f, 2.0f, 0.02f, 0 },
     { "LampShadowBudget", "Lamp shadow objects a frame", 100.0f, 25.0f, 2000.0f, 25.0f, 0 },
     { "LampShadowCutouts", "Lamp shadow cut-outs (leaves, fences)", 0.0f, 0.0f, 1.0f, 1.0f, 0 },
@@ -101,43 +105,43 @@ static Param g_p[] = {
     { "LampResolution", "Lamp light at half resolution (faster)", 1.0f, 0.0f, 1.0f, 1.0f, 0 },
     { "Look", "Colour grading", 1.0f, 0.0f, 1.0f, 1.0f, 0 },
     { "LookExposure", "Exposure, EV", 0.0f, -2.0f, 2.0f, 0.05f, 0 },
-    { "LookContrast", "Contrast", 1.1f, 0.5f, 2.0f, 0.05f, 0 },
-    { "LookShadows", "Shadows (- deeper, + lifted)", 0.05f, -1.0f, 1.0f, 0.05f, 0 },
-    { "LookHighlights", "Highlights (- recovered)", -0.15f, -1.0f, 1.0f, 0.05f, 0 },
-    { "LookSaturation", "Saturation", 1.0f, 0.0f, 2.0f, 0.05f, 0 },
-    { "LookVibrance", "Vibrance (dull colours)", 0.25f, -1.0f, 1.0f, 0.05f, 0 },
-    { "LookTemperature", "Temperature (- cool + warm)", 0.05f, -1.0f, 1.0f, 0.05f, 0 },
-    { "LookTint", "Tint (- green + magenta)", 0.0f, -1.0f, 1.0f, 0.05f, 0 },
-    { "LookClarity", "Clarity (local contrast)", 0.35f, 0.0f, 1.0f, 0.05f, 0 },
-    { "LookDehaze", "Dehaze", 0.4f, 0.0f, 1.0f, 0.05f, 0 },
-    { "LookSharpen", "Sharpen", 0.3f, 0.0f, 1.0f, 0.05f, 0 },
+    { "LookContrast", "Contrast", 1.0f, 0.5f, 2.0f, 0.05f, 0 },
+    { "LookShadows", "Shadows (- deeper, + lifted)", 0.75f, -1.0f, 1.0f, 0.05f, 0 },
+    { "LookHighlights", "Highlights (- recovered)", -0.1f, -1.0f, 1.0f, 0.05f, 0 },
+    { "LookSaturation", "Saturation", 0.85f, 0.0f, 2.0f, 0.05f, 0 },
+    { "LookVibrance", "Vibrance (dull colours)", 0.1f, -1.0f, 1.0f, 0.05f, 0 },
+    { "LookTemperature", "Temperature (- cool + warm)", 0.15f, -1.0f, 1.0f, 0.05f, 0 },
+    { "LookTint", "Tint (- green + magenta)", 0.05f, -1.0f, 1.0f, 0.05f, 0 },
+    { "LookClarity", "Clarity (local contrast)", 0.2f, 0.0f, 1.0f, 0.05f, 0 },
+    { "LookDehaze", "Dehaze", 0.25f, 0.0f, 1.0f, 0.05f, 0 },
+    { "LookSharpen", "Sharpen", 0.1f, 0.0f, 1.0f, 0.05f, 0 },
     { "LookVignette", "Vignette", 0.2f, 0.0f, 1.0f, 0.05f, 0 },
-    { "LookSplitTone", "Split toning (cool shadows, warm lights)", 0.25f, 0.0f, 1.0f, 0.05f, 0 },
-    { "LookBloom", "Bloom (glow of bright parts)", 0.2f, 0.0f, 1.0f, 0.05f, 0 },
+    { "LookSplitTone", "Split toning (cool shadows, warm lights)", 0.35f, 0.0f, 1.0f, 0.05f, 0 },
+    { "LookBloom", "Bloom (glow of bright parts)", 0.3f, 0.0f, 1.0f, 0.05f, 0 },
     { "LookGrain", "Film grain", 0.0f, 0.0f, 1.0f, 0.05f, 0 },
     { "LookPreset", "Look preset", 0.0f, 0.0f, 4.0f, 1.0f, 0 },
-    { "SkyOcclusion", "Sky light occlusion (large-scale AO)", 0.8f, 0.0f, 1.0f, 0.05f, 0 },
-    { "SkyOcclusionRadius", "Sky occlusion radius, m", 6.0f, 1.0f, 20.0f, 0.5f, 0 },
+    { "SkyOcclusion", "Sky light occlusion (large-scale AO)", 0.9f, 0.0f, 1.0f, 0.05f, 0 },
+    { "SkyOcclusionRadius", "Sky occlusion radius, m", 10.5f, 1.0f, 20.0f, 0.5f, 0 },
     { "Reflections", "Reflections (screen space)", 0.8f, 0.0f, 1.5f, 0.05f, 0 },
     { "WetGround", "Wet ground (roads after rain)", 0.3f, 0.0f, 1.0f, 0.05f, 0 },
-    { "ReflectionDistance", "Reflections up to, m", 150.0f, 30.0f, 400.0f, 10.0f, 0 },
-    { "ReflectionScale", "Reflection resolution, % of the screen", 70.0f, 30.0f, 100.0f, 5.0f, 0 },
-    { "LampGlow", "Lamp glow in the air", 1.0f, 0.0f, 4.0f, 0.1f, 0 },
-    { "NightHazeGlow", "City glow in the night haze", 1.0f, 0.0f, 4.0f, 0.1f, 0 },
-    { "HazeBrightness", "Haze brightness", 1.0f, 0.3f, 3.0f, 0.05f, 0 },
-    { "HeadlightBeams", "Headlight beams in the air", 0.5f, 0.0f, 3.0f, 0.05f, 0 },
-    { "GameHeadlights", "The game's headlight light on the road", 1.0f, 0.0f, 2.0f, 0.05f, 0 },
-    { "HeadlightShadowSoftness", "Headlight shadow softness (0 = the game's)", 3.0f, 0.0f, 12.0f, 0.5f, 0 },
-    { "HeadlightBeamLength", "Headlight beam length in the air, m", 20.0f, 5.0f, 80.0f, 1.0f, 0 },
-    { "TrafficLights", "Traffic cars' lights (all)", 1.0f, 0.0f, 4.0f, 0.1f, 0 },
-    { "TrafficLightReach", "Traffic headlights: reach, m", 12.0f, 4.0f, 40.0f, 1.0f, 0 },
-    { "TrafficHeadBrightness", "Traffic headlights: brightness", 1.0f, 0.0f, 4.0f, 0.05f, 0 },
+    { "ReflectionDistance", "Reflections up to, m", 400.0f, 30.0f, 400.0f, 10.0f, 0 },
+    { "ReflectionScale", "Reflection resolution, % of the screen", 100.0f, 30.0f, 100.0f, 5.0f, 0 },
+    { "LampGlow", "Lamp glow in the air", 0.3f, 0.0f, 4.0f, 0.1f, 0 },
+    { "NightHazeGlow", "City glow in the night haze", 0.0f, 0.0f, 4.0f, 0.1f, 0 },
+    { "HazeBrightness", "Haze brightness", 0.65f, 0.3f, 3.0f, 0.05f, 0 },
+    { "HeadlightBeams", "Headlight beams in the air", 0.35f, 0.0f, 3.0f, 0.05f, 0 },
+    { "GameHeadlights", "The game's headlight light on the road", 0.55f, 0.0f, 2.0f, 0.05f, 0 },
+    { "HeadlightShadowSoftness", "Headlight shadow softness (0 = the game's)", 12.0f, 0.0f, 12.0f, 0.5f, 0 },
+    { "HeadlightBeamLength", "Headlight beam length in the air, m", 30.0f, 5.0f, 80.0f, 1.0f, 0 },
+    { "TrafficLights", "Traffic cars' lights (all)", 0.2f, 0.0f, 4.0f, 0.1f, 0 },
+    { "TrafficLightReach", "Traffic headlights: reach, m", 10.0f, 4.0f, 40.0f, 1.0f, 0 },
+    { "TrafficHeadBrightness", "Traffic headlights: brightness", 0.5f, 0.0f, 4.0f, 0.05f, 0 },
     { "TrafficHeadWarmth", "Traffic headlights: warmth (0 xenon, 1 halogen)", 0.5f, 0.0f, 1.0f, 0.05f, 0 },
     { "TrafficHeadSaturation", "Traffic headlights: saturation", 1.0f, 0.0f, 2.0f, 0.05f, 0 },
-    { "TrafficHeadCone", "Traffic headlights: cone half angle, deg", 57.0f, 15.0f, 85.0f, 1.0f, 0 },
-    { "TrafficTailBrightness", "Traffic tail lights: brightness", 1.0f, 0.0f, 4.0f, 0.05f, 0 },
+    { "TrafficHeadCone", "Traffic headlights: cone half angle, deg", 47.0f, 15.0f, 85.0f, 1.0f, 0 },
+    { "TrafficTailBrightness", "Traffic tail lights: brightness", 0.7f, 0.0f, 4.0f, 0.05f, 0 },
     { "TrafficTailSaturation", "Traffic tail lights: saturation", 1.0f, 0.0f, 2.0f, 0.05f, 0 },
-    { "TrafficTailReach", "Traffic tail lights: reach, m", 8.0f, 2.0f, 30.0f, 1.0f, 0 },
+    { "TrafficTailReach", "Traffic tail lights: reach, m", 3.0f, 2.0f, 30.0f, 1.0f, 0 },
     { "TrafficTailCone", "Traffic tail lights: cone half angle, deg", 81.0f, 20.0f, 90.0f, 1.0f, 0 },
     { "AimedCarHeadOut", "Aimed car: headlights apart (+) / together", 0.0f, -1.0f, 1.0f, 0.02f, 0 },
     { "AimedCarHeadUp", "Aimed car: headlights up / down", 0.0f, -1.0f, 1.0f, 0.02f, 0 },
@@ -146,105 +150,105 @@ static Param g_p[] = {
     { "AimedCarTailUp", "Aimed car: tail lights up / down", 0.0f, -1.0f, 1.0f, 0.02f, 0 },
     { "AimedCarTailBack", "Aimed car: tail lights back (+) / forward", 0.0f, -1.5f, 1.5f, 0.02f, 0 },
     { "Sky", "Sky: ours (clouds, city glow, stars)", 1.0f, 0.0f, 1.0f, 1.0f, 0 },
-    { "SkyGameClouds", "Sky: more of the game's clouds", 0.4f, 0.0f, 1.0f, 0.05f, 0 },
-    { "SkyClouds", "Sky: cloud cover", 0.45f, 0.0f, 1.0f, 0.05f, 0 },
-    { "SkyCloudBrightness", "Sky: cloud brightness", 1.0f, 0.0f, 4.0f, 0.05f, 0 },
-    { "SkyCloudScale", "Sky: cloud size (smaller +)", 1.0f, 0.3f, 3.0f, 0.05f, 0 },
+    { "SkyGameClouds", "Sky: more of the game's clouds", 0.0f, 0.0f, 1.0f, 0.05f, 0 },
+    { "SkyClouds", "Sky: cloud cover", 0.55f, 0.0f, 1.0f, 0.05f, 0 },
+    { "SkyCloudBrightness", "Sky: cloud brightness", 0.25f, 0.0f, 4.0f, 0.05f, 0 },
+    { "SkyCloudScale", "Sky: cloud size (smaller +)", 1.05f, 0.3f, 3.0f, 0.05f, 0 },
     { "SkyCloudSpeed", "Sky: wind", 1.0f, 0.0f, 5.0f, 0.1f, 0 },
-    { "SkyCityGlow", "Sky: city glow at night", 1.0f, 0.0f, 4.0f, 0.1f, 0 },
-    { "SkyStars", "Sky: stars", 0.5f, 0.0f, 2.0f, 0.05f, 0 },
+    { "SkyCityGlow", "Sky: city glow at night", 0.0f, 0.0f, 4.0f, 0.1f, 0 },
+    { "SkyStars", "Sky: stars", 1.35f, 0.0f, 2.0f, 0.05f, 0 },
     { "SkyCloudShadows", "Sky: cloud shadows (overcast at full cover)", 0.85f, 0.0f, 1.0f, 0.05f, 0 },
-    { "SkyCloudType", "Sky: cloud type (flat > heaped > towering)", 0.5f, 0.0f, 1.0f, 0.05f, 0 },
-    { "SkyCirrus", "Sky: high feathery clouds", 0.2f, 0.0f, 1.0f, 0.05f, 0 },
+    { "SkyCloudType", "Sky: cloud type (flat > heaped > towering)", 0.4f, 0.0f, 1.0f, 0.05f, 0 },
+    { "SkyCirrus", "Sky: high feathery clouds", 0.0f, 0.0f, 1.0f, 0.05f, 0 },
     { "SkyRainClouds", "Sky: rain clouds (dark bellies)", 0.0f, 0.0f, 1.0f, 0.05f, 0 },
     { "SkyWeather", "Sky: weather", 0.0f, 0.0f, 6.0f, 1.0f, 0 },
     { "SkyQuality", "Sky: cloud quality (steps)", 0.5f, 0.0f, 1.0f, 0.1f, 0 },
-    { "SkyCloudRes", "Sky: cloud resolution", 1.0f, 0.0f, 3.0f, 1.0f, 0 },
+    { "SkyCloudRes", "Sky: cloud resolution", 2.0f, 0.0f, 3.0f, 1.0f, 0 },
     { "LookFilmCurve", "Film curve (soft highlights, photo tone)", 0.0f, 0.0f, 1.0f, 0.05f, 0 },
-    { "LookRedSaturation", "Red saturation", 1.0f, 0.0f, 1.5f, 0.05f, 0 },
-    { "LookHighlightDesat", "Highlights towards white", 0.0f, 0.0f, 1.0f, 0.05f, 0 },
-    { "CarPaintReflections", "Car paint reflections (clear coat)", 1.0f, 0.0f, 2.0f, 0.05f, 0 },
-    { "GameWetness", "The game's own wet roads / puddles", 1.0f, 0.0f, 1.0f, 0.05f, 0 },
-    { "DryGloss", "Dry surfaces: the game's gloss kept (less = matte)", 0.55f, 0.0f, 1.0f, 0.05f, 0 },
-    { "Puddles", "Puddles, small mirrors (on wet asphalt)", 0.0f, 0.0f, 1.0f, 0.05f, 0 },
+    { "LookRedSaturation", "Red saturation", 0.95f, 0.0f, 1.5f, 0.05f, 0 },
+    { "LookHighlightDesat", "Highlights towards white", 0.25f, 0.0f, 1.0f, 0.05f, 0 },
+    { "CarPaintReflections", "Car paint reflections (clear coat; over 1: a mirror for shots)", 0.35f, 0.0f, 2.0f, 0.05f, 0 },
+    { "GameWetness", "The game's own wet roads / puddles", 0.0f, 0.0f, 1.0f, 0.05f, 0 },
+    { "DryGloss", "Dry surfaces: the game's gloss kept (less = matte)", 1.0f, 0.0f, 1.0f, 0.05f, 0 },
+    { "Puddles", "Puddles, small mirrors (on wet asphalt)", 1.0f, 0.0f, 1.0f, 0.05f, 0 },
     { "SunShadowMaps", "Sun shadows: our own maps (sharp near the caster, soft far)", 1.0f, 0.0f, 1.0f, 1.0f, 0 },
-    { "SunAngle", "Sun size for shadows (1 = the real sun, 0.53 deg)", 1.0f, 0.0f, 8.0f, 0.25f, 0 },
-    { "ShadowResolution", "Shadow map resolution", 1.0f, 0.0f, 2.0f, 1.0f, 0 },
-    { "ShadowDistance", "Shadow maps reach, m", 270.0f, 90.0f, 810.0f, 30.0f, 0 },
-    { "ShadowSmoothing", "Shadow smoothing over frames", 0.8f, 0.0f, 0.95f, 0.05f, 0 },
+    { "SunAngle", "Sun size for shadows (1 = the real sun, 0.53 deg)", 2.0f, 0.0f, 8.0f, 0.25f, 0 },
+    { "ShadowResolution", "Shadow map resolution", 2.0f, 0.0f, 2.0f, 1.0f, 0 },
+    { "ShadowDistance", "Shadow maps reach, m", 810.0f, 90.0f, 810.0f, 30.0f, 0 },
+    { "ShadowSmoothing", "Shadow smoothing over frames", 0.95f, 0.0f, 0.95f, 0.05f, 0 },
     { "ShadowSharpestCm", "Sharpest shadow edge, cm", 0.3f, 0.0f, 5.0f, 0.1f, 0 },
     { "ShadowCasterReach", "Softening counted for casters up to, m", 80.0f, 10.0f, 300.0f, 10.0f, 0 },
-    { "ShadowFarBudget", "Kept shadows: most objects a frame while redrawn", 200.0f, 50.0f, 4000.0f, 50.0f, 0 },
-    { "Lighting", "Lighting model", 0.0f, 0.0f, 1.0f, 1.0f, 0 },
-    { "SurfaceReflectance", "Surfaces' own reflectance (1 = 4%, real stone)", 1.0f, 0.0f, 3.0f, 0.1f, 0 },
-    { "SkyReflections", "Sky reflected by rough surfaces", 1.0f, 0.0f, 3.0f, 0.1f, 0 },
+    { "ShadowFarBudget", "Kept shadows: most objects a frame while redrawn", 400.0f, 50.0f, 4000.0f, 50.0f, 0 },
+    { "Lighting", "Lighting model", 1.0f, 0.0f, 1.0f, 1.0f, 0 },
+    { "SurfaceReflectance", "Surfaces' own reflectance (1 = 4%, real stone)", 0.6f, 0.0f, 3.0f, 0.1f, 0 },
+    { "SkyReflections", "Sky reflected by rough surfaces", 0.6f, 0.0f, 3.0f, 0.1f, 0 },
     { "Roughness", "Surface roughness (x the game's)", 1.0f, 0.3f, 1.5f, 0.05f, 0 },
     { "Relief", "Relief: small shadows and cavities from normal maps", 1.0f, 0.0f, 2.0f, 0.1f, 0 },
-    { "ReliefDepth", "Relief depth (x)", 1.0f, 0.2f, 5.0f, 0.1f, 0 },
+    { "ReliefDepth", "Relief depth (x)", 1.2f, 0.2f, 5.0f, 0.1f, 0 },
     { "ReliefReachCm", "Relief reach, cm", 12.0f, 2.0f, 40.0f, 1.0f, 0 },
-    { "ReliefWalls", "Relief on walls (x, brick, stone)", 2.3f, 0.0f, 5.0f, 0.1f, 0 },
+    { "ReliefWalls", "Relief on walls (x, brick, stone)", 3.7f, 0.0f, 5.0f, 0.1f, 0 },
     { "Parallax", "Parallax: depth on roads and pavements", 1.0f, 0.0f, 1.0f, 1.0f, 0 },
     { "ParallaxDepthCm", "Parallax depth, cm", 3.0f, 0.5f, 15.0f, 0.5f, 0 },
     { "ParallaxFadeM", "Parallax up to, m", 30.0f, 5.0f, 100.0f, 5.0f, 0 },
     { "ParallaxWallsCm", "Parallax on buildings, cm (heights from normal maps)", 1.5f, 0.0f, 10.0f, 0.25f, 0 },
     { "ShadowMaskHalf", "Shadow mask at half resolution (faster; edges kept)", 1.0f, 0.0f, 1.0f, 1.0f, 0 },
-    { "SkipGameShadows", "The game's own shadow maps only past ours (faster)", 0.0f, 0.0f, 1.0f, 1.0f, 0 },
-    { "SunPath", "Sun and moon", 1.0f, 0.0f, 1.0f, 1.0f, 0 },
+    { "SkipGameShadows", "The game's own shadow maps only past ours (faster)", 1.0f, 0.0f, 1.0f, 1.0f, 0 },
+    { "SunPath", "Sun path", 1.0f, 0.0f, 1.0f, 1.0f, 0 },
     { "SunRiseDeg", "Sun / moon: light fades in over its first (deg up)", 8.0f, 0.0f, 20.0f, 1.0f, 0 },
     { "MoonShadows", "Night light", 1.0f, 0.0f, 1.0f, 1.0f, 0 },
     { "ClockShift", "Clock: shift, h (06:00 = the game's sun comes on)", 0.0f, -12.0f, 12.0f, 0.25f, 0 },
-    { "SunriseHour", "Sunrise at", 6.0f, 0.0f, 12.0f, 0.25f, 0 },
-    { "SunsetHour", "Sunset at", 20.75f, 12.0f, 24.0f, 0.25f, 0 },
+    { "SunriseHour", "Sunrise at", 3.75f, 0.0f, 12.0f, 0.25f, 0 },
+    { "SunsetHour", "Sunset at", 24.0f, 12.0f, 24.0f, 0.25f, 0 },
     { "SunNoonDeg", "Sun: height at noon, deg", 50.0f, 10.0f, 89.0f, 1.0f, 0 },
     { "SunTurnDeg", "Sun: path turned around the sky, deg", 0.0f, -180.0f, 180.0f, 5.0f, 0 },
     { "SunColour", "Sun: colour", 1.0f, 0.0f, 1.0f, 1.0f, 0 },
-    { "MoonLight", "Moon: brightness", 0.25f, 0.0f, 2.0f, 0.05f, 0 },
+    { "MoonLight", "Moon: brightness", 0.05f, 0.0f, 2.0f, 0.05f, 0 },
     { "SunPathDebug", "Debug: the sun's paths on the screen and a sky map", 0.0f, 0.0f, 1.0f, 1.0f, 0 },
-    { "NightEV", "Night: brightness of the picture, EV (with LOOK on)", -1.0f, -4.0f, 1.0f, 0.25f, 0 },
+    { "NightEV", "Night: brightness of the picture, EV (with LOOK on)", 0.0f, -4.0f, 1.0f, 0.25f, 0 },
     { "SkyNight", "Night: the sky darkens with our sun (not the game's)", 1.0f, 0.0f, 1.0f, 1.0f, 0 },
     { "SunLowDim", "Sun: dimmer when low (strength ~ sin(height)^this)", 1.3f, 0.0f, 3.0f, 0.1f, 0 },
-    { "HazeDawn", "Haze at sunrise (x the haze)", 2.0f, 0.0f, 5.0f, 0.1f, 0 },
+    { "HazeDawn", "Haze at sunrise (x the haze)", 0.373f, 0.0f, 5.0f, 0.1f, 0 },
     { "HazeDawnHours", "Haze: the dawn's thins over, h", 2.5f, 0.25f, 8.0f, 0.25f, 0 },
-    { "HazeDay", "Haze by day (x the haze)", 0.5f, 0.0f, 3.0f, 0.05f, 0 },
+    { "HazeDay", "Haze by day (x the haze)", 0.35f, 0.0f, 3.0f, 0.05f, 0 },
     { "HazeNight", "Haze at night (x the haze)", 0.0f, 0.0f, 3.0f, 0.05f, 0 },
     { "MoonHeightDeg", "Moon: height, deg", 35.0f, 5.0f, 85.0f, 1.0f, 0 },
     { "MoonTurnDeg", "Moon: direction, deg (0 = over the sun's noon)", 0.0f, -180.0f, 180.0f, 5.0f, 0 },
     { "MoonDriftDeg", "Moon: moves over the night, deg", 20.0f, 0.0f, 120.0f, 1.0f, 0 },
     { "LampGroup", "Group", 0.0f, 0.0f, 31.0f, 1.0f, 0 },
     { "LampGroupOn", "  its lamps", 1.0f, 0.0f, 1.0f, 1.0f, 0 },
-    { "LampGroupHue", "  colour: hue (0 red, 30 orange, 60 yellow, 210 blue)", 30.0f, 0.0f, 360.0f, 5.0f, 0 },
-    { "LampGroupSat", "  colour: saturation (0 white)", 0.5f, 0.0f, 1.0f, 0.05f, 0 },
-    { "LampGroupPower", "  brightness", 1.0f, 0.0f, 40.0f, 0.05f, 0 },
+    { "LampGroupHue", "  colour: hue (0 red, 30 orange, 60 yellow, 210 blue)", 36.0f, 0.0f, 360.0f, 5.0f, 0 },
+    { "LampGroupSat", "  colour: saturation (0 white)", 0.6f, 0.0f, 1.0f, 0.05f, 0 },
+    { "LampGroupPower", "  brightness", 1.95f, 0.0f, 40.0f, 0.05f, 0 },
     { "LampGroupRadius", "  light reaches, m (0 = the Lamps' radius)", 0.0f, 0.0f, 60.0f, 1.0f, 0 },
     { "LampGroupReach", "  lit up to, m from the camera (0 = the Lamps')", 0.0f, 0.0f, 1500.0f, 25.0f, 0 },
     { "LampGroupGlow", "  glow in the air (haze)", 1.0f, 0.0f, 1.0f, 1.0f, 0 },
     { "LampsMax", "Lamps a frame, at most (fewer: faster)", 256.0f, 16.0f, 256.0f, 16.0f, 0 },
-    { "SsrRay", "Reflections: ray length, m (up walls and towers)", 150.0f, 20.0f, 500.0f, 10.0f, 0 },
+    { "SsrRay", "Reflections: ray length, m (up walls and towers)", 380.0f, 20.0f, 500.0f, 10.0f, 0 },
     { "SsrSky", "Reflections: our sky where the screen has none", 1.0f, 0.0f, 1.0f, 1.0f, 0 },
-    { "WetOther", "Wet ground: pavements, roofs, tiles (x the roads')", 0.3f, 0.0f, 1.0f, 0.05f, 0 },
-    { "SsrSmooth", "Noise: reflections smoothed", 1.0f, 0.0f, 2.0f, 1.0f, 0 },
+    { "WetOther", "Wet ground: pavements, roofs, tiles (x the roads')", 1.0f, 0.0f, 1.0f, 0.05f, 0 },
+    { "SsrSmooth", "Noise: reflections smoothed", 0.0f, 0.0f, 2.0f, 1.0f, 0 },
     { "SsrClamp", "Noise: reflections' bright dots cut (x spread; 0 = off)", 2.0f, 0.0f, 6.0f, 0.5f, 0 },
     { "SsrHistory", "Noise: reflections blended over frames (x)", 1.0f, 0.0f, 1.5f, 0.1f, 0 },
     { "SsrJitter", "Noise: reflection rays jittered (1.46: on: the history smooths them)", 1.0f, 0.0f, 1.0f, 1.0f, 0 },
     { "WetBumps", "Noise: wet stones' relief kept in reflections", 0.1f, 0.0f, 1.0f, 0.05f, 0 },
-    { "SpecAA", "Noise: anti-shimmer (highlights and bumpy reflections)", 1.0f, 0.0f, 4.0f, 0.25f, 0 },
+    { "SpecAA", "Noise: anti-shimmer (highlights and bumpy reflections)", 0.0f, 0.0f, 4.0f, 0.25f, 0 },
     { "WetLightGloss", "Noise: wet gloss for the game's own lights", 0.7f, 0.0f, 0.95f, 0.05f, 0 },
     { "WetSharp", "Wet ground: reflections' sharpness (1 = a mirror)", 0.8f, 0.4f, 1.0f, 0.05f, 0 },
     { "SsrClip", "Noise: reflections' history kept (x this frame's spread; more: steadier, less: no ghosts)", 1.25f, 0.25f, 4.0f, 0.25f, 0 },
     { "PuddleBig", "Puddles, big and matte (as the game's own): how much", 1.0f, 0.0f, 1.0f, 0.05f, 0 },
-    { "PuddleBigSize", "  their size (more: wider)", 0.5f, 0.0f, 1.0f, 0.05f, 0 },
+    { "PuddleBigSize", "  their size (more: wider)", 0.75f, 0.0f, 1.0f, 0.05f, 0 },
     { "PuddleBigGloss", "  their sharpness (0.95 = a mirror)", 0.6f, 0.3f, 0.95f, 0.05f, 0 },
-    { "SsrEarly", "Reflections: of the scene before the game's effects (no headlight halos over cars)", 1.0f, 0.0f, 1.0f, 1.0f, 0 },
-    { "PuddleBigWater", "  water in them (0 = just damp: darker, a faint sheen; 1 = standing water)", 0.2f, 0.0f, 1.0f, 0.05f, 0 },
-    { "PuddleSize", "  their size (more: wider)", 0.5f, 0.0f, 1.0f, 0.05f, 0 },
+    { "SsrEarly", "Reflections: of the scene before the game's effects (no headlight halos over cars)", 0.0f, 0.0f, 1.0f, 1.0f, 0 },
+    { "PuddleBigWater", "  water in them (0 = just damp: darker, a faint sheen; 1 = standing water)", 0.8f, 0.0f, 1.0f, 0.05f, 0 },
+    { "PuddleSize", "  their size (more: wider)", 0.1f, 0.0f, 1.0f, 0.05f, 0 },
     { "PuddleGloss", "  their sharpness (0.95 = a mirror)", 0.95f, 0.3f, 0.95f, 0.05f, 0 },
     { "PuddleWater", "  water in them (0 = just damp: darker, a faint sheen; 1 = standing water)", 1.0f, 0.0f, 1.0f, 0.05f, 0 },
     { "ShadowSunStep", "Shadows: far maps drawn again as the sun moves (x the step; less: smoother, costs more)", 0.3f, 0.1f, 1.0f, 0.05f, 0 },
-    { "ShadowCityMap", "Shadows: buildings out of the game's view still cast (the city's height map)", 1.0f, 0.0f, 1.0f, 1.0f, 0 },
+    { "ShadowCityMap", "Shadows: buildings out of the game's view still cast (the city's height map)", 0.0f, 0.0f, 1.0f, 1.0f, 0 },
     { "ShadowOnly", "Shadows (test): only one of our maps everywhere it reaches (1 red near .. 4 yellow far), no help from the others", 0.0f, 0.0f, 4.0f, 1.0f, 0 },
-    { "SkyOcclusionCosine", "Sky occlusion: cosine-weighted (GTAO): low horizons darken less", 0.0f, 0.0f, 1.0f, 1.0f, 0 },
+    { "SkyOcclusionCosine", "Sky occlusion: cosine-weighted (GTAO): low horizons darken less", 1.0f, 0.0f, 1.0f, 1.0f, 0 },
     { "AOMultiBounce", "AO: light bounced in the corner (bright surfaces darken less)", 0.0f, 0.0f, 1.0f, 1.0f, 0 },
-    { "AOBitmask", "AO: visibility bitmask (thin posts, rails cast no solid shade)", 0.0f, 0.0f, 1.0f, 1.0f, 0 },
+    { "AOBitmask", "AO: visibility bitmask (thin posts, rails cast no solid shade)", 1.0f, 0.0f, 1.0f, 1.0f, 0 },
     { "ReflSkyBright", "Reflected sky (off screen): brightness x", 1.0f, 0.0f, 3.0f, 0.05f, 0 },
     { "ReflSkySource", "Reflected sky (off screen): source (debug)", 0.0f, 0.0f, 3.0f, 1.0f, 0 },
     { "ReflSkyMatch", "Reflected sky: probe matched to the seen sky's colour", 1.0f, 0.0f, 1.0f, 0.05f, 0 },
@@ -256,17 +260,17 @@ static Param g_p[] = {
     { "PaintFlakes", "Car paint: metallic flakes (sparkle in the sun; the player's car)", 0.4f, 0.0f, 1.0f, 0.05f, 0 },
     { "CarRainDrops", "Rain on the player's car: on, how thick the drops sit (0 off)", 0.7f, 0.0f, 1.0f, 0.05f, 0 },
     // 1.81: the drops' behaviour (carrain.inc)
-    { "CarRainLanding", "Rain on the car: how much lands (x: drops a second and how thick they may sit)", 1.0f, 0.2f, 3.0f, 0.1f, 0 },
-    { "CarRainSlide", "Rain on the car: how readily drops run (x: the paint holds them less)", 1.0f, 0.3f, 3.0f, 0.1f, 0 },
-    { "CarRainSpeed", "Rain on the car: how fast a running drop goes (x)", 1.0f, 0.3f, 3.0f, 0.1f, 0 },
-    { "CarRainTrail", "Rain on the car: a run's wet track lasts (seconds)", 3.0f, 0.5f, 20.0f, 0.5f, 0 },
+    { "CarRainLanding", "Rain on the car: how much lands (x: drops a second and how thick they may sit)", 3.0f, 0.2f, 3.0f, 0.1f, 0 },
+    { "CarRainSlide", "Rain on the car: how readily drops run (x: the paint holds them less)", 0.9f, 0.3f, 3.0f, 0.1f, 0 },
+    { "CarRainSpeed", "Rain on the car: how fast a running drop goes (x)", 0.6f, 0.3f, 3.0f, 0.1f, 0 },
+    { "CarRainTrail", "Rain on the car: a run's wet track lasts (seconds)", 0.5f, 0.5f, 20.0f, 0.5f, 0 },
     { "CarRainSize", "Rain on the car: drop size (x)", 1.0f, 0.5f, 2.0f, 0.05f, 0 },
     { "CarRainWind", "Rain on the car: the air pushes drops back when driving (x)", 1.0f, 0.0f, 3.0f, 0.1f, 0 },
     { "CarRainDry", "Rain on the car: how fast drops dry after the rain (x)", 1.0f, 0.0f, 20.0f, 0.5f, 0 },
     // 1.82: the weather (weather.inc)
-    { "Weather", "Weather: on (drives the sky, the wet ground, the puddles, the haze, the car's rain)", 0.0f, 0.0f, 1.0f, 1.0f, 0 },
+    { "Weather", "Weather: on (drives the sky, the wet ground, the puddles, the haze, the car's rain)", 1.0f, 0.0f, 1.0f, 1.0f, 0 },
     { "WeatherRain", "Weather: rain now, by hand (0 none .. 1 heavy)", 0.6f, 0.0f, 1.0f, 0.05f, 0 },
-    { "WeatherClouds", "Weather: clouds, by hand (0 clear .. 1 storm; rain closes them in)", 0.3f, 0.0f, 1.0f, 0.05f, 0 },
+    { "WeatherClouds", "Weather: clouds, by hand (0 clear .. 1 storm; rain closes them in)", 0.35f, 0.0f, 1.0f, 0.05f, 0 },
     { "WeatherAuto", "Weather: changes by itself (clear .. heavy rain and back)", 0.0f, 0.0f, 1.0f, 1.0f, 0 },
     { "WeatherPhase", "Weather: minutes a phase (by itself)", 5.0f, 0.5f, 60.0f, 0.5f, 0 },
     { "WeatherSoak", "Weather: minutes of rain to soak the ground", 1.5f, 0.1f, 20.0f, 0.1f, 0 },
@@ -276,30 +280,30 @@ static Param g_p[] = {
     // 1.83: rain falling, the wind (rainfall.inc, weather.inc)
     { "Rain", "Rain falling: streaks (x; how hard: the weather's rain)", 1.0f, 0.0f, 3.0f, 0.1f, 0 },
     { "RainLength", "Rain falling: streaks' length (x: the eye's blur)", 1.0f, 0.2f, 3.0f, 0.1f, 0 },
-    { "RainDropSize", "Rain falling: drops' size (x)", 1.0f, 0.5f, 3.0f, 0.1f, 0 },
+    { "RainDropSize", "Rain falling: drops' size (x)", 3.0f, 0.5f, 3.0f, 0.1f, 0 },
     { "RainSplashes", "Rain falling: splashes on the ground (x)", 1.0f, 0.0f, 3.0f, 0.1f, 0 },
-    { "RainRipples", "Rain falling: rings on puddles (x)", 1.0f, 0.0f, 3.0f, 0.1f, 0 },
-    { "Wind", "Wind: strength, m/s (the rain slants, the car's drops blown)", 3.0f, 0.0f, 25.0f, 0.5f, 0 },
-    { "WindDir", "Wind: blows towards, degrees (0 = +z)", 45.0f, 0.0f, 360.0f, 5.0f, 0 },
-    { "WindGusts", "Wind: gusts (0 steady .. 1 gusty)", 0.4f, 0.0f, 1.0f, 0.05f, 0 },
-    { "WindStorm", "Wind: + m/s in heavy rain (the weather)", 6.0f, 0.0f, 20.0f, 0.5f, 0 },
+    { "RainRipples", "Rain falling: rings on puddles (x)", 0.6f, 0.0f, 3.0f, 0.1f, 0 },
+    { "Wind", "Wind: strength, m/s (the rain slants, the car's drops blown)", 4.314f, 0.0f, 25.0f, 0.5f, 0 },
+    { "WindDir", "Wind: blows towards, degrees (0 = +z)", 240.0f, 0.0f, 360.0f, 5.0f, 0 },
+    { "WindGusts", "Wind: gusts (0 steady .. 1 gusty)", 0.62f, 0.0f, 1.0f, 0.05f, 0 },
+    { "WindStorm", "Wind: + m/s in heavy rain (the weather)", 2.0f, 0.0f, 20.0f, 0.5f, 0 },
     // 1.84
-    { "RainSpeed", "Rain falling: how fast the drops fall (x)", 1.0f, 0.3f, 2.0f, 0.05f, 0 },
+    { "RainSpeed", "Rain falling: how fast the drops fall (x)", 1.358f, 0.3f, 2.0f, 0.05f, 0 },
     { "UnderCarDark", "Reflections: no sky under the player's car (its dark patch in puddles)", 1.0f, 0.0f, 1.0f, 1.0f, 0 },
-    { "LensDrops", "Rain on the camera's lens (drops that slide, merge, blow off)", 1.0f, 0.0f, 3.0f, 0.1f, 0 },
-    { "LensDropSize", "Rain on the camera's lens: drop size (x)", 1.0f, 0.3f, 3.0f, 0.1f, 0 },
-    { "LensDropsOn", "Rain on the camera's lens: on / off", 1.0f, 0.0f, 1.0f, 1.0f, 0 },   // 1.86
-    { "WindLeaves", "Wind: trees' leaves sway (x; 0 off)", 1.0f, 0.0f, 3.0f, 0.1f, 0 },   // 1.87 (wind.inc)
-    { "WindFlutter", "Wind: leaves flutter (x; 0 off)", 1.0f, 0.0f, 3.0f, 0.1f, 0 },
+    { "LensDrops", "Rain on the camera's lens (drops that slide, merge, blow off)", 3.0f, 0.0f, 3.0f, 0.1f, 0 },
+    { "LensDropSize", "Rain on the camera's lens: drop size (x)", 1.6f, 0.3f, 3.0f, 0.1f, 0 },
+    { "LensDropsOn", "Rain on the camera's lens: on / off", 0.0f, 0.0f, 1.0f, 1.0f, 0 },   // 1.86
+    { "WindLeaves", "Wind: trees' leaves sway (x; 0 off)", 3.0f, 0.0f, 3.0f, 0.1f, 0 },   // 1.87 (wind.inc)
+    { "WindFlutter", "Wind: leaves flutter (x; 0 off)", 3.0f, 0.0f, 3.0f, 0.1f, 0 },
     { "RainBright", "Rain falling: how well the streaks are seen (x)", 1.0f, 0.2f, 3.0f, 0.1f, 0 },          // 1.88
-    { "CarDropsVisible", "Rain on the car: how well the drops are seen (x)", 1.6f, 0.5f, 4.0f, 0.1f, 0 },
-    { "RainHeadlights", "Rain falling: lit in the player's headlights (x)", 1.0f, 0.0f, 3.0f, 0.1f, 0 },
-    { "SkyOvercastSun", "Sky: the sun through a thick cloud deck (overcast, storm; 1 as before)", 0.3f, 0.0f, 1.0f, 0.05f, 0 },   // 1.89
+    { "CarDropsVisible", "Rain on the car: how well the drops are seen (x)", 1.3f, 0.5f, 4.0f, 0.1f, 0 },
+    { "RainHeadlights", "Rain falling: lit in the player's headlights (x)", 0.5f, 0.0f, 3.0f, 0.1f, 0 },
+    { "SkyOvercastSun", "Sky: the sun through a thick cloud deck (overcast, storm; 1 as before)", 0.0f, 0.0f, 1.0f, 0.05f, 0 },   // 1.89
     { "WeatherKind", "Weather: now / go to (by itself: it walks on from it)", 0.0f, 0.0f, 12.0f, 1.0f, 0 },
     { "WeatherChange", "Weather: a change takes, minutes (the clouds; the rain in half)", 2.0f, 0.2f, 20.0f, 0.2f, 0 },
     { "GameReflOurSky", "Reflections: the game's own (windows, walls) in our sky's colour (0: its time of day)", 1.0f, 0.0f, 1.0f, 0.05f, 0 },   // 1.94
     // 1.96: the quality preset, the menu's view, the sections' switches (sections.inc)
-    { "Quality", "Quality (what the costly settings are)", 3.0f, 0.0f, 4.0f, 1.0f, 0 },
+    { "Quality", "Quality (what the costly settings are)", 0.0f, 0.0f, 4.0f, 1.0f, 0 },
     { "MenuAdvanced", "Menu", 0.0f, 0.0f, 1.0f, 1.0f, 0 },
     { "SecSunMoon", "Section: sun & moon", 1.0f, 0.0f, 1.0f, 1.0f, 0 },
     { "SecSky", "Section: sky & clouds", 1.0f, 0.0f, 1.0f, 1.0f, 0 },
@@ -321,25 +325,57 @@ static Param g_p[] = {
     { "SsrEdges", "No white rims on edges", 1.0f, 0.0f, 1.0f, 1.0f, 0 },
     // 1.96j: the street lamps cheaper at night (NewLook.hlsl: PS_Tiles, LampShade, LampVis)
     { "LampTileDepth", "Lamps cut per tile by depth (faster)", 1.0f, 0.0f, 1.0f, 1.0f, 0 },
-    { "LampShadowMin", "Lamp shadows skipped under, share", 0.03f, 0.0f, 0.2f, 0.01f, 0 },
+    { "LampShadowMin", "Lamp shadows skipped under, share", 0.2f, 0.0f, 0.2f, 0.01f, 0 },
     // 1.96n: a test (not saved as a look): one part of our sky left out, to see what it costs (sky.inc, skyrefl.inc)
     { "SkyTest", "Sky test: 1 march 2 shad 3 probe 4 tint 5 game", 0.0f, 0.0f, 5.0f, 1.0f, 0 },   // (1.98h: 6 is SkyViews)
     // 1.97a: grass on the lawns (grass.inc); stage 1: the lawns found (view 38)
     { "Grass", "Grass on the lawns", 0.0f, 0.0f, 1.0f, 1.0f, 0 },   // (1.98b: off by default: costly, put aside; 1.98: the blades only, the lawns found always)
     // 1.97g: the blades (grass.inc)
-    { "GrassDist", "Grass distance, m", 30.0f, 5.0f, 100.0f, 5.0f, 0 },
-    { "GrassDensity", "Grass density", 1.5f, 0.25f, 6.0f, 0.25f, 0 },
-    { "GrassHeight", "Grass height", 1.0f, 0.3f, 2.5f, 0.1f, 0 },
+    { "GrassDist", "Grass distance, m", 100.0f, 5.0f, 100.0f, 5.0f, 0 },
+    { "GrassDensity", "Grass density", 5.0f, 0.25f, 6.0f, 0.25f, 0 },
+    { "GrassHeight", "Grass height", 0.8f, 0.3f, 2.5f, 0.1f, 0 },
     // 1.98: below 100 % resolution the sharp reflections' detail rebuilt at full size (PS_SSRSharp)
     { "ReflectionSharp", "Reflections below 100 %: sharp detail rebuilt at full size", 0.0f, 0.0f, 1.0f, 1.0f, 0 },
     // 1.98f: a test (as SkyTest): one part of the sun pass left out, for the pass profile (NewLook.hlsl: P34.x, PerfT)
     { "PerfTest", "Perf test: 1 2 relief 3 4 5 lamps 6 bounce", 0.0f, 0.0f, 6.0f, 1.0f, 0 },
     // 1.98h: the sky in the game's other views (its reflections; sky.inc SkyBeforeDraw)
-    { "SkyViews", "Sky in the game's reflections", 1.0f, 0.0f, 2.0f, 1.0f, 0 },   // (1.98j: 1: our clouds there ~1 ms)
+    { "SkyViews", "Sky in the game's reflections", 1.0f, 0.0f, 1.0f, 1.0f, 0 },   // (1.98c: 2, a march per view, out: heavy, it shook)   // (1.98j: 1: our clouds there ~1 ms)
     // 1.98q: the game's eye adaptation weakened (ExpoAdapt): 1 the game's, 0 a slow average only
-    { "EyeAdapt", "Eye adaptation (1 = the game's)", 0.3f, 0.0f, 1.0f, 0.05f, 0 },
+    { "EyeAdapt", "Eye adaptation (1 = the game's)", 1.0f, 0.0f, 1.0f, 0.05f, 0 },
     // 1.98v: the light under a thick deck (overcast, storm: NewLook.hlsl ovUp): x its brightness (the game's sky's mean x 1.6)
-    { "SkyOvercastLight", "Sky: light under a thick deck", 1.0f, 0.0f, 2.0f, 0.05f, 0 },
+    { "SkyOvercastLight", "Sky: light under a thick deck", 0.55f, 0.0f, 2.0f, 0.05f, 0 },
+    // 1.98c: a test (the cars' colours under a deck): each value takes one suspect out (out before a release)
+    { "CarTest", "Test: cars (1 glint, 2 cube, 3 tint, 4 fog, 5 cars' sun ratio, 6 sky light, 7 untouched)", 0.0f, 0.0f, 7.0f, 1.0f, 0 },
+    // 1.98c: the cars' own care in our sun pass (found by OnCar): the smoothed sun shadow on the paint, less AO and
+    // contact shadow, no relief, less blue in the shade, the deck's light by brightness only; 0: as the world (the
+    // default: hardly seen, ~4 FPS, the user; by day the traffic then not followed, the shader looks for no car)
+    { "CarCare", "Cars: their own corrections (shadow, AO, sky light)", 0.0f, 0.0f, 1.0f, 1.0f, 0 },
+    // 1.98c: our own eye adaptation (autoexpo.inc)
+    { "AeMode", "Eye adaptation", 1.0f, 0.0f, 1.0f, 1.0f, 0 },
+    { "AeStrength", "Ours: follows the scene (0 fixed, 1 as the game)", 0.65f, 0.0f, 1.0f, 0.05f, 0 },
+    { "AeSpeed", "Ours: speed", 4.0f, 0.2f, 4.0f, 0.1f, 0 },
+    { "AeDayEV", "Ours: by day, EV", 0.3f, -3.0f, 3.0f, 0.1f, 0 },
+    { "AeNightEV", "Ours: at night, EV", -1.3f, -3.0f, 4.0f, 0.1f, 0 },
+    { "AeDeckEV", "Ours: under a thick deck, EV", -1.2f, -2.0f, 2.0f, 0.1f, 0 },
+    { "AeAnchor", "Ours: a clear day's metered level (learned)", -5.111f, -40.0f, 40.0f, 0.1f, 0 },
+    // 1.98c: the game's own cloud layers under ours (sky.inc; 0: none)
+    { "SkyGameLayers", "Sky: the game's own clouds", 0.0f, 0.0f, 1.0f, 0.05f, 0 },
+    // 1.98c: the river: our reflections on it (water.inc); the far mountains lit by our sun
+    { "WaterReflect", "River: our reflections on it", 1.0f, 0.0f, 1.0f, 0.05f, 0 },
+    { "WaterRipple", "  its waves in them", 0.35f, 0.0f, 1.0f, 0.05f, 0 },
+    { "FarSunOurs", "Far mountains lit by our sun", 1.0f, 0.0f, 1.0f, 1.0f, 0 },
+    { "SkyProbeSpeed", "  their sky: how fast it follows (1 slow, 6 every face each frame)", 2.0f, 1.0f, 6.0f, 1.0f, 0 },
+    { "CarCubeMiss", "Car paint: the city round it where a reflection leaves the screen", 1.0f, 0.0f, 1.0f, 0.05f, 0 },
+    // 1.98c: finishes for the player's car's paint (our reflections' pass, on the paint mask: water.inc)
+    { "PaintFinish", "Player's car: paint finish", 3.0f, 0.0f, 8.0f, 1.0f, 0 },
+    { "PaintFinishStrength", "  its strength", 1.0f, 0.0f, 1.0f, 0.05f, 0 },
+    { "PaintFinishHue", "  its colour (0: the car's own; then round the colour wheel)", 0.48f, 0.0f, 1.0f, 0.02f, 0 },
+    { "PaintFinishBright", "  its colour's brightness, %", 63.0f, 1.0f, 150.0f, 1.0f, 0 },
+    { "PaintFinishSat", "  its colour's saturation", 1.0f, 0.0f, 1.0f, 0.05f, 0 },
+    // 1.98c: the grass's debug (the blades see-through): what the picture holds at each stage (grass.inc)
+    { "GrassDebug", "Grass: debug view", 0.0f, 0.0f, 16.0f, 1.0f, 0 },
+    // 1.98c: the first ring's radius (the near blades at the full density; each next ring twice as far, half as dense)
+    { "GrassNear", "  full detail to, m", 15.0f, 10.0f, 50.0f, 5.0f, 0 },
 };
 enum { P_BOUNCE = 21, P_BOUNCE_R = 22, P_FAST = 23, P_BOUNCE_ALL = 24, P_BOUNCE_HIST = 25, P_LAMP = 26, P_LAMP_THR = 27,
        P_LAMP_REACH = 28, P_LAMP_SRC = 29, P_LAMP_DAY = 30, P_LAMP_AUTO = 31, P_LAMP_POWER = 32, P_KNOCK = 33, P_AUTO_LAMPS = 34, P_LAMP_RADIUS = 35, P_LAMP_SHADOW = 36, P_LAMP_SHADOW_T = 37, P_NIGHT_AMB = 38, P_LAMP_SHADOW_MAPS = 39, P_LAMP_SIZE = 40, P_LAMP_SHADOW_BUDGET = 41, P_LAMP_SHADOW_CUT = 42, P_SOFT_SUN = 43, P_LAMP_RES = 44, P_LOOK = 45, P_LOOK_PRESET = 61, P_SKY_OCC = 62, P_SSR = 64, P_GLOW = 68, P_HL_BEAM = 71, P_HL_GAME = 72, P_HL_SOFT = 73, P_HL_LEN = 74, P_TRAFFIC = 75, P_TR_HEAD = 77, P_TR_TAIL = 81, P_TR_FIX = 85, P_SKY = 91, P_LOOK_X = 106, P_SS = 113, P_PBR = 121, P_REL = 125, P_POM = 129, P_SS_HALF = 133, P_SS_SKIP = 134, P_SUN_PATH = 135, P_SUN_FADE = 136, P_MOON_SHADOWS = 137,
@@ -352,7 +388,7 @@ enum { P_BOUNCE = 21, P_BOUNCE_R = 22, P_FAST = 23, P_BOUNCE_ALL = 24, P_BOUNCE_
 static void LookApplyPreset(int k);
 static const int kParams = sizeof(g_p) / sizeof(g_p[0]);
 #include "sections.inc"   // 1.96: the sections' switches, the quality presets
-static const char* kViews[] = { "normal", "split: left = original", "contact shadow mask", "AO mask",
+static const char* kViews[] = { "normal", "split: left = the game's own", "contact shadow mask", "AO mask",
                                 "new shadow", "original shadow", "check: red = estimate error",
                                 "game sun light x4", "coverage (magenta = processed)", "", "", "", "", "", "", "",
                                 "distance to caster (white = 10 m)", "penumbra width (ours: white = 50 cm)", "shadow cascades (red near, green, blue, yellow far)",
@@ -367,8 +403,10 @@ static const char* kViews[] = { "normal", "split: left = original", "contact sha
                                 "modern lighting: the sky reflected (x4)", "modern lighting: roughness (white = rough)",
                                 "relief: grey = cavities, red = small sun shadows",
                                 "car rain: red drops held, green running, blue fine beads, yellow wet trails",
-                                "grass: the lawns found (green)" };
-static const int kViewCount = 39;
+                                "grass: the lawns found (green)",
+                                "cars: red = OnCar, blue = near a box, green squares top = boxes", "cars: the sun, red = the game's taken out, green = ours (x4)",
+                                "cars: the ratio (grey 0.5 = 1, darker = darkened)" };
+static const int kViewCount = 42;
 // views that show the game's own image need the copy of the frame
 static bool ViewNeedsCopy(int v) { return v == 6 || v == 8 || v == 9 || v == 13; }
 static volatile LONG g_wantDump;  // log the next main sun pass in detail
@@ -755,6 +793,7 @@ static void SkyBeforeDraw(ID3D11DeviceContext* ctx, const DrawCall& d);
 static bool g_skyPending;
 static bool g_skyOursBound;   // 1.98g: our sky shader bound now (the immediate context; counted per draw)
 static bool g_skyDrawLog;
+static void WaterNote(ID3D11PixelShader* ps, const char* name);   // water.inc
 static void NameShader(const void* code, SIZE_T size, ID3D11PixelShader* ps)
 {
     LONG n = g_psNameCount;
@@ -808,6 +847,7 @@ static void NameShader(const void* code, SIZE_T size, ID3D11PixelShader* ps)
     WetNote(code, size, ps, buf);   // the game's wetness (skyrecon.inc)
     PuddleNote(code, size, ps);     // its puddle maps (gamewet.inc)
     SkyNoteGame(code, size, ps, buf);   // the sky we replace (sky.inc)
+    WaterNote(ps, buf);                 // 1.98c: the river (water.inc)
     // the first post-processing passes (motion blur, else the HDR downsample): the air goes in before them
     if (strstr(buf, "HDRToneMapping"))
         for (int k = 0; k < 8; ++k) if (!g_tonePS[k]) { g_tonePS[k] = ps; break; }
@@ -855,6 +895,7 @@ static PresentFn oPresent;
 struct CtxState { ID3D11DeviceContext* ctx; SunInfo* sun; };
 static CtxState g_ctxState[16];
 static ID3D11PixelShader* g_lastPS;   // last pixel shader on the immediate context (frame trace)
+static ID3D11PixelShader* g_psFin;    // 1.99: what HkPSSetShader bound for it (ours instead: the split view draws both)
 static CRITICAL_SECTION g_ctxLock;
 static volatile LONG g_sunBindsImm, g_sunBindsDef, g_sunDrawsImm, g_sunDrawsDef, g_psCalls;
 static volatile LONG g_drawCnt[8];   // Draw, DrawIndexed, DrawInstanced, DrawIndexedInstanced, DrawAuto, IndexedIndirect, InstancedIndirect, ExecuteCommandList
@@ -942,6 +983,8 @@ static float HalfToFloat(unsigned short h)
 }
 static ID3D11PixelShader* g_psSSRApply;
 static void GrassSoftBind(ID3D11DeviceContext* ctx);   // 1.97l: the lawns (grass.inc): no puddles, t85
+static void GrassDbgStage(ID3D11DeviceContext* ctx, int stage);
+static void GrassNoteCopy(ID3D11DeviceContext* ctx, ID3D11Resource* dst, ID3D11Resource* src);   // 1.98c (grass.inc)   // 1.98c: the grass's debug (grass.inc)
 static ID3D11PixelShader* g_psSSRBlur;
 static ID3D11PixelShader *g_psSunMask, *g_psSunTemporal, *g_psSunUp;   // our sun shadows' mask (sunshadow.inc)
 static const int kLampsUp = 256;          // lamps sent a frame (shader buffer t33)
@@ -984,7 +1027,14 @@ static bool MakeRT(HalfRT& r, UINT w, UINT h, DXGI_FORMAT f, bool mips)
     d.SampleDesc.Count = 1; d.Usage = D3D11_USAGE_DEFAULT; d.BindFlags = D3D11_BIND_RENDER_TARGET | D3D11_BIND_SHADER_RESOURCE;
     d.MiscFlags = mips ? D3D11_RESOURCE_MISC_GENERATE_MIPS : 0;
     if (SUCCEEDED(g_dev->CreateTexture2D(&d, 0, &r.t)) && SUCCEEDED(g_dev->CreateRenderTargetView(r.t, 0, &r.rtv)) &&
-        SUCCEEDED(g_dev->CreateShaderResourceView(r.t, 0, &r.srv))) return true;
+        SUCCEEDED(g_dev->CreateShaderResourceView(r.t, 0, &r.srv))) {
+        // 1.98b: cleared at once: a new texture holds whatever was in that memory on AMD (zeros on NVIDIA as a rule);
+        // a pass reading a target before it is first drawn (last frame's, a mip) read NaNs there
+        ID3D11DeviceContext* ic = 0;
+        g_dev->GetImmediateContext(&ic);
+        if (ic) { const FLOAT z[4] = { 0, 0, 0, 0 }; ic->ClearRenderTargetView(r.rtv, z); ic->Release(); }
+        return true;
+    }
     FreeRT(r);   // (1.65: no half-made target left: its texture was kept, and a retry leaked it)
     return false;
 }
@@ -2031,7 +2081,20 @@ struct LightCB {
     float P29[4];           // 1.75: x = seconds (real time, wrapped at an hour: the beads' life cycles)
     float P30[4], P31[4], P32[4], P33[4];   // 1.83: rain falling (rainfall.inc): streaks, wind / ripples, the camera's velocity, rain now
     float P34[4];           // 1.98f: x = PerfTest (the pass profile's A / B tests); 1.98v: y = SkyOvercastLight
+    float P35[4];           // 1.98c: the river (water.inc, t91): x = its target this frame, y = its waves, z = strength, w = gloss
+    float P36[4];           // 1.98c: x = the game's cube round the player's car (t92) for the reflections' misses on paint, y = how much,
+                            // z = the cars' paint mask this frame (t93)
+    float P37[4];           // 1.98c: the player's car's paint finish: x = kind (0 none, 1 colour, 2 pearl, 3 colour shift, 4 candy, 5 chrome,
+                            // 6 satin, 7 matte, 8 matte metallic),
+                            // y = strength, z = hue (0: the car's own)
+    float P38[4];           // 1.98c: x = the finish colour's brightness, y = its saturation
 };
+static ID3D11ShaderResourceView* g_waterSrv;   // 1.98c: the river's normal and distance (water.inc)
+static unsigned g_waterFrame;
+static ID3D11ShaderResourceView* g_paintSrv;   // 1.98c: the cars' paint mask (water.inc)
+static unsigned g_paintFrame, g_paintPlayerFrame;
+static ID3D11ShaderResourceView* g_carCubeSrv;   // 1.98c: the game's cube drawn round the player's car (skyrefl.inc: our reflections' misses on paint)
+static unsigned g_carCubeFrame;
 static bool g_crValid;                       // (carrain.inc) the drops' atlas made this frame
 static float g_wxRain = -1;                  // (weather.inc) 1.82: rain falling now (0..1; -1: the weather off)
 static float g_wind[3], g_camVel[3];         // (weather.inc) 1.83: the wind (m/s, world), the camera's velocity (m/s)
@@ -2546,12 +2609,12 @@ static void Capture(ID3D11DeviceContext* ctx, SunInfo* s, const DrawCall& dc, Li
 
 // (snap runs inside air: the mod's total counts air only)
 enum { PR_GAMESUN, PR_COPY, PR_HALF, PR_BLUR, PR_LAMPS, PR_SUN, PR_SNAP, PR_SSR, PR_AIR, PR_LOOK, PR_OVERLAY, PR_SSMASK, PR_SHPASS, PR_PAD, PR_EARLY, PR_PROBE,
-       PR_CLOUDS, PR_CSHADOW, PR_SKYDRAW, PR_GRASS, PR_TILES, PR_AO, PR_APPLY, PR_AIRPS, PR_WETGLOSS, PR_COUNT };   // (1.96f: the sky's: the clouds' march and resolve, their shadow map, the sky draw)
+       PR_CLOUDS, PR_CSHADOW, PR_SKYDRAW, PR_GRASS, PR_TILES, PR_AO, PR_APPLY, PR_AIRPS, PR_WETGLOSS, PR_GRASSMAP, PR_COUNT };   // (1.96f: the sky's: the clouds' march and resolve, their shadow map, the sky draw)
 // (1.98b: parts timed apart: in half-res the camera record with the lamps' fix and tiles, its own pass with the AO blur;
 // in air the reflections onto the frame, the air itself; and the wet gloss, untimed before)
 static const char* kProfNames[PR_COUNT] = { "game sun", "copy", "half-res", "blur", "lamps", "sun", "snap", "reflections", "air (with snap, refl.)", "look", "overlay", "sun shadow mask", "shadow pass (game + ours)", "bench padding", "reflections' copy", "sky probe",
                                             "clouds", "cloud shadows", "sky", "grass", "tiles (in half)", "half pass (in half)", "refl. apply (in air)",
-                                            "air itself (in air)", "wet gloss" };
+                                            "air itself (in air)", "wet gloss", "grass map (in grass)" };
 // 1.98b: the mod's own passes, each once (snap, the reflections and the parts of air are in air; the sun shadow mask, the
 // tiles and the half pass in half-res). (The quick bench counted the mask twice.)
 static const int kModPass[] = { PR_COPY, PR_HALF, PR_BLUR, PR_LAMPS, PR_SUN, PR_AIR, PR_LOOK, PR_EARLY, PR_PROBE, PR_CLOUDS, PR_CSHADOW, PR_SKYDRAW,
@@ -2890,9 +2953,21 @@ static void AirPass(ID3D11DeviceContext* ctx)
     ID3D11ShaderResourceView* noSrv[42] = {};
     ctx->PSSetShaderResources(0, 42, noSrv);          // the scene may be bound as an input right now
     ctx->PSSetShaderResources(56, 1, &g_expoSrv);     // the game's exposure (the debug views)
+    ctx->PSSetShaderResources(91, 1, g_waterSrv && g_waterFrame == g_frame + 1 && g_p[280].v > 0 ? &g_waterSrv : noSrv);   // 1.98c: the river (water.inc)
+    ctx->PSSetShaderResources(92, 1, g_carCubeSrv && g_frame + 1 - g_carCubeFrame < 30 && g_p[284].v > 0 ? &g_carCubeSrv : noSrv);   // 1.98c: the car's cube (skyrefl.inc)
+    ctx->PSSetShaderResources(93, 1, g_paintSrv && g_paintFrame == g_frame + 1 ? &g_paintSrv : noSrv);   // 1.98c: the cars' paint (water.inc)
     SkyBindForSun(ctx);   // 1.91: our clouds over the camera dim the glow round the sun (sky.inc)
     LightCB cb = g_air.cb;
     cb.L2[3] = g_view;
+    // 1.98c: the river this frame (water.inc): its target for the reflections
+    cb.P35[0] = g_waterSrv && g_waterFrame == g_frame + 1 && g_p[280].v > 0 ? 1.0f : 0.0f;
+    cb.P35[1] = g_p[281].v; cb.P35[2] = g_p[280].v; cb.P35[3] = 0.97f;
+    bool carCube = g_carCubeSrv && g_frame + 1 - g_carCubeFrame < 30 && g_p[284].v > 0;
+    cb.P36[0] = carCube ? 1.0f : 0.0f; cb.P36[1] = g_p[284].v;
+    cb.P36[2] = g_paintSrv && g_paintFrame == g_frame + 1 ? 1.0f : 0.0f;
+    cb.P36[3] = cb.P36[2] > 0.5f && g_paintPlayerFrame == g_frame + 1 ? 1.0f : 0.0f;   // (the player's paint told in the mask)
+    cb.P37[0] = cb.P36[2] > 0.5f ? (float)(int)(g_p[285].v + 0.5f) : 0.0f; cb.P37[1] = g_p[286].v; cb.P37[2] = g_p[287].v; cb.P37[3] = 0;
+    cb.P38[0] = g_p[288].v * 0.01f; cb.P38[1] = g_p[289].v; cb.P38[2] = cb.P38[3] = 0;
     D3D11_MAPPED_SUBRESOURCE m;
     if (SUCCEEDED(ctx->Map(g_cb, 0, D3D11_MAP_WRITE_DISCARD, 0, &m))) { memcpy(m.pData, &cb, sizeof(cb)); ctx->Unmap(g_cb, 0); }
     ID3D11ShaderResourceView* in[10] = { 0, g_air.depth, 0, 0, 0, 0, g_air.shadow, 0, 0, cb.P5[3] > 0.5f ? g_hrt[0].srv : 0 };
@@ -3170,7 +3245,9 @@ static void AirPass(ID3D11DeviceContext* ctx)
         oPSSetShader(ctx, g_psEditor, 0, 0);
         Replay(ctx, g_air.dc);
     }
+    ctx->PSSetShaderResources(91, 3, noSrv);
     ProfMark(ctx, PR_AIR, 1);
+    GrassDbgStage(ctx, 5);   // 1.98c: the grass's debug (grass.inc)
 
     // restore
     ID3D11RenderTargetView* none = 0;
@@ -3206,10 +3283,18 @@ static void SunPassLocked(ID3D11DeviceContext* ctx, SunInfo* s, const DrawCall& 
     if (rt) {
         D3D11_TEXTURE2D_DESC d;
         rt->GetDesc(&d);
-        g_rtW = d.Width; g_rtH = d.Height; g_rtFmt = d.Format;
-        // only the main view (reflections and such are rendered smaller)
-        if (g_bbW && d.Width + 8 < g_bbW) ++g_skipSmall;
-        else go = d.SampleDesc.Count == 1;
+        // only the main view (reflections and such are rendered smaller). 1.98a: and of the screen's shape: on some PCs
+        // (an AMD player's, with a dxgi.dll proxy) the game lit a 4096x4096 view too, every frame: our passes ran twice
+        // and our targets were made anew twice a frame (and the sun far too bright)
+        bool odd = g_bbW && g_bbH && fabsf((float)d.Width * g_bbH - (float)d.Height * g_bbW) > 0.02f * (float)d.Height * g_bbW;
+        if (g_bbW && (d.Width + 8 < g_bbW || odd)) {
+            ++g_skipSmall;
+            static bool told;
+            if (odd && !told) { told = true; Log("sun pass: a %ux%u view (not the screen's shape) left alone", d.Width, d.Height); }
+        } else {
+            g_rtW = d.Width; g_rtH = d.Height; g_rtFmt = d.Format;
+            go = d.SampleDesc.Count == 1;
+        }
     }
     bool imm = Immediate(ctx);
     // Fast: our result is blended onto the game's (dual-source blending), no copy of the frame.
@@ -3323,6 +3408,8 @@ static void SunPassLocked(ID3D11DeviceContext* ctx, SunInfo* s, const DrawCall& 
         cb.P20[0] = g_sunG; cb.P20[1] = g_sunMoonMaps ? 1.0f : 0.0f; cb.P20[2] = g_skyLum; cb.P20[3] = g_p[P_SSR_RAY].v;
         cb.P34[0] = g_p[266].v;   // 1.98f: PerfTest
         cb.P34[1] = g_p[269].v;   // 1.98v: SkyOvercastLight
+        cb.P34[2] = g_p[270].v;   // 1.98c: CarTest
+        cb.P34[3] = g_p[271].v;   // 1.98c: CarCare
         cb.P21[1] = g_p[P_WET_OTHER].v;
         cb.P21[3] = g_p[P_NOISE + 3].v;
         cb.P22[0] = g_p[P_NOISE + 5].v; cb.P22[1] = g_p[P_NOISE + 4].v; cb.P22[2] = g_p[P_NOISE + 1].v; cb.P22[3] = g_p[P_NOISE].v;
@@ -3676,7 +3763,7 @@ static void STDMETHODCALLTYPE HkPSSetShader(ID3D11DeviceContext* ctx, ID3D11Pixe
     ID3D11PixelShader* use = BldSubstitute(ctx, MatSubstitute(ctx, ps));   // game material shaders with parallax (matpom.inc, matheight.inc)
     ID3D11PixelShader* hs = g_lightPSN ? HlSubstitute(ctx, use) : use;   // the headlights: ours with a soft shadow
     ID3D11PixelShader* fin = SkySubstitute(ctx, hs);
-    if (Immediate(ctx)) g_skyOursBound = fin != hs;   // (1.98g: counted)
+    if (Immediate(ctx)) { g_skyOursBound = fin != hs; g_psFin = fin; }   // (1.98g: counted)
     oPSSetShader(ctx, fin, ci, n);
 }
 
@@ -3740,6 +3827,75 @@ static void Replay(ID3D11DeviceContext* ctx, const DrawCall& d)
     case DK_INSTANCED: oDrawInstanced(ctx, d.a, d.b, d.c, d.e); break;
     case DK_INDEXED_INSTANCED: oDrawIndexedInstanced(ctx, d.a, d.b, d.c, d.base, d.e); break;
     }
+}
+
+// ---- 1.99: the split view (view 1): the left half the game's own picture. Since 1.98 more of ours went into the game's
+// own draws (its sky, its constants under a deck, the exposure, the far mountains, the grass, the paint) and showed on
+// the left too (the user: "the original is not quite the original"). A draw into the main view (the game's picture or
+// the G-buffer, by its viewport) drawn with a scissor: ours on the right half, the game's on the left (SplitGameDraw)
+struct SplitSave { ID3D11RasterizerState* rs; D3D11_RECT r[16]; UINT nr; bool on; };
+static ID3D11RasterizerState* SplitRs(ID3D11RasterizerState* rs)
+{
+    static ID3D11RasterizerState *from[64], *to[64], *spare;
+    static int n;
+    for (int k = 0; k < n; ++k) if (from[k] == rs) return to[k];
+    D3D11_RASTERIZER_DESC d = { D3D11_FILL_SOLID, D3D11_CULL_BACK, FALSE, 0, 0.0f, 0.0f, TRUE, FALSE, FALSE, FALSE };
+    if (rs) rs->GetDesc(&d);
+    d.ScissorEnable = TRUE;
+    ID3D11RasterizerState* s = 0;
+    if (FAILED(g_dev->CreateRasterizerState(&d, &s))) return 0;
+    if (n < 64) { from[n] = rs; to[n] = s; if (rs) rs->AddRef(); ++n; }   // (the game's kept alive: its pointer not reused)
+    else { if (spare) spare->Release(); spare = s; }
+    return s;
+}
+static bool SplitBegin(ID3D11DeviceContext* ctx, SplitSave& s, bool left)
+{
+    s.on = false;
+    if (g_view != 1 || !g_enabled || !Immediate(ctx)) return false;
+    D3D11_VIEWPORT vp;
+    UINT nv = 1;
+    ctx->RSGetViewports(&nv, &vp);
+    bool rt = g_rtW && fabsf(vp.Width - g_rtW) < 2.5f && fabsf(vp.Height - g_rtH) < 2.5f;
+    bool bb = g_bbW && fabsf(vp.Width - g_bbW) < 2.5f && fabsf(vp.Height - g_bbH) < 2.5f;
+    if (!nv || !(rt || bb)) return false;   // (a reflection's view, a shadow map, a smaller pass: as it is)
+    s.rs = 0;
+    ctx->RSGetState(&s.rs);
+    ID3D11RasterizerState* c = SplitRs(s.rs);
+    if (!c) { if (s.rs) s.rs->Release(); return false; }
+    s.nr = 16;
+    ctx->RSGetScissorRects(&s.nr, s.r);
+    LONG x0 = (LONG)vp.TopLeftX, x1 = (LONG)(vp.TopLeftX + vp.Width), mid = (LONG)(vp.TopLeftX + vp.Width * 0.5f);
+    D3D11_RECT r = { left ? x0 : mid, (LONG)vp.TopLeftY, left ? mid : x1, (LONG)(vp.TopLeftY + vp.Height) };
+    D3D11_RASTERIZER_DESC d;
+    if (s.rs) {   // (its own scissor: within it)
+        s.rs->GetDesc(&d);
+        if (d.ScissorEnable && s.nr) {
+            r.left = r.left > s.r[0].left ? r.left : s.r[0].left; r.right = r.right < s.r[0].right ? r.right : s.r[0].right;
+            r.top = r.top > s.r[0].top ? r.top : s.r[0].top; r.bottom = r.bottom < s.r[0].bottom ? r.bottom : s.r[0].bottom;
+            if (r.right < r.left) r.right = r.left;
+            if (r.bottom < r.top) r.bottom = r.top;
+        }
+    }
+    ctx->RSSetState(c);
+    ctx->RSSetScissorRects(1, &r);
+    s.on = true;
+    return true;
+}
+static void SplitEnd(ID3D11DeviceContext* ctx, SplitSave& s)
+{
+    if (!s.on) return;
+    ctx->RSSetState(s.rs);
+    if (s.rs) s.rs->Release();
+    ctx->RSSetScissorRects(s.nr, s.nr ? s.r : 0);
+    s.on = false;
+}
+// ours drawn into the game's picture or G-buffer: on the right half only in the split view
+static void ReplaySplit(ID3D11DeviceContext* ctx, const DrawCall& d)
+{
+    SplitSave s;
+    SplitBegin(ctx, s, false);
+    Replay(ctx, d);
+    SplitEnd(ctx, s);
 }
 
 static volatile LONG g_frameTrace;      // 1 = log every draw of the next frame (set by Shift+U)
@@ -3822,6 +3978,8 @@ static bool MainTarget(ID3D11DeviceContext* ctx)
 #include "matpom.inc"
 #include "matheight.inc"
 #include "grass.inc"   // 1.97: grass on the lawns
+#include "autoexpo.inc"   // 1.98c: our own eye adaptation
+#include "water.inc"      // 1.98c: our reflections on the river; the far mountains by our sun
 
 // before a draw: start the timer of the game's own main sun-pass draw
 // the game's exposure: a tone-mapping shader reads a 1x1 texture (w = the exposure); copied into ours once a frame
@@ -3835,8 +3993,7 @@ static double g_eaRef[4];
 static float g_eaGame[4];
 // 1.98aa: the game's own value put back after its tone mapping: its adaptation goes on from its texture, so ours left in
 // it was fed back (the game chased it: the brightness jerked at EyeAdapt 0.3, the user)
-static ID3D11Texture2D* g_eaSave;
-static ID3D11Texture2D* g_eaRestore;
+// (g_eaSave, g_eaRestore: autoexpo.inc)
 // 1.98ab: the game's value as read: the median of the last 5 reads, then smoothed (~0.25 s, log space): some reads were
 // off by up to 7 x for a frame (1.6, 11.5, 1.65: its own adaptation never moves so fast) and went straight into ours: the
 // screen flickered dark / bright many times a second at EyeAdapt 0.3 (the user)
@@ -3935,9 +4092,28 @@ static void ExpoRestore(ID3D11DeviceContext* ctx)   // (after the tone-mapping d
     if (g_eaRestore && g_eaSave) ctx->CopyResource(g_eaRestore, g_eaSave);
     g_eaRestore = 0;
 }
+// 1.99: the split view: the game's own value kept before ours goes in, put back between the halves (SplitGameDraw)
+static void ExpoKeep(ID3D11DeviceContext* ctx, ID3D11Texture2D* t, const D3D11_TEXTURE2D_DESC& td)
+{
+    if (g_eaSave) {
+        D3D11_TEXTURE2D_DESC sd;
+        g_eaSave->GetDesc(&sd);
+        if (sd.Format != td.Format) { g_eaSave->Release(); g_eaSave = 0; }
+    }
+    if (!g_eaSave) {
+        D3D11_TEXTURE2D_DESC sd = td;
+        sd.Usage = D3D11_USAGE_DEFAULT; sd.BindFlags = 0; sd.CPUAccessFlags = 0; sd.MiscFlags = 0;
+        if (FAILED(g_dev->CreateTexture2D(&sd, 0, &g_eaSave))) g_eaSave = 0;
+    }
+    if (!g_eaSave) return;
+    ctx->CopyResource(g_eaSave, t);
+    g_eaRestore = t;
+}
 static void ExpoGrab(ID3D11DeviceContext* ctx)
 {
-    if (!g_lastPS || g_expoFrame == g_frame) return;
+    // 1.98c: ours (AeMode 1) before every draw that reads the exposure, the rest once a frame
+    bool ours = g_enabled && g_p[272].v > 0.5f && (g_view == 0 || g_view == 1 || g_view == 24);
+    if (!g_lastPS || (g_expoFrame == g_frame && !ours)) return;
     bool tone = false;
     for (int k = 0; k < 8 && g_tonePS[k]; ++k) if (g_tonePS[k] == g_lastPS) { tone = true; break; }
     if (!tone) return;
@@ -3951,10 +4127,14 @@ static void ExpoGrab(ID3D11DeviceContext* ctx)
         if (r && SUCCEEDED(r->QueryInterface(__uuidof(ID3D11Texture2D), (void**)&t))) {
             D3D11_TEXTURE2D_DESC td;
             t->GetDesc(&td);
+            if (td.Width == 1 && td.Height == 1 && g_view == 1 && g_enabled && !g_eaRestore) ExpoKeep(ctx, t, td);   // (1.99: the split view)
+            bool aeOk = td.Width == 1 && td.Height == 1 && ours && AeRun(ctx, t, v[k], td);
             if (td.Width == 1 && td.Height == 1 && td.ArraySize == 1 && td.SampleDesc.Count == 1 && g_expoFrame != g_frame) {
                 // a debug view: the game's exposure held at 1 (1.13): its eye adaptation would chase the debug picture (it
                 // brightened and dimmed by itself), and the picture is shown as its values are
-                if (g_view == 0 || g_view == 1 || g_view == 24) ExpoAdapt(ctx, t, td);   // 1.98q
+                if (g_view == 0 || g_view == 1 || g_view == 24) {   // 1.98q; 1.98c: ours (AeMode 1)
+                    if (!aeOk) ExpoAdapt(ctx, t, td);
+                }
                 if (g_view != 0 && g_view != 1 && g_view != 24) {
                     unsigned short h1[4] = { 0x3C00, 0x3C00, 0x3C00, 0x3C00 };
                     float f1[4] = { 1, 1, 1, 1 };
@@ -4125,11 +4305,14 @@ static void EarlyCopyCheck(ID3D11DeviceContext* ctx, const DrawCall& d)
 static bool BeforeDraw(ID3D11DeviceContext* ctx, const DrawCall& d)
 {
     if (g_earlyArm == g_frame + 1 && g_earlyFrame != g_frame + 1 && Immediate(ctx)) EarlyCopyCheck(ctx, d);
+    if (g_terrN && g_grassGbFrame == g_frame + 1 && Immediate(ctx)) GrassEarly(ctx);   // 1.98c: the blades at the G-buffer's end (grass.inc)
+    if (g_grassDrawnFrame == g_frame + 1 && Immediate(ctx)) GrassDbgAfter(ctx);   // 1.98c: the grass's debug: draws after the blades
     if (g_coronaN && Immediate(ctx)) CoronaBefore(ctx);   // the game's sun corona at our sun (sunshadow.inc)
     if (g_srN && Immediate(ctx)) SkyReflBefore(ctx);      // 1.94: its materials' reflections in our sky's colour (skyrefl.inc)
     if (g_klN && Immediate(ctx)) KlBefore(ctx);           // 1.98m: its glass's sun glint under our clouds (skyrefl.inc)
     if (g_crN && Immediate(ctx)) CrBefore(ctx);           // 1.98n: the cars' cube map: our sky probe (skyrefl.inc)
     if (g_gfN && Immediate(ctx)) GfBefore(ctx);           // 1.98t: its fog's gradient grey under a thick deck (skyrefl.inc)
+    if (g_bdN && Immediate(ctx)) BdBefore(ctx);           // 1.98c: the far mountains by our sun (water.inc)
     if (g_enabled && Immediate(ctx)) WindBeforeDraw(ctx);   // 1.87: the wind in the leaves (wind.inc)
     if (g_flareN && Immediate(ctx)) FlareBefore(ctx);     // its flare too
     HlScaleBegin(ctx);
@@ -4153,6 +4336,9 @@ static void AfterDraw(ID3D11DeviceContext* ctx, const DrawCall& d, bool timed)
     if (g_klSlot >= 0) KlAfter(ctx);
     if (g_crSlot >= 0) CrAfter(ctx);
     if (g_gfSlot >= 0) GfAfter(ctx);
+    if (g_bdSwapped) BdAfter(ctx);
+    if (g_waterPSN && Immediate(ctx)) WaterAfterDraw(ctx, d);   // 1.98c: the river into our water target (water.inc)
+    if (g_paintPSN && Immediate(ctx)) PaintAfterDraw(ctx, d);   // 1.98c: the cars' paint into our mask (water.inc)
     if (g_eaRestore && Immediate(ctx)) ExpoRestore(ctx);   // 1.98aa
     if (g_flareOn) FlareAfter(ctx);
     if (Immediate(ctx)) GameWetAfter(ctx);
@@ -4183,7 +4369,40 @@ static void AfterDraw(ID3D11DeviceContext* ctx, const DrawCall& d, bool timed)
     SunInfo* s = *CurSlot(ctx);
     if (!s) return;
     InterlockedIncrement(Immediate(ctx) ? &g_sunDrawsImm : &g_sunDrawsDef);
+    if (Immediate(ctx)) { ++g_grassSunDraws; GrassDbgStage(ctx, 3); GrassDbgStage(ctx, 7); }   // 1.98c: the grass's debug (grass.inc)
     if (g_enabled && SecSunPass()) { HsScope hs(HS_SUN); SunPass(ctx, s, d); if (Immediate(ctx)) g_earlyArm = g_frame + 1; }   // (1.96b: a section in it on)
+    if (Immediate(ctx)) GrassDbgStage(ctx, 4);
+}
+
+// 1.99: the split view: a game draw into the main view that we changed (its shader ours, its constants or textures
+// swapped, the exposure, the wind's GS, the headlights' blend) or leave out: ours on the right half, then the game's
+// state back (AfterDraw's restores, no-ops after) and its own on the left. true: drawn here
+static bool SplitGameDraw(ID3D11DeviceContext* ctx, bool skip, const DrawCall& d)
+{
+    if (g_view != 1 || !g_enabled || !Immediate(ctx)) return false;
+    bool sub = g_psFin && g_lastPS && g_psFin != g_lastPS;
+    bool mod = sub || g_windSet || g_puddleSavedSlot >= 0 || g_hlScaled || g_eaRestore || g_flareOn || g_coronaPsSlot >= 0 ||
+               g_coronaVsSlot >= 0 || g_srSlot >= 0 || g_klSlot >= 0 || g_crSlot >= 0 || g_gfSlot >= 0 || g_bdSwapped;
+    if (!mod && !skip) return false;
+    SplitSave s;
+    if (!SplitBegin(ctx, s, false)) return false;
+    if (!skip) Replay(ctx, d);
+    SplitEnd(ctx, s);
+    WindAfterDraw(ctx);
+    if (g_coronaPsSlot >= 0 || g_coronaVsSlot >= 0) CoronaAfter(ctx);
+    if (g_srSlot >= 0) SkyReflAfter(ctx);
+    if (g_klSlot >= 0) KlAfter(ctx);
+    if (g_crSlot >= 0) CrAfter(ctx);
+    if (g_gfSlot >= 0) GfAfter(ctx);
+    if (g_bdSwapped) BdAfter(ctx);
+    if (g_eaRestore) ExpoRestore(ctx);
+    if (g_flareOn) FlareAfter(ctx);
+    GameWetAfter(ctx);
+    HlScaleEnd(ctx);
+    if (sub) oPSSetShader(ctx, g_lastPS, 0, 0);
+    if (SplitBegin(ctx, s, true)) { Replay(ctx, d); SplitEnd(ctx, s); }
+    if (sub) oPSSetShader(ctx, g_psFin, 0, 0);
+    return true;
 }
 
 static void STDMETHODCALLTYPE HkDraw(ID3D11DeviceContext* ctx, UINT count, UINT start)
@@ -4194,7 +4413,8 @@ static void STDMETHODCALLTYPE HkDraw(ID3D11DeviceContext* ctx, UINT count, UINT 
     int we = g_cbsOn ? WeBefore(ctx, d) : WE_DRAW;   // the world editor: hidden / moved objects
     if (we == WE_SKIP) { if (g_weCopyFrom) WeCopiesDraw(ctx, d); return; }
     bool timed = BeforeDraw(ctx, d);
-    if (!SsBeforeGameDraw(ctx, d) && !SunSpriteSkip(ctx) && !KlVfxSkip(ctx)) HT_CALL(ht, oDraw(ctx, count, start));
+    bool skip = SsBeforeGameDraw(ctx, d) || SunSpriteSkip(ctx) || KlVfxSkip(ctx);
+    if (!SplitGameDraw(ctx, skip, d) && !skip) HT_CALL(ht, oDraw(ctx, count, start));   // (1.99: the split view: both halves)
     AfterDraw(ctx, d, timed);
     if (g_cbsOn) { unsigned long long cf = g_weCopyFrom; WeEnd(ctx, d, we); g_weCopyFrom = cf; if (cf) WeCopiesDraw(ctx, d); }
 }
@@ -4208,7 +4428,8 @@ static void STDMETHODCALLTYPE HkDrawIndexed(ID3D11DeviceContext* ctx, UINT count
     if (we == WE_SKIP) { if (g_weCopyFrom) WeCopiesDraw(ctx, d); return; }
     if (we == WE_SPLIT) { WeSplitDraw(ctx, d); return; }
     bool timed = BeforeDraw(ctx, d);
-    if (!SsBeforeGameDraw(ctx, d) && !SunSpriteSkip(ctx) && !KlVfxSkip(ctx)) HT_CALL(ht, oDrawIndexed(ctx, count, start, base));
+    bool skip = SsBeforeGameDraw(ctx, d) || SunSpriteSkip(ctx) || KlVfxSkip(ctx);
+    if (!SplitGameDraw(ctx, skip, d) && !skip) HT_CALL(ht, oDrawIndexed(ctx, count, start, base));   // (1.99: the split view: both halves)
     AfterDraw(ctx, d, timed);
     if (g_cbsOn) { unsigned long long cf = g_weCopyFrom; WeEnd(ctx, d, we); g_weCopyFrom = cf; if (cf) WeCopiesDraw(ctx, d); }
 }
@@ -4221,7 +4442,8 @@ static void STDMETHODCALLTYPE HkDrawInstanced(ID3D11DeviceContext* ctx, UINT cou
     int we = g_cbsOn ? WeBefore(ctx, d) : WE_DRAW;   // the world editor: hidden / moved objects
     if (we == WE_SKIP) { if (g_weCopyFrom) WeCopiesDraw(ctx, d); return; }
     bool timed = BeforeDraw(ctx, d);
-    if (!SsBeforeGameDraw(ctx, d) && !SunSpriteSkip(ctx) && !KlVfxSkip(ctx)) HT_CALL(ht, oDrawInstanced(ctx, count, inst, start, startInst));
+    bool skip = SsBeforeGameDraw(ctx, d) || SunSpriteSkip(ctx) || KlVfxSkip(ctx);
+    if (!SplitGameDraw(ctx, skip, d) && !skip) HT_CALL(ht, oDrawInstanced(ctx, count, inst, start, startInst));   // (1.99: the split view: both halves)
     AfterDraw(ctx, d, timed);
     if (g_cbsOn) { unsigned long long cf = g_weCopyFrom; WeEnd(ctx, d, we); g_weCopyFrom = cf; if (cf) WeCopiesDraw(ctx, d); }
 }
@@ -4234,7 +4456,8 @@ static void STDMETHODCALLTYPE HkDrawIndexedInstanced(ID3D11DeviceContext* ctx, U
     int we = g_cbsOn ? WeBefore(ctx, d) : WE_DRAW;   // the world editor: hidden / moved objects
     if (we == WE_SKIP) { if (g_weCopyFrom) WeCopiesDraw(ctx, d); return; }
     bool timed = BeforeDraw(ctx, d);
-    if (!SsBeforeGameDraw(ctx, d) && !SunSpriteSkip(ctx) && !KlVfxSkip(ctx)) HT_CALL(ht, oDrawIndexedInstanced(ctx, count, inst, start, base, startInst));
+    bool skip = SsBeforeGameDraw(ctx, d) || SunSpriteSkip(ctx) || KlVfxSkip(ctx);
+    if (!SplitGameDraw(ctx, skip, d) && !skip) HT_CALL(ht, oDrawIndexedInstanced(ctx, count, inst, start, base, startInst));   // (1.99: the split view: both halves)
     AfterDraw(ctx, d, timed);
     if (g_cbsOn) { unsigned long long cf = g_weCopyFrom; WeEnd(ctx, d, we); g_weCopyFrom = cf; if (cf) WeCopiesDraw(ctx, d); }
 }
@@ -4291,6 +4514,7 @@ static void UpdateText(ID3D11DeviceContext* ctx)
                 for (const char* c = g_ml[i].s[k].t; *c; ++c) h = (h ^ (unsigned char)*c) * 16777619u;
                 h = (h ^ (unsigned)g_ml[i].s[k].c) * 16777619u;
             }
+        if (g_p[285].v > 0.5f) for (int q = 287; q <= 289; ++q) { float v = g_p[q].v; unsigned u; memcpy(&u, &v, 4); h = (h ^ u) * 16777619u; }   // (the colour strips)
         static unsigned last;
         static bool had;
         if (had && h == last && !g_textNew) return;
@@ -4312,6 +4536,37 @@ static void UpdateText(ID3D11DeviceContext* ctx)
     for (int i = 0; i < g_mlN && y < kTextH - 18; ++i) {
         int x = 10;
         const MLine& L = g_ml[i];
+        if (L.bar) {   // 1.98c: the finish's colour strip (hue / brightness / saturation) and an arrow at the value
+            GdiFlush();
+            const int bx = 64, bw = 360, bh = 9;
+            float hue = g_p[287].v, br = g_p[288].v * 0.01f, sa = g_p[289].v;
+            auto hc = [](float t, float* c) { for (int j = 0; j < 3; ++j) { float f = t + (j == 0 ? 0.0f : j == 1 ? 2.0f / 3 : 1.0f / 3); f -= floorf(f);
+                float v = fabsf(f * 6 - 3) - 1; c[j] = v < 0 ? 0 : v > 1 ? 1 : v; } };
+            auto tint = [](float* c, float s, float b) { float l = 0.2126f * c[0] + 0.7152f * c[1] + 0.0722f * c[2];
+                for (int j = 0; j < 3; ++j) { c[j] = (l + (c[j] - l) * s) * b; c[j] = c[j] > 1 ? 1 : c[j]; } };
+            const Param& P = g_p[L.bar];
+            float at = (P.v - P.mn) / (P.mx - P.mn);
+            for (int xx = 0; xx < bw; ++xx) {
+                float t = (xx + 0.5f) / bw, c[3];
+                if (L.bar == 287) { if (xx < 14) c[0] = c[1] = c[2] = 0.55f; else hc(t, c); }   // (its first piece: 0, the car's own)
+                else {
+                    if (hue > 0.001f) hc(hue, c); else c[0] = c[1] = c[2] = 1;
+                    if (L.bar == 288) tint(c, sa, (P.mn + t * (P.mx - P.mn)) * 0.01f);
+                    else tint(c, t, br);
+                }
+                unsigned px = ((unsigned)(c[0] * 255) << 16) | ((unsigned)(c[1] * 255) << 8) | (unsigned)(c[2] * 255) | 0x010101;
+                for (int yy = 0; yy < bh; ++yy) ((unsigned*)bits)[(y + 3 + yy) * kTextW + bx + xx] = px;
+            }
+            int ax = bx + (int)(at * (bw - 1) + 0.5f);
+            for (int r = 0; r < 5; ++r)   // the arrow: a white triangle under the strip pointing up at the value
+                for (int dx = -r; dx <= r; ++dx) {
+                    int xx = ax + dx, yy = y + 3 + bh + 1 + r;
+                    if (xx >= 0 && xx < kTextW && yy < kTextH) ((unsigned*)bits)[yy * kTextW + xx] = 0xffffff;
+                }
+            if (bx + bw + 8 > used) used = bx + bw + 8;
+            y += bh + 11;
+            continue;
+        }
         for (int k = 0; k < L.n; ++k) {
             bool strong = L.s[k].c == C_GROUP || L.s[k].c == C_OBJ || L.s[k].c == C_ON || L.s[k].c == C_OFF || (i == 0 && k == 0);
             SelectObject(dc, strong ? bold : font);
@@ -5138,7 +5393,7 @@ BOOL WINAPI DllMain(HINSTANCE h, DWORD reason, LPVOID)
         ZoneLoad();
         WeLoad();
         BptLoad();
-        Log("NewLook 1.98 loaded");
+        Log("NewLook " NL_VERSION " loaded");
         AddVectoredExceptionHandler(0, CrashLogger);
         InstallHooks();
     }

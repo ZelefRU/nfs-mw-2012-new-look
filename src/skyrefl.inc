@@ -7,8 +7,10 @@
 struct SrSh { void* sh; short slot, offC, offL; };
 // 1.98m: the game's forward glass (the cars' windows: KeyLightColour + cubeReflectionSampler): its sun glint under our
 // clouds as the deferred sun's: KeyLightColour x our clouds' transmittance at the camera x the deck's (it glinted in a storm)
-struct KlSh { void* sh; short slot, off; bool sun; };   // (sun: 1.98o: the game's deferred sun, in its reflections' views only)
+struct KlSh { void* sh; short slot, off; bool sun, bd; };   // (bd: 1.98c the far backdrop: see KlNote)   // (sun: 1.98o: the game's deferred sun, in its reflections' views only)
 static KlSh g_kl[128];
+static void* g_bdPS[4];   // 1.98c: the far backdrop's PSs (drawn with ours: water.inc)
+static volatile LONG g_bdN;
 static volatile LONG g_klN;
 // 1.98n: and their cube map (the cars' paint and glass, cubeReflectionSampler): the game's own, a clear day's sky and
 // sun in it whatever the weather; while our sky is on, our sky probe instead (a static cube only: not the game's views)
@@ -26,8 +28,33 @@ static void KlNote(ID3D11ShaderReflection* r, void* sh)
     D3D11_SHADER_INPUT_BIND_DESC bind;
     D3D11_SHADER_DESC sd;
     r->GetDesc(&sd);
+    // 1.98c: the far backdrop (the mountains: diffuse x (KeyLightColour + its ambient) + a cube's reflection, the fog's
+    // gradient; no shadow map): the game's full sun and its time of day's fog whatever our sky (lit and hazy in a storm,
+    // the user): its sun as the glass's, its fog as the others'
+    bool back = false;
+    {
+        D3D11_SHADER_INPUT_BIND_DESC a, b, c;
+        back = SUCCEEDED(r->GetResourceBindingDescByName("GradientTextureA", &a)) && a.Dimension == D3D_SRV_DIMENSION_TEXTURE1D
+          && SUCCEEDED(r->GetResourceBindingDescByName("ReflectionTextureSampler", &b)) && b.Type == D3D_SIT_TEXTURE && b.Dimension == D3D_SRV_DIMENSION_TEXTURECUBE
+          && FAILED(r->GetResourceBindingDescByName("shadowMap0", &c)) && FAILED(r->GetResourceBindingDescByName("deferred_normalBufferSampler", &c));
+        bool corona = false, kl = false;
+        for (UINT q = 0; q < sd.ConstantBuffers && back; ++q) {
+            ID3D11ShaderReflectionConstantBuffer* cb = r->GetConstantBufferByIndex(q);
+            D3D11_SHADER_VARIABLE_DESC vd;
+            ID3D11ShaderReflectionVariable* v1 = cb ? cb->GetVariableByName("SunCoronaDirection") : 0;
+            ID3D11ShaderReflectionVariable* v2 = cb ? cb->GetVariableByName("KeyLightColour") : 0;
+            if (v1 && SUCCEEDED(v1->GetDesc(&vd))) corona = true;
+            if (v2 && SUCCEEDED(v2->GetDesc(&vd))) kl = true;
+        }
+        back = back && corona && kl;
+        if (back) {
+            Log("game's far backdrop shader %p: its sun and fog as our sky's", sh);
+            LONG k = InterlockedIncrement(&g_bdN) - 1;
+            if (k < 4) g_bdPS[k] = sh; else g_bdN = 4;
+        }
+    }
     if (SUCCEEDED(r->GetResourceBindingDescByName("GradientTextureA", &bind)) && bind.Type == D3D_SIT_TEXTURE && bind.Dimension == D3D_SRV_DIMENSION_TEXTURE1D) {
-        bool fog = false;
+        bool fog = back;
         for (UINT c = 0; c < sd.ConstantBuffers && !fog; ++c) {
             ID3D11ShaderReflectionConstantBuffer* cb = r->GetConstantBufferByIndex(c);
             D3D11_SHADER_VARIABLE_DESC vd;
@@ -59,7 +86,7 @@ static void KlNote(ID3D11ShaderReflection* r, void* sh)
     // main view only)
     D3D11_SHADER_INPUT_BIND_DESC b2;
     bool sun = SUCCEEDED(r->GetResourceBindingDescByName("deferred_normalBufferSampler", &b2)) && SUCCEEDED(r->GetResourceBindingDescByName("cubeIrradianceSampler", &b2));
-    if (!cube && !sun) return;
+    if (!cube && !sun && !back) return;
     for (UINT c = 0; c < sd.ConstantBuffers; ++c) {
         ID3D11ShaderReflectionConstantBuffer* cb = r->GetConstantBufferByIndex(c);
         D3D11_SHADER_BUFFER_DESC bd;
@@ -69,12 +96,13 @@ static void KlNote(ID3D11ShaderReflection* r, void* sh)
         if (!v || FAILED(v->GetDesc(&vd)) || FAILED(r->GetResourceBindingDescByName(bd.Name, &bind))) continue;
         LONG k = InterlockedIncrement(&g_klN) - 1;
         if (k >= 128) { g_klN = 128; break; }
-        g_kl[k].slot = (short)bind.BindPoint; g_kl[k].off = (short)vd.StartOffset; g_kl[k].sun = !cube;
+        g_kl[k].slot = (short)bind.BindPoint; g_kl[k].off = (short)vd.StartOffset; g_kl[k].sun = !cube && !back; g_kl[k].bd = back;
         MemoryBarrier();
         g_kl[k].sh = sh;
         break;
     }
 }
+static void PaintNote(ID3D11ShaderReflection* r, void* sh);   // water.inc
 static SrSh g_sr[256];
 static volatile LONG g_srN;
 static void SkyReflNote(const void* code, SIZE_T size, void* sh)
@@ -102,6 +130,7 @@ static void SkyReflNote(const void* code, SIZE_T size, void* sh)
         break;
     }
     KlNote(r, sh);
+    PaintNote(r, sh);   // 1.98c: the cars' paint (water.inc)
     r->Release();
 }
 
@@ -183,6 +212,14 @@ static void SkyReflFrame(ID3D11DeviceContext* ctx)
         Log("game's reflections (skyrefl.inc): %ld shaders, %u draws tinted (last 900 frames); our sky %.2f %.2f %.2f x %.2f, by %.2f",
             (long)g_srN, g_srDraws, g_srCol[0], g_srCol[1], g_srCol[2], g_srK, g_srW), g_srDraws = 0;
 }
+static float g_klK = 1;
+static unsigned g_klVer = 1;
+static void KlScale(float* kl)   // (KlBefore's: the sun's part x g_klK, the rest the deck's grey light at 0.3 of its brightness)
+{
+    float L = 0.2126f * kl[0] + 0.7152f * kl[1] + 0.0722f * kl[2];
+    const float grey[3] = { 0.95f, 0.99f, 1.04f };
+    for (int j = 0; j < 3; ++j) kl[j] = kl[j] * g_klK + (1 - g_klK) * L * 0.3f * grey[j];
+}
 static void SrTint(float* v)
 {
     float L = v[0] * 0.2126f + v[1] * 0.7152f + v[2] * 0.0722f;
@@ -190,6 +227,7 @@ static void SrTint(float* v)
 }
 static void SkyReflBefore(ID3D11DeviceContext* ctx)
 {
+    if ((int)(g_p[270].v + 0.5f) == 3) return;   // (1.98c: CarTest)
     if (g_srFrame != g_frame + 1) SkyReflFrame(ctx);
     if (!g_srOn) return;
     void* ps = g_lastPS;
@@ -202,6 +240,16 @@ static void SkyReflBefore(ID3D11DeviceContext* ctx)
     }
     if (lastI < 0) return;
     const SrSh* p = &g_sr[lastI];
+    // 1.98c: the far backdrop's sun is in this buffer too (KlBefore skips a slot swapped here): scaled here
+    static void* klPs;
+    static int klOff = -1;
+    if (klPs != ps) {
+        klPs = ps; klOff = -1;
+        LONG kn = g_klN;
+        for (LONG i = 0; i < kn && i < 128; ++i) if (g_kl[i].sh == ps && g_kl[i].bd && g_kl[i].slot == p->slot) { klOff = g_kl[i].off; break; }
+    }
+    int kOff = klOff >= 0 && g_klK <= 0.997f ? klOff : -1;
+    unsigned ver = g_srVer + (kOff >= 0 ? g_klVer * 7919u : 0);
     ID3D11Buffer* b = 0;
     ctx->PSGetConstantBuffers(p->slot, 1, &b);
     if (!b) return;
@@ -209,8 +257,9 @@ static void SkyReflBefore(ID3D11DeviceContext* ctx)
     UINT size = 0;
     UINT h = 0;   // (1.96: the copy's fill number, not a hash of its bytes)
     if (WeCbNow(b, &data, &size, &h) != 1 || (UINT)p->offC + 12 > size || (UINT)p->offL + 12 > size) { b->Release(); return; }
+    if (kOff >= 0 && (UINT)kOff + 12 > size) kOff = -1, ver = g_srVer;
     SrCache& c = g_srCache[((size_t)b >> 4) & 63];
-    if (c.src != b || c.hash != h || c.ver != g_srVer || c.size != size || !c.ours) {
+    if (c.src != b || c.hash != h || c.ver != ver || c.size != size || !c.ours) {
         UINT need = (size + 15) & ~15u;
         if (!c.ours || c.alloc < need) {
             if (c.ours) c.ours->Release();
@@ -225,8 +274,9 @@ static void SkyReflBefore(ID3D11DeviceContext* ctx)
         memcpy(m.pData, data, size);
         SrTint((float*)((unsigned char*)m.pData + p->offC));
         SrTint((float*)((unsigned char*)m.pData + p->offL));
+        if (kOff >= 0) KlScale((float*)((unsigned char*)m.pData + kOff));
         ctx->Unmap(c.ours, 0);
-        c.src = b; c.hash = h; c.ver = g_srVer; c.size = size;
+        c.src = b; c.hash = h; c.ver = ver; c.size = size;
     }
     ctx->PSSetConstantBuffers(p->slot, 1, &c.ours);
     g_srSaved = b; g_srSlot = p->slot;
@@ -243,10 +293,10 @@ static void SkyReflAfter(ID3D11DeviceContext* ctx)
 static SrCache g_klCache[16];
 static ID3D11Buffer* g_klSaved;
 static int g_klSlot = -1;
-static float g_klK = 1;
-static unsigned g_klFrame, g_klDraws, g_klVer = 1;
+static unsigned g_klFrame, g_klDraws;
 static void KlBefore(ID3D11DeviceContext* ctx)
 {
+    if ((int)(g_p[270].v + 0.5f) == 1) return;   // (1.98c: CarTest)
     if (g_klFrame != g_frame + 1) {   // (once a frame: the factor; the copies made anew when it moves)
         g_klFrame = g_frame + 1;
         bool on = g_enabled && g_p[P_SKY].v >= 0.5f;
@@ -261,7 +311,10 @@ static void KlBefore(ID3D11DeviceContext* ctx)
     while (i < n && g_kl[i].sh != ps) ++i;
     if (i >= n || g_kl[i].slot == g_srSlot) return;
     const KlSh* p = &g_kl[i];
-    if (p->sun && MainTarget(ctx)) return;   // (the main view: our sun pass)
+    // (the main view: our sun pass. 1.98c: and nothing there before it this frame: the cars' own sun drawn under it was
+    // weakened here and then taken out again in full by our sun pass (sunOrig): below 0 under a deck, a red car teal,
+    // a white one black, the user; our sun pass dims the sun on them itself)
+    if (MainTarget(ctx) && (p->sun || g_frameSun == 0)) return;
     ID3D11Buffer* b = 0;
     ctx->PSGetConstantBuffers(p->slot, 1, &b);
     if (!b) return;
@@ -283,7 +336,10 @@ static void KlBefore(ID3D11DeviceContext* ctx)
         if (FAILED(ctx->Map(c.ours, 0, D3D11_MAP_WRITE_DISCARD, 0, &m))) { c.src = 0; b->Release(); return; }
         memcpy(m.pData, data, size);
         float* kl = (float*)((unsigned char*)m.pData + p->off);
-        for (int j = 0; j < 3; ++j) kl[j] *= g_klK;
+        // 1.98c: not to 0 under a deck: the car's paint lights its sky reflection with it too (the paint black under a
+        // deck, the user; the game's warm one put back: a peach sheen). Its sun's part x k, the rest the deck's grey
+        // light at 0.3 of its brightness
+        KlScale(kl);
         ctx->Unmap(c.ours, 0);
         c.src = b; c.hash = h; c.ver = g_klVer; c.size = size;
     }
@@ -295,7 +351,9 @@ static void KlBefore(ID3D11DeviceContext* ctx)
 // views while our clouds hide the sun: the sun glinted in the car's glass in a storm from that view
 static bool KlVfxSkip(ID3D11DeviceContext* ctx)
 {
-    if (g_klK >= 0.3f || !g_klN || !Immediate(ctx)) return false;
+    // (1.98c: and while our sun was on: all of them, the city's lights too: the cars flat at night, the user. The sun
+    // and moon sprites alone: SunSpriteSkip)
+    if (g_klK >= 0.3f || !Immediate(ctx)) return false;
     void* ps = g_lastPS;
     static void* lastPs;
     static bool lastVfx;
@@ -371,6 +429,7 @@ static void GfFill(ID3D11DeviceContext* ctx, GfTex& t, ID3D11Resource* src, floa
 }
 static void GfBefore(ID3D11DeviceContext* ctx)
 {
+    if ((int)(g_p[270].v + 0.5f) == 4) return;   // (1.98c: CarTest)
     float deck = SkyDeck();
     if (deck < 0.02f) return;
     void* ps = g_lastPS;
@@ -486,6 +545,7 @@ static void CrDump(ID3D11DeviceContext* ctx, ID3D11Resource* r)
 }
 static void CrBefore(ID3D11DeviceContext* ctx)
 {
+    if ((int)(g_p[270].v + 0.5f) == 2) return;   // (1.98c: CarTest)
     if (!g_enabled || g_p[P_SKY].v < 0.5f || !g_probeSrv || !g_probeFrame || g_frame + 1 - g_probeFrame > 30) return;
     void* ps = g_lastPS;
     static void* lastPs;
@@ -520,7 +580,12 @@ static void CrBefore(ID3D11DeviceContext* ctx)
             (int)td.Format, td.BindFlags, (int)td.Usage, ps, swap ? "our sky probe instead" : "kept (the game draws it)");
     }
     if (r) r->Release();
-    if (!swap) { v->Release(); return; }
+    if (!swap) {   // (1.98c: kept for our reflections: a ray off the screen from paint meets the city in it)
+        if (g_carCubeSrv != v) { if (g_carCubeSrv) g_carCubeSrv->Release(); g_carCubeSrv = v; v->AddRef(); }
+        g_carCubeFrame = g_frame + 1;
+        v->Release();
+        return;
+    }
     ctx->PSSetShaderResources(slot, 1, &g_probeSrv);
     g_crSaved = v; g_crSlot = slot;
 }

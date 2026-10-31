@@ -48,8 +48,16 @@ cbuffer LightCB : register(b5)
     float4 P34;  // 1.98v: y = SkyOvercastLight (the light under a thick deck); 1.98f: x = PerfTest, the pass profile's A / B tests (out before a release): 1 relief without its sky part,
                  // 2 without its sun part, 3 lamps split: no full-size fallback, 4 by distance alone, 5 no strongest lamp
                  // at full size, 6 no bounce fetch in the sun pass
+    float4 P35;  // 1.98c: the river (water.inc, t91): x = its target this frame, y = its waves in the reflections, z = strength, w = gloss
+    float4 P36;  // 1.98c: x = the game's cube round the player's car (t92) for the reflections' misses on paint, y = how much,
+                 // z = the cars' paint mask this frame (t93), w = the player's car's paint told in it (< 0)
+    float4 P37;  // 1.98c: the player's car's paint finish: x = kind (0 none, 1 colour, 2 pearl, 3 colour shift, 4 candy, 5 chrome, 6 satin,
+                 // 7 matte, 8 matte metallic), y = strength,
+                 // z = hue (0: the car's own)
+    float4 P38;  // 1.98c: x = the finish colour's brightness, y = its saturation
 };
 int PerfT() { return (int)(P34.x + 0.5); }
+int CarT() { return (int)(P34.z + 0.5); }   // 1.98c: CarTest (cars' colours under a deck: 5 the old sun, 6 no sky light change, 7 cars untouched)
 // the key light our other passes use: by day ours (its light faded at the horizon), at night the game's (the moon)
 float3 SunLd() { return (P19.w > 0.5 && P20.x < 0.5) ? P18.xyz : G[L0.y].xyz; }
 float3 SunLc() { return P19.w > 0.5 ? P19.rgb * P18.w + G[L0.x].xyz * P20.x : G[L0.x].xyz; }
@@ -68,6 +76,9 @@ Texture2D<uint4> tTileC : register(t81);
 Texture2D<uint4> tTileD : register(t82);
 Texture2D<uint4> tTileE : register(t83);   // 1.96k: the lamps whose glow reaches the tile's view rays (LampGlow)
 Texture2D<uint4> tTileF : register(t84);
+Texture2D<float> tPaintMask : register(t93);   // 1.98c: the cars' paint (water.inc): 1 where the game drew paint
+TextureCube<float4> tCarCube : register(t92);   // 1.98c: the game's cube drawn round the player's car (skyrefl.inc)
+Texture2D<float4> tWater : register(t91);   // 1.98c: the river (water.inc): its normal (x 0.5 + 0.5), its distance (0: none)
 Texture2D<float4> tTileZ : register(t90);   // 1.98f: PS_TileZ's 8 x 8 blocks: nearest, furthest surface (m), sky in (1), -
 Texture2D<float2> tGrassM : register(t85);
 Texture2D<float4> tGrassMap : register(t86);   // 1.97o: the lawns from above (grass.inc's map A: height x lawn, seen, lawn, -)
@@ -682,15 +693,22 @@ float SoftGroundW(float3 world)
     if (at.w < 0.5) return 0;
     float2 uv = (world.xz - at.xy) * at.z;
     if (any(uv < 0.02) || any(uv > 0.98)) return 0;
-    uint w, h, lv;
-    tGrassMap.GetDimensions(2, w, h, lv);
-    float2 t = uv * float2(w, h) - 0.5, f = t - floor(t);
-    int2 b = int2(floor(t));
-    float4 a = lerp(lerp(tGrassMap.Load(int3(b, 2)), tGrassMap.Load(int3(b + int2(1, 0), 2)), f.x),
-                    lerp(tGrassMap.Load(int3(b + int2(0, 1), 2)), tGrassMap.Load(int3(b + int2(1, 1), 2)), f.x), f.y);
+    // 1.98c: its first level (the 3rd, filtered, spread the lawn 1.5-6 m round it: onto the paving, the car, "sticking
+    // to the screen's edges", the user); the 2nd where the first saw nothing. Near the ground only: the blades are the
+    // screen test's now (their depth in the depth read, grass.inc GrassDepthOut)
+    float4 a = 0;
+    [unroll] for (int L = 0; L < 2; ++L) {
+        uint w, h, lv;
+        tGrassMap.GetDimensions(L, w, h, lv);
+        float2 t = uv * float2(w, h) - 0.5, f = t - floor(t);
+        int2 b = int2(floor(t));
+        a = lerp(lerp(tGrassMap.Load(int3(b, L)), tGrassMap.Load(int3(b + int2(1, 0), L)), f.x),
+                 lerp(tGrassMap.Load(int3(b + int2(0, 1), L)), tGrassMap.Load(int3(b + int2(1, 1), L)), f.x), f.y);
+        if (a.y > 0.05) break;
+    }
     if (a.z < 1e-5) return 0;
     float dy = world.y - a.x / a.z;
-    return smoothstep(0.45, 0.7, a.z / max(a.y, 1e-5)) * (dy > -0.5 && dy < 1.3 ? 1 : 0);
+    return smoothstep(0.6, 0.85, a.z / max(a.y, 1e-5)) * (dy > -0.4 && dy < 0.3 ? 1 : 0);
 }
 float2 GlossFix(DomeIn i)
 {
@@ -756,6 +774,32 @@ float OnCar(float3 world)
     }
     return 0;
 }
+// 1.98c: OnCar for the wet ground: the box's height along the car's own up (a slope or a pitched car: the road ahead
+// rose over 0.3 m in it) and the ground in it facing up only from 0.5 m (a dry square in front of the car, the user;
+// a car's up-facing parts, its bonnet and roof, are higher)
+float OnCarWet(float3 world, float ny)
+{
+    [loop] for (int k = 0; k < (int)RN1.z; ++k) {
+        float3 l = world - RC[k * 3].xyz;
+        float3 ax = normalize(RC[k * 3 + 1].xyz), az = normalize(RC[k * 3 + 2].xyz), up = normalize(cross(az, ax));
+        if (up.y < 0) up = -up;
+        float lx = dot(l, ax), lz = dot(l, az), ly = dot(l, up);
+        if (abs(lx) < 1.45 && lz > -4.3 && lz < 4.4 && ly > (ny > 0.85 ? 0.5 : 0.3) && ly < 3.3) return 1;
+    }
+    return 0;
+}
+// 1.98c: the car's low band (its place .. 0.3 m: the sills, the bumpers' lower parts), left out of OnCar for the
+// road round it: here for what does not face up (the road does): the sills had the world's light, a band of another colour
+float OnCarLow(float3 world, float ny)
+{
+    if (ny > 0.7) return 0;
+    [loop] for (int k = 0; k < (int)RN1.z; ++k) {
+        float3 l = world - RC[k * 3].xyz;
+        float lx = dot(l, RC[k * 3 + 1].xyz), lz = dot(l, RC[k * 3 + 2].xyz);
+        if (abs(lx) < 1.25 && lz > -4.3 && lz < 4.4 && l.y > -0.1 && l.y <= 0.3) return saturate((0.7 - ny) * 5);
+    }
+    return 0;
+}
 // 1.59: the player's car (RC[0] when RN4.w): a point on it, where it was a frame ago (RP: its place and axes then, w:
 // known): the frames' history on its body is found by the car's own motion, not by the point's place in the world (a
 // door slides along its own plane: the history held the door's part half a metre back at speed: trails)
@@ -780,6 +824,49 @@ float3 HistPoint(float3 world, float2 uv)
     if (!OnPlayer(world)) return world;
     if (world.y - RC[0].y < 0.8 && ((L2.z & F_SPEC) == 0 || PaintOf(tSpec.SampleLevel(sPoint, uv, 0)) < 0.3)) return world + float3(0, 1e4, 0);
     return PlayerPrev(world);
+}
+// 1.98c: the cars' paint: where the game drew it (its paint PSs, water.inc's mask), not by a bright specular colour (a
+// white 918's is dark: no reflections on its paint; by the car's box they went onto its rims, tyres and driver, the user).
+// Without the mask (none drawn this frame): the specular colour as before
+// 1.98c: the player's car's box down to the road (its sills: OnPlayer leaves the lowest 0.2 m out for the road)
+bool OnPlayerBody(float3 world)
+{
+    if (RN4.w < 0.5) return false;
+    float3 l = world - RC[0].xyz;
+    float lx = dot(l, RC[1].xyz), lz = dot(l, RC[2].xyz);
+    return abs(lx) < 1.45 && lz > -4.3 && lz < 4.4 && l.y > -0.4 && l.y < 3.3;
+}
+float3 HueCol(float h) { return saturate(abs(frac(h + float3(0, 2.0 / 3, 1.0 / 3)) * 6 - 3) - 1); }   // (fully saturated, max 1)
+// 1.98c: the player's car's paint finish (P37), on its paint (the mask) in PS_SSRApply: the frame x k + add. a: 0 face on,
+// 1 at a glancing angle; refl: what our reflections found there; base: the paint's own colour (max 1)
+float3 FinishTint(float3 c) { return lerp(Lum(c).xxx, c, P38.y) * P38.x; }   // (its saturation, brightness)
+void PaintFinish(float a, float3 refl, float3 base, inout float3 k, inout float3 add, float s)
+{
+    int kind = (int)(P37.x + 0.5);
+    float3 own = base;   // (the finish's colour: in the G-buffer already, water.inc: lit and reflected as the car's own)
+    // (1.98c: their colour by the angle is in the G-buffer (water.inc PFinish): the game's smoke and effects drawn
+    // over it; here only their tinted reflections)
+    if (kind == 2) {          // pearl: a pastel sheen that turns with the angle (pink, gold, green-blue), brightest half way
+        float3 pc = lerp(1, FinishTint(HueCol((P37.z > 0.001 ? P37.z : 0.92) + a * 0.45)), 0.45);
+        float w = sin(a * 3.14159) * 0.8 + a * 0.2;
+        add += refl * pc * s * (0.25 + 0.5 * w);
+    } else if (kind == 3) {   // colour shift: its reflections in the colour of the angle
+        float3 tc = FinishTint(HueCol((P37.z > 0.001 ? P37.z : 0.55) + a * 0.4));
+        add += refl * tc * s * 0.5;
+    } else if (kind == 4) {   // candy: its reflections tinted
+        add += refl * lerp(1, own, 0.6) * s * 0.6;
+    } else if (kind == 5) {   // chrome: a mirror, tinted by the hue if set
+        float3 tc = P37.z > 0.001 ? lerp(1, FinishTint(HueCol(P37.z)), 0.55) : P38.x;
+        add += refl * tc * s * 0.95;
+    }
+}
+float PaintAt(float2 uv, float4 Sp, float4 t1, float dist)
+{
+    if (P36.z < 0.5) return PaintOf(Sp);
+    float mz = abs(tPaintMask.SampleLevel(sPoint, uv, 0));   // (the paint's depth: there only if it is this pixel's surface; < 0: the player's)
+    float dd = mz - t1.w;
+    if (mz <= 0 || abs(dd) < 1e-9) return 0;
+    return abs(length(t1.xyz / dd) - dist) < dist * 0.01 + 0.03 ? P11.z : 0;
 }
 float WetHash(float2 p) { p = frac(p * float2(123.34, 456.21)); p += dot(p, p + 45.32); return frac(p.x * p.y); }
 float WetNoise(float2 p)
@@ -1801,6 +1888,11 @@ float2 Relief(PSIn i, float3 rel, float3 n, float3 g, float3 toSun, float dd, fl
 }
 PSOut Out(PSOut o, float4 dest, float3 K, float3 S)
 {
+    // 1.98b: no NaN or infinity out (an AMD player: a white star round a car's glint, a green car, with the modern
+    // lighting on; NVIDIA hid it). D3D's min / max return the other operand for a NaN: max(x, 0) + min(x, 0) is x, and 0
+    // for a NaN; the light capped where the game's bloom would blow one pixel up into a star.
+    S = min(max(S, 0), 256) + max(min(S, 0), -256);
+    K = min(max(K, 0), 16);
 #ifdef BLEND_OUT
     o.c = float4(S, 1);
     o.k = float4(K, 1);
@@ -2022,7 +2114,8 @@ PSOut PS_Sun(PSIn i)
     float2 ssU = P14.w > 0.5 ? tSunMask.Load(int3(i.pos.xy, 0)) : float2(1, -1);   // (1.98e: was P10.z, the lamps' width there)
     // 1.69: cars' bodies (OnCar: their boxes) get their own care: smooth curved paint shows what flat walls hide. The sun
     // shadow there from 5 taps 2 px apart (same cascade): our maps' texels (a mirror's shadow in steps on the door) smoothed
-    float carK = OnCar(world);
+    float carK = 0;
+    [branch] if (P34.w > 0.5 || mode == 39) carK = max(OnCar(world), OnCarLow(world, dot(gN, gN) > 0.25 ? gN.y : n.y));   // (1.98c; CarCare)
     [branch] if (carK > 0.5 && P14.w > 0.5) {
         float sm = ssU.x, nm = 1;
         [unroll] for (int q = 0; q < 4; ++q) {
@@ -2180,6 +2273,14 @@ PSOut PS_Sun(PSIn i)
     // trims made blotches in steps (half resolution); the game's own car shading keeps their shape
     ao = lerp(ao, 1 - (1 - ao) * 0.3, carK);
     contact = lerp(contact, 1 - (1 - contact) * 0.3, carK);
+    // 1.98c: none on the lawns: the blades' depth is in the depth read now, thin and dense: the screen AO, the contact
+    // shadows (in the sun: rays to it hit the next blades) and the relief speckled them with dark pixels ("ripple", the
+    // user; a fifth as strong still did, in the sun). The sun's shadows (the maps) stay
+    {
+        float lawnS = SoftGround(i.t0.xy, depth);
+        ao = lerp(ao, 1, lawnS);
+        contact = lerp(contact, 1, lawnS);
+    }
     // the sun, modern (P16.x) or the game's model
     float pAlpha = PbrAlpha(power);
     float3 pF0 = PbrF0(Sp);
@@ -2197,29 +2298,29 @@ PSOut PS_Sun(PSIn i)
     // time of day) x 1.6 (the sun's light spread by the deck), less in rain, x SkyOvercastLight (P34.y)
     float dkA = SunDeck();
     float3 ovUp = 0;   // (the deck's light on a roof, in the cube's units (c^2); for the sky reflection below too)
-    float3 ambD = 0;   // (1.98y: the change to the ambient: the result is dest x K by the blend, so it goes in with the rest)
+    float3 fA = 1;     // (1.98c: the sky light's factor under the deck: in K below)
     [branch] if (dkA > 0 && (L2.z & F_IRR)) {
         float3 cg = tGameIrr.SampleLevel(sLin, n, 0).rgb;
-        float3 kD = 4 * D.w * oneMinus * albedo;
         float3 m = 0;
         [unroll] for (int ax = 0; ax < 6; ++ax) {
             float3 c = tGameIrr.SampleLevel(sLin, float3(ax == 0 ? 1 : ax == 1 ? -1 : 0, ax == 2 ? 1 : ax == 3 ? -1 : 0, ax == 4 ? 1 : ax == 5 ? -1 : 0), 0).rgb;
             m += c * c;
         }
         ovUp = Lum(m / 6) * 1.6 * (1 - 0.3 * SK4.z) * P34.y * float3(0.93, 0.97, 1.03);
-        // (some of its sun shaders mix in a second cube: what is taken out never more than there is.) 1.98z: with the
-        // blender (BLEND_OUT, the fast path) dest is not read (0 here): the min made ambG 0, so the game's sky light was
-        // never taken out in the game, only in the captures (they draw the copy variant): its warm sunset light stayed
-        // on the walls facing the sun in a storm (the user). There the game's term itself
-#ifdef BLEND_OUT
-        float3 ambG = cg * cg * kD;
-#else
-        float3 ambG = min(cg * cg * kD, max(ambient, 0));
-#endif
-        // 1.98aa: not on cars: their sun shader's sky light is not this cube's (their own cube map, ours since 1.98n):
-        // taken out it went below 0 (a blue car turned red by day, the user)
-        ambD = (ovUp * (0.47 + 0.42 * n.y + 0.11 * n.y * n.y) * kD - ambG) * dkA * (1 - carK);
-        ambient += ambD;
+        // 1.98c: by a ratio, not by taking an estimate out. The pixel's sky light x (the deck's / the clear sky's), both
+        // from the cube in its direction (the albedo, AO, F0 cancel). 1.98v..aa took cube^2 x kD out and put the
+        // deck's in: right where the pixel's sky light was that cube's, below 0 where it was not (the cars: their own
+        // cube, ours since 1.98n, already dark under a deck: a red car teal, a white one black, the user) and needing
+        // exceptions (OnCar) that missed. A ratio can only darken or brighten: no colour inverted, no exceptions. It
+        // goes in K (dest x K by the blend), so the game's own sky light is what is scaled, whatever its source
+        float3 rA = ovUp * (0.47 + 0.42 * n.y + 0.11 * n.y * n.y) / max(cg * cg, 1e-4);
+        // (1.98c: its colour held to +-10%: per channel it made the warm in a pixel (the game's sun left over, its bounce)
+        // pink on the world, the user; and by its brightness no more than x 1.25: the deck darkens)
+        float lA = Lum(ovUp * (0.47 + 0.42 * n.y + 0.11 * n.y * n.y)) / max(Lum(cg * cg), 1e-4);
+        float3 cA = clamp(rA / max(lA, 1e-4), 0.9, 1.1);
+        cA /= max(Lum(cA), 1e-4);
+        cA = lerp(cA, 1, saturate(carK));   // (on cars by brightness only: their sky light is our probe's, grey already: peach)
+        fA = lerp(1, clamp(lA, 0.2, 1.25) * cA, dkA * (CarT() == 6 ? 0 : 1));
     }
     // Natural shadows: where the sun is blocked, the fill light is darker and bluer (sky light only).
     float shadowAmt = (1 - saturate(gNew * contact)) * saturate(ndlN * 6) + (1 - saturate(ndlN * 6));
@@ -2243,7 +2344,7 @@ PSOut PS_Sun(PSIn i)
         float3 ka = 2.0404 * albedo - 0.3324, kb = -4.7951 * albedo + 0.6417, kc = 2.7552 * albedo + 0.6903;
         aoK = max(ao, ((ao * ka + kb) * ao + kc) * ao);
     }
-    float3 K = P2.x * aoK * fill * amb;
+    float3 K = P2.x * aoK * fill * amb * fA;
     // at night the baked light and the sky light are dimmed (the lamps light the scene instead)
     K *= lerp(P9.z, 1, saturate((Lum(G[L0.x].xyz) - 0.5) / 2));
     // lamps at full resolution with highlights (the game's own V and gloss)
@@ -2326,6 +2427,18 @@ PSOut PS_Sun(PSIn i)
     else if (mode == 34) dv = envS * 4;                                  // the sky reflected (modern lighting), x4
     else if (mode == 35) dv = sqrt(pAlpha).xxx;                          // roughness (white = rough)
     else if (mode == 36) dv = relief.y * float3(1, relief.x, relief.x);  // relief: grey = cavities, red = small sun shadows
+    else if (mode == 39) {   // 1.98c: the cars found: red = OnCar; top-left squares: the boxes' count (16 = all lit), blue = near the nearest box
+        float nb = 1e9;
+        [loop] for (int k = 0; k < (int)RN1.z; ++k) nb = min(nb, length(world - RC[k * 3].xyz));
+        dv = float3(0.25 + 0.75 * saturate(carK), 0.25, 0.25 + 0.75 * saturate(1 - nb / 6));
+        if (i.pos.y < 40 && i.pos.x > 820 && i.pos.x < 820 + 16 * 40) dv = (i.pos.x - 820) / 40 < RN1.z ? float3(0, 1, 0) : float3(0.1, 0, 0);
+    }
+    else if (mode == 40) dv = float3(Lum(sunOrig), Lum(sunNew * warm), 0) * 4;                    // the sun: the game's, ours
+    else if (mode == 41) {                                                                         // the cars' ratio
+        float3 cq = (L2.z & F_IRR) ? tGameIrr.SampleLevel(sLin, n, 0).rgb : 0;
+        float lq = (L2.z & F_IRR) ? Lum(4 * cq * cq * D.w * oneMinus * albedo) : Lum(sunOrig) * 0.5;
+        dv = (0.5 * clamp((lq + Lum(sunNew * warm)) / max(lq + Lum(sunOrig), 1e-4), 0, 2)).xxx;
+    }
     else if (mode == 6) dv = (min(ambient.r, min(ambient.g, ambient.b)) < -0.02) ? float3(1, 0, 0) : max(ambient, 0);
     else if (mode == 25) dv = N.w.xxx;                                   // gloss in the game's G-buffer
     else if (mode == 26) dv = (L2.z & F_SPEC) ? tSpec.SampleLevel(sPoint, i.t0.xy, 0).rgb : 0;   // specular colour
@@ -2499,9 +2612,31 @@ PSOut PS_Sun(PSIn i)
         }
     }
     if (mode == 37) return Out(o, dest, 0, dest.rgb * 0.12 + dropDbg);   // 1.76: the car's rain drops (debug)
+    // 1.98c: on cars our sun by a ratio, not by taking the game's out: their paint is not lit by the sun as sunOrig says
+    // (view 7: a silver car bright where the frame had far less). While the sun shines ours went in for it and the error
+    // cancelled; under a deck ours is ~0 and sunOrig x K was taken out of a pixel that never held it: below 0 per
+    // channel, the hue inverted (a red car teal, a white one black, the user). Now the pixel x (sky + ours) / (sky +
+    // the game's) by brightness (the sky light: the game's cube as its sun pass has it); it can only darken or brighten.
+    float carM = saturate(carK) * (CarT() == 5 ? 1 : 0);   // (1.98c: off: the cars' colours odd with it, the user; CarTest 5 shows it)
+    if (CarT() == 7 && carK > 0.5) return Out(o, dest, 1, 0);   // (1.98c test: the cars as the game left them)
+    float3 sunAdd = sunNew * warm;
+    [branch] if (carM > 0) {
+        float3 cgc = (L2.z & F_IRR) ? tGameIrr.SampleLevel(sLin, n, 0).rgb : 0;
+        float lo = Lum(sunOrig), ln = Lum(sunAdd);
+        float la = (L2.z & F_IRR) ? Lum(4 * cgc * cgc * D.w * oneMinus * albedo) : lo * 0.5;
+        float mult = clamp((la + ln) / max(la + lo, 1e-4), 0, 1.5);
+        float3 addC = add - sunAdd;   // (the rest: bounce, lamps, the sky reflected)
+#ifdef BLEND_OUT
+        return Out(o, dest, lerp(K, K * mult, carM) * hazeT,
+                   lerp(add - sunOrig * K, addC, carM) * hazeT + insc * (1 - hazeT));
+#else
+        o.c = float4((lerp(max(ambient, 0) * K + add, max(dest.rgb, 0) * K * mult + addC, carM)) * hazeT + insc * (1 - hazeT), dest.a);
+        return o;
+#endif
+    }
 #ifdef BLEND_OUT
     // dest * K * hazeT + ... = (ambient + sunOrig) * K * hazeT + ...
-    return Out(o, dest, K * hazeT, (add - sunOrig * K + ambD * K) * hazeT + insc * (1 - hazeT));   // (1.98y: + ambD: 1.98t / v's never reached it)
+    return Out(o, dest, K * hazeT, (add - sunOrig * K) * hazeT + insc * (1 - hazeT));
 #else
     o.c = float4((max(ambient, 0) * K + add) * hazeT + insc * (1 - hazeT), dest.a);
     return o;
@@ -2751,7 +2886,11 @@ float3 PanoSky(float3 d, float gloss)
         // (1.94: by how much of the panorama was seen of late (~6 s half): nothing seen, the probe as it is, not an old match)
         if (src != 3 && seen.a > 0.005) {
             float3 sAvg = seen.rgb / seen.a * L;
-            float3 matched = Lum(pm) > 1e-4 ? fill * clamp(sAvg / max(pm, 1e-5), 0.02, 1.0) : sAvg;
+            // (1.98c: the channels' ratios held within 0.7 .. 1.4 of the brightness's: per channel alone a grey seen sky
+            // over a probe of another hue tinted the reflections red / cyan under a deck, the user)
+            float rL = Lum(sAvg) / max(Lum(pm), 1e-5);
+            float3 ratio = clamp(sAvg / max(pm, 1e-5), rL * 0.7, rL * 1.4);
+            float3 matched = Lum(pm) > 1e-4 ? fill * clamp(ratio, 0.02, 1.0) : sAvg;
             fill = lerp(fill, matched, saturate(P26.z) * saturate(seen.a * 20));
         }
     }
@@ -2762,6 +2901,9 @@ float3 PanoSky(float3 d, float gloss)
     }
     // (1.94: the seen sky's own detail only while fresh (seen within ~3 s), else the probe: our sky of now all round)
     float3 r = src >= 2 ? fill : (c.a > 1e-3 ? lerp(fill, c.rgb / c.a * L, saturate((c.a - 0.25) * 2)) : fill);
+    // 1.98c: under a thick deck the reflected sky grey, as the sky itself (sky.inc: a deck all grey): the cars took a red /
+    // cyan sky in their paint over cover 0.6 (the user)
+    r = lerp(r, max(Lum(r), 0) * float3(0.92, 0.95, 1.0), SunDeck());
     return r * P26.x;
 }
 
@@ -2797,6 +2939,10 @@ float4 SsrRay(PSIn i, inout float gl, inout float th, inout float4 hi)
     if (abs(dd) < 1e-9) return float4(0, 0, 0, 6e4);
     float3 rel = i.t1.xyz / dd;
     float dist = length(rel);
+    // 1.98c: the river (water.inc): standing water at its own distance (the G-buffer holds its bed)
+    float4 Wm = P35.x > 0.5 ? tWater.SampleLevel(sPoint, i.t0.xy, 0) : 0;
+    bool water = Wm.w > 0.01;
+    if (water) { dd *= dist / Wm.w; rel = i.t1.xyz / dd; dist = Wm.w; gN = float3(0, 1, 0); }
     if (dist > P12.z) return float4(0, 0, 0, dist);
     float4 N = tNormal.SampleLevel(sPoint, i.t0.xy, 0);
     float3 n = normalize(N.xyz * 2 - 1);
@@ -2805,15 +2951,18 @@ float4 SsrRay(PSIn i, inout float gl, inout float th, inout float4 hi)
     float3 alb = tDiffuse.SampleLevel(sLin, i.t0.xy, 0).rgb;
     float wet = Wetness(rel, WetUp(n, gN), i.t1, X, Y, dd, i.pos.xy, alb, rel + tCamPrev.Load(int3(3, 0, 0)).xyz, puddle, covered, pGloss, pWater);
     // 1.70: nothing on a car is wet road (a tyre's top under its arch shone with the sky like a puddle); its paint has its own
-    { float onCarW = OnCar(rel + tCamPrev.Load(int3(3, 0, 0)).xyz); wet *= 1 - onCarW; puddle *= 1 - onCarW; }
+    { float onCarW = OnCarWet(rel + tCamPrev.Load(int3(3, 0, 0)).xyz, n.y); wet *= 1 - onCarW; puddle *= 1 - onCarW; }   // (1.98c: OnCarWet)
     // (1.97k: lawns soak it up; 1.97o: found by the screen's mask or by the map from above)
-    float lawnP = SoftGround(i.t0.xy, depth), lawnW = SoftGroundW(rel + tCamPrev.Load(int3(3, 0, 0)).xyz);
+    // (1.98c: the map's on up-facing ground only: its filtered texels (0.4 m) spread onto the cars' sills and the kerbs'
+    // sides, "sticking"; the blades are the screen's test's since their depth is in the depth read)
+    float lawnP = SoftGround(i.t0.xy, depth), lawnW = SoftGroundW(rel + tCamPrev.Load(int3(3, 0, 0)).xyz) * saturate((n.y - 0.8) * 10);
     { float sg = 1 - max(lawnP, lawnW); wet *= sg; puddle *= sg; }
     float wet01 = saturate(max(wet, puddle)), wetVis = smoothstep(0, 0.8, wet01);   // (1.40: as wet as WetGround says; puddles on their own)
+    if (water) { wet = 1; puddle = 1; pWater = 1; pGloss = P35.w; covered = 0; wet01 = 1; wetVis = 1; lawnP = 0; lawnW = 0; }   // (1.98c)
     // wet asphalt is rough (it reflects a blurred sky: no cloud shapes in it); puddles are mirrors
     float glossDry = lerp(N.w, min(N.w, 0.45), covered);
     float gloss = lerp(glossDry, lerp(P23.y, pGloss, puddle), wet01);   // (1.44: WetSharp, was 0.62; 1.47: the puddles' own)
-    float paint = (L2.z & F_SPEC) ? PaintOf(tSpec.SampleLevel(sPoint, i.t0.xy, 0)) : 0;
+    float paint = (L2.z & F_SPEC) && !water ? PaintAt(i.t0.xy, tSpec.SampleLevel(sPoint, i.t0.xy, 0), i.t1, dist) : 0;   // (1.98c: PaintAt)
     gloss = lerp(gloss, 0.93, saturate(paint));   // a clear coat: sharp reflections
     float dryOk = (L2.z & F_SPEC) ? saturate((Lum(tSpec.SampleLevel(sPoint, i.t0.xy, 0).rgb) - 0.08) * 15) : 0;   // (1.42: stricter: stones shone dry)
     // a dry floor's own gloss path goes as the floor gets wet (else both add up: puddle-shaped sky patches)
@@ -2823,6 +2972,7 @@ float4 SsrRay(PSIn i, inout float gl, inout float th, inout float4 hi)
     // scatter the sky into blotches)
     float flatK = wetVis * lerp(1 - P22.y, 1.0, saturate(puddle * pWater * 3));   // (1.48: standing water only: damp keeps the bumps)
     n = normalize(lerp(n, float3(0, 1, 0), flatK));
+    if (water) n = normalize(lerp(float3(0, 1, 0), Wm.xyz * 2 - 1, P35.y));   // (1.98c: the river's waves)
     // 1.83: rain on standing water (in the open): its rings
     if (P33.y > 0.01 && P31.w > 0 && puddle * pWater > 0.02) {
         float3 wp = rel + tCamPrev.Load(int3(3, 0, 0)).xyz;
@@ -2902,6 +3052,9 @@ float4 SsrRay(PSIn i, inout float gl, inout float th, inout float4 hi)
     // 1.39: off the screen or into the sky: our sky as seen (the panorama), not nothing / the screen's edge
     bool pano = P21.x > 0.5;
     float3 sky = pano ? PanoSky(Rv, gloss) : 0;
+    // 1.98c: car paint: a ray off the screen meets the city round the car (the game's cube there), not the open sky
+    // (clouds in the paint by a wall, the user)
+    if (P36.x > 0.5 && paint > 0.01) sky = lerp(sky, tCarCube.SampleLevel(sLin, Rv, (1 - gloss) * 6).rgb, P36.y * saturate(paint * 2));
     // 1.52: a ray that went behind something within its first metres and found nothing is under it (a car's body over
     // the road, its underside not on the screen): dark there, not the sky (white halos under cars)
     // 1.59: only from floors (a car's lights, glass, body: their rays pass behind the car's own nearer parts, then leave
@@ -3110,12 +3263,16 @@ SsrOut PS_SSRApply(PSIn i)
     int dbgV = L2.w;
     bool dbg = dbgV >= 28 && dbgV <= 32;   // the reflection debug views: only what they show
     o.c = 0; o.k = dbg ? 0 : 1;
+    if (dbgV == 1 && i.t0.x < 0.5) return o;   // (1.99) split screen: left half untouched
     float depth = tDepth.SampleLevel(sPoint, i.t0.xy, 0).x;
     float3 gN = GeoN(i, depth);   // (derivatives: before any return)
     float dd = depth - i.t1.w;
     if (abs(dd) < 1e-9) return o;
     float3 rel = i.t1.xyz / dd;
     float dist = length(rel);
+    float4 Wm = P35.x > 0.5 ? tWater.SampleLevel(sPoint, i.t0.xy, 0) : 0;   // 1.98c: the river (as PS_SSR)
+    bool water = Wm.w > 0.01;
+    if (water) { dd *= dist / Wm.w; rel = i.t1.xyz / dd; dist = Wm.w; gN = float3(0, 1, 0); }
     if (dist > P12.z) return o;
     float4 N = tNormal.SampleLevel(sPoint, i.t0.xy, 0);
     float3 n = normalize(N.xyz * 2 - 1);
@@ -3125,15 +3282,19 @@ SsrOut PS_SSRApply(PSIn i)
     float3 alb = tDiffuse.SampleLevel(sLin, i.t0.xy, 0).rgb;
     float wet = Wetness(rel, WetUp(n, gN), i.t1, X, Y, dd, i.pos.xy, alb, rel + tCamPrev.Load(int3(3, 0, 0)).xyz, puddle, covered, pGloss, pWater);
     // 1.70: nothing on a car is wet road (a tyre's top under its arch shone with the sky like a puddle); its paint has its own
-    { float onCarW = OnCar(rel + tCamPrev.Load(int3(3, 0, 0)).xyz); wet *= 1 - onCarW; puddle *= 1 - onCarW; }
+    { float onCarW = OnCarWet(rel + tCamPrev.Load(int3(3, 0, 0)).xyz, n.y); wet *= 1 - onCarW; puddle *= 1 - onCarW; }   // (1.98c: OnCarWet)
     // (1.97k: lawns soak it up; 1.97o: found by the screen's mask or by the map from above)
-    float lawnP = SoftGround(i.t0.xy, depth), lawnW = SoftGroundW(rel + tCamPrev.Load(int3(3, 0, 0)).xyz);
+    // (1.98c: the map's on up-facing ground only: its filtered texels (0.4 m) spread onto the cars' sills and the kerbs'
+    // sides, "sticking"; the blades are the screen's test's since their depth is in the depth read)
+    float lawnP = SoftGround(i.t0.xy, depth), lawnW = SoftGroundW(rel + tCamPrev.Load(int3(3, 0, 0)).xyz) * saturate((n.y - 0.8) * 10);
     { float sg = 1 - max(lawnP, lawnW); wet *= sg; puddle *= sg; }
     float wet01 = saturate(max(wet, puddle)), wetVis = smoothstep(0, 0.8, wet01);   // (1.40: as wet as WetGround says; puddles on their own)
+    if (water) { wet = 1; puddle = 1; pWater = 1; pGloss = P35.w; covered = 0; wet01 = 1; wetVis = 1; lawnP = 0; lawnW = 0; }   // (1.98c)
     // wet asphalt is rough (it reflects a blurred sky: no cloud shapes in it); puddles are mirrors
     float glossDry = lerp(N.w, min(N.w, 0.45), covered);
     float gloss = lerp(glossDry, lerp(P23.y, pGloss, puddle), wet01);   // (1.44: WetSharp, was 0.62; 1.47: the puddles' own)
     n = normalize(lerp(n, float3(0, 1, 0), wetVis * lerp(1 - P22.y, 1.0, saturate(puddle * pWater * 3))));   // as PS_SSR
+    if (water) n = normalize(lerp(float3(0, 1, 0), Wm.xyz * 2 - 1, P35.y));   // (1.98c)
     // 1.83: rain on standing water (in the open): its rings
     if (P33.y > 0.01 && P31.w > 0 && puddle * pWater > 0.02) {
         float3 wp = rel + tCamPrev.Load(int3(3, 0, 0)).xyz;
@@ -3150,7 +3311,7 @@ SsrOut PS_SSRApply(PSIn i)
     // (no AA to soften it). Such a pixel: off its neighbours' plane (the distances' second difference near the first:
     // a step, not a slope; a wet road far off is a slope) with one neighbour well behind. It reflects as face on.
     float edge = 0;
-    if (P25.w > 0.5) {
+    if (P25.w > 0.5 && !water) {
         float2 du = ddx(i.t0.xy), dv = ddy(i.t0.xy);
         float4 zs = float4(tDepth.SampleLevel(sPoint, i.t0.xy - du, 0).x, tDepth.SampleLevel(sPoint, i.t0.xy + du, 0).x,
                            tDepth.SampleLevel(sPoint, i.t0.xy - dv, 0).x, tDepth.SampleLevel(sPoint, i.t0.xy + dv, 0).x);
@@ -3173,9 +3334,12 @@ SsrOut PS_SSRApply(PSIn i)
     // the big matte ones reflect as much, only softer)
     F = lerp(F, 0.02 + lerp(max(gloss, 0.02) - 0.02, 0.98, puddle * pWater) * f5, wet01);   // (1.48: standing water's only)
     // car paint: a clear coat over the paint (Fresnel from 4%: faint face on, strong at a glancing angle)
-    float paint = PaintOf(Sp);
+    float paint = water ? 0 : PaintAt(i.t0.xy, Sp, i.t1, dist);   // (1.98c: as PS_SSR)
     float f5p = pow(1 - max(ndv, 0.12), 5) * (1 - edge);   // 1.60: the silhouette's last pixels (the normal there grazes): no white rim
-    F = lerp(F, (0.04 + 0.96 * f5p) * min(paint, 1.5), saturate(paint));
+    // 1.98c: CarPaintReflections over 1: a mirror-like coat for shots (face on up to 30%, not a real coat's 4%: it only
+    // grew 1.5x at a glancing angle, the setting seemed to do nothing, the user)
+    float coat = lerp(0.04, 0.3, saturate(P11.z - 1));
+    F = lerp(F, (coat + (1 - coat) * f5p) * min(paint, 1.5), saturate(paint));
     gloss = lerp(gloss, 0.93, saturate(paint));
     // the reflections' target may be half, the screen's or full size: its 4 nearest texels, depth-aware
     float2 hp = i.pos.xy * P13.xy - 0.5;
@@ -3221,6 +3385,21 @@ SsrOut PS_SSRApply(PSIn i)
                                     // next to them spilt onto the blades: the puddle showed through the grass)
     o.c = float4(r.rgb * F * vis * P12.x, 0);
     o.k = float4((1 - 0.35 * max(wet, puddle * (1 - pWater)) - 0.1 * puddle).xxx, 1);   // wet surfaces are darker (puddles a little more; 1.48: damp patches as wet ground)
+    // 1.98c: the player's car's paint finish (its paint only: the mask)
+    bool mine = P36.w > 0.5 ? tPaintMask.SampleLevel(sPoint, i.t0.xy, 0) < 0 : OnPlayerBody(rel + tCamPrev.Load(int3(3, 0, 0)).xyz);
+    [branch] if (P37.x > 0.5 && paint > 0.01 && mine) {
+        int fk = (int)(P37.x + 0.5);   // (the matte ones: our reflections mostly off it)
+        if (fk >= 6) o.c.rgb *= 1 - (fk == 6 ? 0.5 : fk == 7 ? 0.9 : 0.75) * P37.y * saturate(paint / max(P11.z, 1e-3));
+        float m = saturate(paint / max(P11.z, 1e-3)) * match;
+        float mx = max(alb.r, max(alb.g, alb.b));
+        float3 base = mx > 0.02 ? alb / mx : 1;
+        float3 k = o.k.rgb, add = 0;
+        PaintFinish(saturate(1 - ndv), r.rgb * P12.x, base, k, add, P37.y * m);
+        o.k.rgb = k;
+        o.c.rgb += add;
+    }
+    // 1.98c: the river: ours instead of that share of the game's own (its car-cube reflection twitched)
+    if (water) { o.c.rgb *= P35.z; o.k = float4(saturate(1 - F * vis * P12.x * P35.z), 1); }
     if (dbg) {
         o.k = 0;
         if (dbgV == 28) o.c = float4(r.rgb * F * vis * P12.x * 2, 0);                              // what is added (x2)

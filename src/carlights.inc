@@ -243,7 +243,10 @@ static void CarAfterDraw(ID3D11DeviceContext* ctx, const DrawCall& dc)
     if (g_p[P_TRAFFIC].v <= 0) return;
     // 1.98j: the two copies a car draw (~580 draws a frame with traffic) cost ~1 ms of GPU (the frame map: the main
     // G-buffer +1.0 ms with traffic, +0.13 with the mod off): none in full day (the lamps are off then, the cars' too)
-    if (g_ssFullDay && g_p[P_LAMP_DAY].v <= 0 && g_view != 24 && !g_weOn) return;
+    // 1.98c: by day the CPU's capture kept (the cars' places: the shader's OnCar, without them the sky light under a
+    // full deck was taken off the cars' paint too: colours inverted), the GPU list (the lamps) not
+    bool dayOnly = g_ssFullDay && g_p[P_LAMP_DAY].v <= 0 && g_view != 24 && !g_weOn;
+    if (dayOnly && ((g_frame & 1) || (g_p[271].v < 0.5f && g_view != 39))) return;   // (by day only for CarCare / view 39)
     VsInfo* e = DrawVs(ctx);   // (1.65: asked once a draw)
     if (!e || !(e->carBits & 2) || (e->carBits & 5) || e->wSlot < 0 || !MainTarget(ctx)) return;
     if (!g_carMatBuf) {
@@ -274,7 +277,7 @@ static void CarAfterDraw(ID3D11DeviceContext* ctx, const DrawCall& dc)
         for (int j = 0; j < 3; ++j) ext = fmaxf(ext, g_mesh[mi].bmax[j] - g_mesh[mi].bmin[j]);
         big = ext > 2.5f;
     }
-    if (big && g_carMatN < kCarDraws) { ctx->CopySubresourceRegion(g_carMatBuf, 0, g_carMatN * 64, 0, 0, cb, 0, &box); ++g_carMatN; }
+    if (big && !dayOnly && g_carMatN < kCarDraws) { ctx->CopySubresourceRegion(g_carMatBuf, 0, g_carMatN * 64, 0, 0, cb, 0, &box); ++g_carMatN; }
     // and to this frame's staging buffer (the CPU follows the cars with it)
     if (g_frame & 1) { cb->Release(); return; }   // 1.98j: the CPU's capture every other frame (its tracking goes by time)
     if (g_carStageCur < 0 || g_carStageFrame[g_carStageCur] != g_frame + 1) {

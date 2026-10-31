@@ -108,7 +108,7 @@ static bool RainEnsure()
     bd.ByteWidth = 16; bd.Usage = D3D11_USAGE_DYNAMIC; bd.BindFlags = D3D11_BIND_CONSTANT_BUFFER; bd.CPUAccessFlags = D3D11_CPU_ACCESS_WRITE;
     g_dev->CreateBuffer(&bd, 0, &g_rainShiftCb);
     bd.ByteWidth = 896;   // (1.47: + RN3; 1.49: + RN4; 1.59: + RP: the player's car a frame ago)
-    g_dev->CreateBuffer(&bd, 0, &g_rainCb);
+    if (!g_rainCb) g_dev->CreateBuffer(&bd, 0, &g_rainCb);   // (1.98c: may be made already: RainFrame)
     Log("rain map: %d^2, %.0f m around the camera (kept: whatever the sun cascade ever had)", kRainRes, kRainHalf * 2);
     return true;
 }
@@ -416,8 +416,19 @@ static void RainPlayerAfterDraw(ID3D11DeviceContext* ctx, const DrawCall& dc)
 
 // the player's car this frame (1.84: from its draws' constants; else the read-back), the constants for the shaders (b13);
 // once a frame: before the sun pass's constants (newlook.cpp) and wherever the wetness binds them first
+static void CarsRead(ID3D11DeviceContext* ctx);   // (carlights.inc)
 static void RainFrame(ID3D11DeviceContext* ctx)
 {
+    // 1.98c: the constants made here too, not only with the rain map: that is made only with wetness on (WEATHER off:
+    // never), and without them the shaders had no cars at all (OnCar 0: the sky light under a deck taken off the
+    // cars' paint, colours inverted; the player's car's drops, shading, history: none)
+    if (!g_rainCb && g_dev) {
+        D3D11_BUFFER_DESC bd = {};
+        bd.ByteWidth = 896; bd.Usage = D3D11_USAGE_DYNAMIC; bd.BindFlags = D3D11_BIND_CONSTANT_BUFFER; bd.CPUAccessFlags = D3D11_CPU_ACCESS_WRITE;
+        static bool told;
+        if (FAILED(g_dev->CreateBuffer(&bd, 0, &g_rainCb))) g_rainCb = 0;
+        else if (!told) { told = true; Log("rain constants made (the cars for the shaders)"); }
+    }
     if (!g_rainCb) return;
     static unsigned filled;
     if (filled != g_frame + 1) {
@@ -656,6 +667,7 @@ static void RainFrame(ID3D11DeviceContext* ctx)
         }
         static bool used[kCars];
         memset(used, 0, sizeof(used));
+        if (g_p[P_TRAFFIC].v > 0) CarsRead(ctx);   // 1.98c: by day too (it was read only with the lamps: the traffic's places stale, no boxes)
         while (n < 16) {
             int best = -1;
             float bd = 80.0f * 80.0f;
@@ -683,8 +695,8 @@ static void RainFrame(ID3D11DeviceContext* ctx)
 // the constants (b13) and the map (t51), bound where wetness is used
 static void RainBind(ID3D11DeviceContext* ctx)
 {
+    RainFrame(ctx);   // (1.98c: first: it makes the constants)
     if (!g_rainCb) return;
-    RainFrame(ctx);
     ctx->PSSetConstantBuffers(13, 1, &g_rainCb);
     ID3D11ShaderResourceView* v = g_rainCur >= 0 ? g_rainSrv[g_rainCur] : 0;
     ctx->PSSetShaderResources(51, 1, &v);

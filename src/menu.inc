@@ -57,14 +57,17 @@ static int GroupOfParam(int p)
 }
 
 // the simple view's own names (plain words); others: the setting's label
-// 1.96l: the settings added since the last release: a dot before them, easy to find (emptied at each release). 1.98:
-// orange, and kept for the experimental ones (the grass, the weather section: its switch and settings)
-static const int kNewParams[] = { 261, 262, 263, 264, 208, 209, 210, 211, 212, 213, 214, 215, 216, 237, 238 };
+// 1.96l: the settings added since the last release: a dot before them, easy to find. 1.99: green, new or changed since
+// 1.98 (the last one published; emptied at each release); orange, the experimental ones (the grass, the weather
+// section: its switch and settings), kept
+static const int kNewParams[] = { 109, 271, 272, 273, 274, 275, 276, 277, 279, 280, 281, 282, 283, 284, 285, 286, 287, 288, 289 };
+static const int kExpParams[] = { 261, 262, 263, 264, 291, 208, 209, 210, 211, 212, 213, 214, 215, 216, 237, 238 };
 static const int kExpSection = 2;   // (WEATHER: an orange dot by its name)
-static bool IsNewParam(int p)
+static int ParamDot(int p)   // 0 none, 1 new (green), 2 experimental (orange)
 {
-    for (int k = 0; k < (int)(sizeof(kNewParams) / sizeof(kNewParams[0])); ++k) if (kNewParams[k] == p) return true;
-    return false;
+    for (int k = 0; k < (int)(sizeof(kExpParams) / sizeof(kExpParams[0])); ++k) if (kExpParams[k] == p) return 2;
+    for (int k = 0; k < (int)(sizeof(kNewParams) / sizeof(kNewParams[0])); ++k) if (kNewParams[k] == p) return 1;
+    return 0;
 }
 
 static const char* SimpleLabel(int p)
@@ -120,6 +123,15 @@ static const char* ChoiceText(int idx, float v)
     case P_HAZE_DAWN: { static char b[64]; sprintf(b, "x%.2f   (now x%.2f%s)", v, g_hazeMul, g_sunActive ? "" : ": our sun off"); return b; }
     case P_NIGHT_EV: { static char b[64]; sprintf(b, "%+.2f EV   (now %.0f%% night)%s", v, g_nightF * 100, g_p[P_LOOK].v > 0.5f ? "" : "  needs LOOK ON"); return b; }
     case P_SUN_COL: return c ? "ours (by its height: orange low)" : "the game's";
+    case 272: {   // 1.98c: whose eye adaptation; ours: what it sees now
+        static char b[128];
+        if (!c) return "the game's (weakened by the row below)";
+        if (g_aeDiagOk) sprintf(b, "ours   (now: the scene %+.1f EV of a clear day, x%.2f of the game's)", g_aeDiag[4] - g_aeDiag[0], exp2f(g_aeDiag[2] - g_aeDiag[5]));
+        else sprintf(b, "ours");
+        return b;
+    }
+    case 268: { static char b[64]; if (g_p[272].v > 0.5f) sprintf(b, "%.2f   (the game's only)", v); else sprintf(b, "%.2f", v); return b; }
+    case 275: case 276: case 277: { static char b[48]; sprintf(b, "%+.1f EV", v); return b; }
     case P_CLOCK: case P_SUNRISE: case P_SUNSET: {   // as a time of day; the clock: now, the sun
         static char b[96];
         float h = idx == P_CLOCK ? g_sp.hour : v;
@@ -138,7 +150,14 @@ static const char* ChoiceText(int idx, float v)
     case P_LOOK_PRESET: return c == 1 ? "overcast photo" : c == 2 ? "clear and punchy" : c == 3 ? "warm film" : c == 4 ? "photo (DLSS-like)" : "custom";
     case P_KNOCK: return c ? "falls with the post" : "goes out";
     case P_SKY + 14: return c <= 0 ? "25% of the screen" : c == 1 ? "50% of the screen" : c == 2 ? "80% of the screen" : "100% (full)";
-    case P_SKY_VIEWS: return c <= 0 ? "the game's sky (fastest)" : c == 1 ? "ours, without our clouds" : "ours with clouds (simpler)";
+    case P_SKY_VIEWS: return c <= 0 ? "the game's (default)" : "ours (our sky and clouds)";
+    case 290: return c <= 0 ? "off" : c == 1 ? "all magenta (1)" : c == 2 ? "albedo magenta" : c == 3 ? "additive G3 magenta" :
+                     c == 4 ? "no additive G3" : c == 5 ? "normal straight up" : c == 6 ? "both alphas 1" : c == 7 ? "albedo alpha 1" :
+                     c == 8 ? "G3 alpha 1" : c == 9 ? "matte, no specular" : c == 10 ? "picture before the game's sun" :
+                     c == 11 ? "picture after the game's sun" : c == 12 ? "picture after our sun pass" :
+                     c == 13 ? "albedo right after the blades" : c == 14 ? "albedo at the game's sun" : c == 15 ? "depth at the game's sun (green ok, red wrong)" : "why blades drop (colours)";
+    case 285: return c <= 0 ? "the game's" : c == 1 ? "colour" : c == 2 ? "pearl" : c == 3 ? "colour shift (chameleon)" : c == 4 ? "candy" :
+                     c == 5 ? "chrome" : c == 6 ? "satin (semi-gloss)" : c == 7 ? "matte" : "matte metallic (frozen)";
     case 237: {   // 1.89: the weather's kind
         static char b[96];
         if (c <= 0) return "by hand (rain, clouds below)";
@@ -167,10 +186,10 @@ static int ViewListPos() { for (int i = 0; i < kViewListCount; ++i) if (kViewLis
 
 // ---- lines of coloured pieces
 struct MSeg { char t[160]; COLORREF c; };
-struct MLine { MSeg s[6]; int n; };
+struct MLine { MSeg s[6]; int n; short bar; };   // (bar: 1.98c a colour strip drawn under a setting: its parameter)
 static MLine g_ml[90];
 static int g_mlN;
-static void MNew() { if (g_mlN < 90) { g_ml[g_mlN].n = 0; ++g_mlN; } }
+static void MNew() { if (g_mlN < 90) { g_ml[g_mlN].n = 0; g_ml[g_mlN].bar = 0; ++g_mlN; } }
 static void MSegAdd(COLORREF c, const char* fmt, ...)
 {
     if (!g_mlN) MNew();
@@ -188,20 +207,28 @@ static void MSegAdd(COLORREF c, const char* fmt, ...)
 
 static const COLORREF C_TITLE = RGB(245, 245, 245), C_ON = RGB(90, 225, 120), C_OFF = RGB(235, 95, 85), C_GROUP = RGB(110, 190, 255),
                       C_ITEM = RGB(205, 205, 205), C_SEL = RGB(255, 215, 90), C_HINT = RGB(135, 165, 195), C_DIM = RGB(125, 125, 125),
-                      C_MSG = RGB(255, 190, 110), C_OBJ = RGB(240, 160, 90), C_EXP = RGB(255, 160, 40);
+                      C_MSG = RGB(255, 190, 110), C_OBJ = RGB(240, 160, 90), C_EXP = RGB(255, 160, 40),
+                      C_NEW = RGB(80, 235, 90);   // (1.99: the new settings' dot)
 
 static void BuildMenu()
 {
     g_mlN = 0;
     // ---- title
     MNew();
-    MSegAdd(C_TITLE, "NewLook 1.98   ");
+    MSegAdd(C_TITLE, "NewLook " NL_VERSION "  ");
     MSegAdd(g_enabled ? C_ON : C_OFF, g_enabled ? "[ ON ]" : "[ OFF - the game's own picture ]");
     MSegAdd(C_DIM, "  Y      ");
     MSegAdd(C_TITLE, "view: ");
-    MSegAdd(g_view ? C_SEL : C_ITEM, "%s", kViews[g_view]);
+    MSegAdd(g_view ? C_SEL : C_ITEM, "%d %s", g_view, kViews[g_view]);   // (1.98c: with its number)
     MSegAdd(C_DIM, "  (U: list)");
     if (g_lampMsg[0]) MLINE(C_MSG, "%s", g_lampMsg);
+    if (!g_viewPicker) {   // (1.99: what the dots mean)
+        MNew();
+        MSegAdd(C_NEW, "\x95");
+        MSegAdd(C_DIM, " new since 1.98    ");
+        MSegAdd(C_EXP, "\x95");
+        MSegAdd(C_DIM, " experimental");
+    }
     MNew();
 
     bool editSel = g_view == 24 && (g_lampSel >= 0 || g_zoneSel >= 0);   // I/O/K/L work on the selected lamp / zone
@@ -212,7 +239,7 @@ static void BuildMenu()
         int pos = ViewListPos();
         for (int i = 0; i < kViewListCount; ++i) {
             if (strcmp(last, kViewList[i].group)) { MLINE(C_DIM, "  %s", kViewList[i].group); last = kViewList[i].group; }
-            MLINE(i == pos ? C_SEL : C_ITEM, "    %s %s", i == pos ? ">" : " ", kViews[kViewList[i].view]);
+            MLINE(i == pos ? C_SEL : C_ITEM, "    %s %2d %s", i == pos ? ">" : " ", kViewList[i].view, kViews[kViewList[i].view]);
         }
     } else {
         // ---- parameters, in groups (the selected one's group open). 1.96: group 0 the menu and quality (always shown),
@@ -260,7 +287,7 @@ static void BuildMenu()
                 else if (SecOf(idx) >= 0) MSegAdd(sel ? C_SEL : C_ITEM, "  %s %-34s", sel ? ">" : " ", "the whole section");
                 else {
                     const char* ind = adv || s < 0 ? "  " : "      ";
-                    if (IsNewParam(idx)) { MSegAdd(C_EXP, "%.*s\x95", (int)strlen(ind) - 1, ind); ind = ""; }   // (cp1251 / 1252: a bullet)
+                    if (int dot = ParamDot(idx)) { MSegAdd(dot == 2 ? C_EXP : C_NEW, "%.*s\x95", (int)strlen(ind) - 1, ind); ind = ""; }   // (cp1251 / 1252: a bullet)
                     MSegAdd(sel ? C_SEL : dim ? C_DIM : C_ITEM, "%s%s %-34s", ind, sel ? ">" : " ", adv ? P.label : SimpleLabel(idx));
                 }
                 const char* ch = ChoiceText(idx, uv);
@@ -269,11 +296,25 @@ static void BuildMenu()
                 if (head && g_qbCost[s] > -1e8f) MSegAdd(g_qbCost[s] > 2 ? C_OFF : C_DIM, "   %s", QbCostText(s));
                 if (!head && uv != P.def && SecOf(idx) < 0 && idx != P_QUALITY && idx != P_MENU_ADV) MSegAdd(C_DIM, "   (default %g)", P.def);
                 if (dim && SecKilling(idx) >= 0) MSegAdd(C_DIM, "   (the section is off)");
+                if (adv && idx >= 287 && idx <= 289 && g_p[285].v > 0.5f) { MNew(); g_ml[g_mlN - 1].bar = (short)idx; MSegAdd(C_DIM, " "); }   // (1.98c: its colour strip)
                 if (adv && g_bench[idx].valid) {
                     const BenchRes& r = g_bench[idx];
                     double c = r.on - r.off;
                     if (fabs(c) < r.noise) MSegAdd(C_DIM, "   bench: under the noise (%.2f ms)", r.noise);
                     else MSegAdd(c > 1.0 ? C_OFF : C_DIM, "   bench %+.2f ms%s", c, r.bound ? "" : " (or more)");
+                }
+                if (g_ppCostOk[idx][0] || g_ppCostOk[idx][1]) {   // 1.98c: the pass profile's (Ctrl+Shift+B): what it costs
+                    char b[120], *q = b;
+                    float most = 0;
+                    q += sprintf(q, "   costs:");
+                    for (int d = 0; d < 2; ++d) {
+                        if (!g_ppCostOk[idx][d]) continue;
+                        float c = g_ppCost[idx][d], e = g_ppCostErr[idx][d];
+                        if (c > most) most = c;
+                        if (fabsf(c) <= e * 1.5f) q += sprintf(q, " %s ~0", d ? "night" : "day");
+                        else q += sprintf(q, " %s %.2f ms", d ? "night" : "day", c);
+                    }
+                    MSegAdd(most > 1.0f ? C_OFF : C_DIM, "%s", b);
                 }
             }
             if (last < n && open) MLINE(C_DIM, "        ... %d more below", n - last);

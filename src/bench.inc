@@ -19,6 +19,10 @@ struct BenchRes {
     float onV[4], offV[4];
 };
 static BenchRes g_bench[kParams], g_benchMod;   // the last result per setting; the whole mod (Y)
+// 1.98c: the pass profile's results per setting for the menu (the whole frame's saving, day [0] / night [1]; the user:
+// after the profile the menu said nothing)
+static float g_ppCost[kParams][2], g_ppCostErr[kParams][2];
+static bool g_ppCostOk[kParams][2];
 
 // ---- the registry: an effect = the settings that switch it off (their off values: BenchOff)
 struct FxDef { const char* name; short p[4]; };
@@ -803,7 +807,7 @@ static void QbReport()
     SYSTEMTIME st;
     GetLocalTime(&st);
     if (f) {
-        fprintf(f, "NewLook 1.98 benchmark, %04d-%02d-%02d %02d:%02d (it took %.1f min)\n", st.wYear, st.wMonth, st.wDay, st.wHour, st.wMinute, (QbNow() - g_qbStartT) / 60);
+        fprintf(f, "NewLook " NL_VERSION " benchmark, %04d-%02d-%02d %02d:%02d (it took %.1f min)\n", st.wYear, st.wMonth, st.wDay, st.wHour, st.wMinute, (QbNow() - g_qbStartT) / 60);
         fprintf(f, "GPU: %s\n", gpu);
         fprintf(f, "Screen %ux%u; the game draws %ux%u%s\n", g_bbW, g_bbH, g_rtW, g_rtH,
                 (double)g_rtW * g_rtH > 1.3 * g_bbW * g_bbH ? "  <- its ANTI-ALIASING IS ON: every effect costs that much more" : " (its anti-aliasing off)");
@@ -1221,7 +1225,7 @@ static void PpReport()
     GpuDesc(gpu, sizeof(gpu));
     SYSTEMTIME st;
     GetLocalTime(&st);
-    fprintf(f, "NewLook 1.98 pass profile, %04d-%02d-%02d %02d:%02d (it took %.1f min)\n", st.wYear, st.wMonth, st.wDay, st.wHour, st.wMinute, (QbNow() - g_ppStartT) / 60);
+    fprintf(f, "NewLook " NL_VERSION " pass profile, %04d-%02d-%02d %02d:%02d (it took %.1f min)\n", st.wYear, st.wMonth, st.wDay, st.wHour, st.wMinute, (QbNow() - g_ppStartT) / 60);
     fprintf(f, "GPU: %s\n", gpu);
     fprintf(f, "Screen %ux%u; the game draws %ux%u; quality %s; sections off:", g_bbW, g_bbH, g_rtW, g_rtH, kQualNames[QualMatch()]);
     int offN = 0;
@@ -1233,6 +1237,7 @@ static void PpReport()
                "+- : the uncertainty (the standard error from the frames' spread). * : not GPU-bound (the CPU's wait in Present\n"
                "under 1 ms: the frame span is then about the CPU's frame).\n", kPpBlock, kPpSkip);
     static double lv[kPpWinMax][kPpLeafMax];
+    memset(g_ppCostOk, 0, sizeof(g_ppCostOk));
     for (int k = 0; k < g_ppScnN; ++k) {
         int sc = g_ppScn[k], n = g_ppPlanN[k], ln = kPpLeafN_;
         if (!g_ppLN[k]) continue;
@@ -1295,6 +1300,11 @@ static void PpReport()
             for (int t = 0; t < 5 && fabs(lv[j][lo[t]]) >= 0.03; ++t) q += sprintf(q, "%s%s %+.2f", t ? ", " : "", kPpLeafN[lo[t]], lv[j][lo[t]]);
             fprintf(f, "  %-30s ours %+6.2f +-%4.2f  frame %+6.2f +-%4.2f%s  %s\n", PpItemName(g_ppPlan[k][j]), ours[j], g_ppErrM[k][j], frame[j], g_ppErrF[k][j],
                     g_ppWait[k][j] >= 1.0 ? " " : "*", where);
+            int w = g_ppPlan[k][j];   // (1.98c: for the menu: the settings themselves, not the tests on another value)
+            if (w >= 0 && !kPpFx[w].useAlt && kPpFx[w].p >= 0 && kPpFx[w].p < kParams) {
+                int p = kPpFx[w].p, d = sc == QB_NIGHT ? 1 : 0;
+                g_ppCost[p][d] = (float)frame[j]; g_ppCostErr[p][d] = (float)g_ppErrF[k][j]; g_ppCostOk[p][d] = true;
+            }
         }
         Log("pass profile: %s: the frame %.2f ms as set, our passes %.2f", kQbScn[sc], span, mod);
     }
