@@ -4530,3 +4530,20 @@ User: when a pursuit starts (you pass a cop, he is triggered), time slows down s
 - New data file shipped: NewLook_puddles.txt. Not shipped: NewLook_traffic_links.txt, NewLook_world.txt (the author's).
 - Texts: publish/github/release_2.1.0.md, publish/nexus/update_2.1.0.txt (350 characters each).
 - Packaged: publish/release/NewLook_2.1.0(.zip); the repo copy, CHANGELOG, READMEs and the Nexus description refreshed.
+
+## DroneCam 1.0.0 (2026-11-04): the first public release
+- CrashMode and CrashCutscenes 0 by default (the crash scene still has bugs; the user's request). Diagnostics off by
+  default: CameraProbe, PursuitProbe, CrashTelemetry, and the new CarIdProbe (the DroneCam_car*.bin dumps were written on
+  every car change). ConfigVersion 42: an old ini holding 1 for any of these gets 0.
+- ResearchDump (the decrypted image of NFS13.exe) compiled only with DC_RESEARCH: not in released builds at all.
+- Repo https://github.com/ZelefRU/nfs-mw-2012-drone-cam (pushed, MIT): _DroneCam/publish/github/DroneCam. Release zip
+  _DroneCam/publish/release/DroneCam_1.0.0.zip (version.dll + READMEs + LICENSE; no ini: written at the first start).
+  Nexus texts: _DroneCam/publish/nexus/description_en/ru.bbcode, summary.txt.
+- NewLook after its 2.1.0 release: kNewParams emptied (green dots = new since 2.1.0 from the next build).
+
+## Release 2.1.0, repacked (2026-11-04): the author's settings, the seasons experimental
+- The included NewLook.ini is now the author's own (set for the best look) with: Season 0, Grass 0, PaintFinish 0 (the
+  car's own paint), SecWeather 0, ShowOverlay 1, the tests and debug views 0. The author's SecLook 0 (COLOUR off) kept.
+- The seasons' settings (307..324) are orange (kExpParams): experimental like the grass and WEATHER.
+- menu.inc taken back from the release copy (kNewParams had been emptied after packaging), rebuilt as 2.1.0;
+  kNewParams emptied again afterwards for the next cycle.

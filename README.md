@@ -54,7 +54,7 @@ reflections, wet streets, volumetric clouds, street-lamp lights and haze, all tu
 - Weather (rain by hand or by itself, weather kinds, falling rain, splashes, ripples, rain on the lens): in the menu's
   WEATHER section, **off** in the release while it is being finished.
 
-**Seasons**
+**Seasons** (experimental)
 - Summer (the game as it is), autumn or winter (**Season** in the menu, summer by default).
 - Autumn: turned trees, dried lawns, fallen leaves heaped under the trees, leaves falling from the crowns, drifting
   with the wind, thrown up by the car, whirls.
