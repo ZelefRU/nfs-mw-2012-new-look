@@ -4,6 +4,8 @@ NewLook was called NFSLight up to 1.63.
 
 Newest first. Every entry is detailed in [docs/DEVLOG.md](docs/DEVLOG.md).
 
+- 2.1.0 (2026-11-04): release: seasons (autumn and winter); puddles by the ground's texture, none on slopes, no rings; the road no longer reflected in itself; the bright sky keeps its colour; faster half-res, cloud, sun and reflection passes; the menu in Russian; DroneCam add-on support (its settings in the menu, the nitro look, tail-light trails, tyre smoke, the nitro plate); experimental traffic paths view and lane editor ([release notes](https://github.com/ZelefRU/nfs-mw-2012-new-look/releases))
+- 2.1.0-dev.1 .. dev.58z22 (2026-11-01 .. 2026-11-04): the test builds of 2.1.0, each in [docs/DEVLOG.md](docs/DEVLOG.md)
 - 2.0.0 (2026-11-01): release: the author's settings are the defaults (WEATHER, grass and the paint finish off), the mod on after install; green dots for what is new since 1.98, orange for the experimental parts; versions are MAJOR.MINOR.PATCH from now on ([docs/VERSIONING.md](docs/VERSIONING.md))
 - 2.0.0-dev.1 / dev.2 (2026-11-01): the split view shows the game's own picture on its left half again; grass also on the lawns with the dense green texture
 - 1.98c (31 test builds, 2026-10-29 .. 2026-11-01): our own eye adaptation; the river reflects the city; far mountains lit by our sun; paint finishes for the player's car; reflections only on the paint; solid grass (no see-through), twice as cheap, clean kerb edges, no "wave"; fixes: cars changing colour under an overcast sky, the bright outline round buildings, the dry square ahead of the car

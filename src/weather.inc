@@ -117,6 +117,18 @@ static void WeatherTick()
         float a = (g_p[223].v + gu * 14 * sinf(t * 0.17f) * sinf(t * 0.07f + 2)) * 3.14159265f / 180;
         sp *= g < 0.1f ? 0.1f : g;
         g_wind[0] = sinf(a) * sp; g_wind[1] = 0; g_wind[2] = cosf(a) * sp;
+        {   // dev.55: the clouds go the wind's way (slowly turning with it; as fast as before: 9.66 m/s x CloudWind)
+            static float cd[2] = { 0.932f, 0.362f };
+            float wl = sqrtf(g_wind[0] * g_wind[0] + g_wind[2] * g_wind[2]);
+            if (wl > 0.05f) {
+                float k = 1 - expf(-dt / 20.0f);
+                cd[0] += (g_wind[0] / wl - cd[0]) * k; cd[1] += (g_wind[2] / wl - cd[1]) * k;
+                float l = sqrtf(cd[0] * cd[0] + cd[1] * cd[1]);
+                if (l > 1e-4f) { cd[0] /= l; cd[1] /= l; }
+            }
+            float cs = 9.66f * g_p[P_SKY + 5].v;
+            g_cloudOff[0] += cd[0] * cs * dt; g_cloudOff[1] += cd[1] * cs * dt;
+        }
         static float lastCam[3];
         static unsigned lastCamFrame;
         if (g_camKnown && dt > 0) {

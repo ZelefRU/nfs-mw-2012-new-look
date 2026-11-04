@@ -55,6 +55,10 @@ cbuffer LightCB : register(b5)
                  // 7 matte, 8 matte metallic), y = strength,
                  // z = hue (0: the car's own)
     float4 P38;  // 1.98c: x = the finish colour's brightness, y = its saturation
+    float4 P39;  // 2.1.0: x = this draw on the checkerboard (into a target half as wide), y = that target's width (PS_CbFill),
+                 // z = the half-res pass's samples over 2 frames (HalfChecker: sky occlusion's directions, bounce's samples),
+                 // w = flags: 1 the sun mask's taps over 2 frames (SunMaskHalf), 2 relief's sky part 2 directions (ReliefSky2),
+                 // 4 the reflections' early out (SsrEarlyOut); x in PS_SSRApply: its own texel only (SsrApplyOne)
 };
 int PerfT() { return (int)(P34.x + 0.5); }
 int CarT() { return (int)(P34.z + 0.5); }   // 1.98c: CarTest (cars' colours under a deck: 5 the old sun, 6 no sky light change, 7 cars untouched)
@@ -244,6 +248,21 @@ float Ign(float2 p)  // interleaved gradient noise, changes a little every frame
     p += P2.w * float2(5.588238, 5.588238);
     return frac(52.9829189 * frac(dot(p, float2(0.06711056, 0.00583715))));
 }
+
+// 2.1.0: the checkerboard. A costly pass (the half-res pass, the reflections' rays) drawn into a target half as wide:
+// each of its texels is one of the 2 pixels it stands for, the left one or the right one by the pair of rows and the
+// frame (CbOff), so each pixel is drawn every other frame; PS_CbFill puts them back at full width (the other ones from
+// their neighbours) and the passes' history settles them. CbMove moves the interpolants onto that pixel: the pass's own
+// maths (its derivatives, Size) holds in the narrow target's pixels (the move is the same in a 2x2 quad: exact
+// derivatives). CbPix: the pixel's place on the full-width target (the noise, the patterns).
+int CbOff(int y) { return ((y >> 1) + (int)P2.w) & 1; }
+void CbMove(inout PSIn i)
+{
+    float4 a = ddx(i.t0), b = ddx(i.t1);
+    float s = P39.x > 0.5 ? (CbOff(int(i.pos.y)) - 0.5) * 0.5 : 0;
+    i.t0 += a * s; i.t1 += b * s; i.pos.x += s;
+}
+float2 CbPix(PSIn i) { return P39.x > 0.5 ? float2(i.pos.x * 2, i.pos.y) : i.pos.xy; }
 
 float CmpTap(float2 uv, float z)
 {
@@ -594,7 +613,7 @@ TextureCube tGameIrr : register(t63);   // the game's sky-light cube (its sun pa
 // - by material (the albedo): green (grass, leaves) takes almost none, colourful porous ones (soil, brick) less; grey
 //   (asphalt, concrete, stone) the most;
 // - puddles: patches (value noise over the ground) on the grey ones: mirror-like, fully flat.
-cbuffer RainCB : register(b13) { float4 RN0, RN1, RN2; float4 RC[48]; float4 RN3, RN4; float4 RP[3]; };   // map centre x, z, half size, top | range, valid, cars, texel | wetness, dry gloss | cars: place, x, z | 1.47: big matte puddles: amount, size, gloss; 1.48: water
+cbuffer RainCB : register(b13) { float4 RN0, RN1, RN2; float4 RC[48]; float4 RN3, RN4; float4 RP[3]; float4 RN5; };   // (RN5, 2.1.0: puddles: cos of twice the max slope, of it; low ground)   // map centre x, z, half size, top | range, valid, cars, texel | wetness, dry gloss | cars: place, x, z | 1.47: big matte puddles: amount, size, gloss; 1.48: water
 // 1.73: how far a floor point is under the player's car (its footprint + 0.3 m, soft edges; floor height only): the sky
 // is not reflected there (the game's own gloss lit the wet road under it with its sky, ours too: a pale glow under the car)
 // 1.78: the player's car's matrix of THIS frame (t77: copied on the GPU from its own draw: rows x, y, z axes, place);
@@ -665,6 +684,31 @@ float RainOpenAt(float3 world);
 Texture2D<float4> tGAlb : register(t55);      // the game's albedo
 float WetNoise(float2 p);
 float BigPuddle(float3 world);
+// 2.1.0: the puddles' character by the ground's texture (grass.inc, NewLook_puddles.txt): x 1 as before, lower: the
+// water between the stones, duller, 0 none; 0 = nothing written there: 1
+Texture2D<float4> tWetMat : register(t121);   // x the puddles, z (dev.14) the dry gloss kept
+float PudCharPx(int2 p) { float v = tWetMat.Load(int3(p, 0)).x; return v > 0.002 ? v : 1; }
+float DryChar(float2 pix) { float v = tWetMat.SampleLevel(sPoint, pix / Size.xy, 0).z; return v > 0.002 ? v : 1; }
+// 2.1.0 dev.20 (autumn, season.inc): the fallen leaves' cover this frame (PS_Season's second target; none bound: 0): no
+// puddle's mirror and no dry sheen under them (the reflections went over them: "the leaves on the puddles come out
+// transparent", the user)
+Texture2D<float> tSnCover : register(t127);
+float SnCoverAt(float2 pix) { return tSnCover.SampleLevel(sPoint, pix / Size.xy, 0); }
+// 2.1.0 dev.14: puddles only on the flat (RN5.xy: full below the max slope, none from twice it)
+float FlatK(float ny) { return smoothstep(RN5.x, RN5.y, ny); }
+// 2.1.0 dev.14: the low ground (RN5.z): a point's height against its neighbours', pairs across it (interpolated by their
+// distances: a slope's plane gives 0); others than the ground (a car, a kerb's top, a wall) left out. + below them
+void BasinAdd(float3 c, float3 a, float3 b, inout float2 acc)
+{
+    float da = length((a - c).xz), db = length((b - c).xz);
+    float ha = a.y - c.y, hb = b.y - c.y;
+    if (!(da > 0.05 && db > 0.05 && da < 6 && db < 6 && abs(ha) < 0.5 && abs(hb) < 0.5)) return;
+    acc += float2((ha * db + hb * da) / (da + db), 1);
+}
+float BasinOf(float2 acc) { return acc.y < 1.5 ? 0 : clamp(acc.x / acc.y / 0.12, -1, 1); }   // (12 cm: full; dev.15: was 5: slabs a few cm apart: sharp squares)
+// the puddles' raw amount with it: deeper and wider in the low ground (water gathers there, from the flat round it), less
+// on the humps; amt: the puddles' amount (none at all: none added)
+float LowFill(float p, float b, float amt) { return saturate(p * (1 + b * RN5.z * (b < 0 ? 0.5 : 1)) + max(b, 0) * RN5.z * 0.6 * saturate(amt)); }   // (dev.15: humps half)
 // the new gloss = the game's x a + b: wet floors get an even gloss of our own (higher in puddles: the game's blotchy
 // gloss pattern, which its lighting fills with the sky, goes), dry ones keep DryGloss of the game's, paint / metal
 // keep theirs. The wet amount follows the rain map's gradient and the material (grass takes little).
@@ -722,6 +766,8 @@ float2 GlossFix(DomeIn i)
     float3 P = cam + d * t;
     float3 n = normalize(cross(ddy(P), ddx(P)));
     if (dot(n, d) > 0) n = -n;
+    float pxW = length(ddx(P));   // (2.1.0 dev.14: the low ground's radius in pixels; derivatives before any return)
+    float3 dX = ddx(i.t0.xyz), dY = ddy(i.t0.xyz);
     if (z >= 0.99999 || !(t > 0)) return float2(1, 0);
     float paint = saturate((dot(tGSpec.Load(int3(p, 0)).rgb, float3(0.2126, 0.7152, 0.0722)) - 0.04) * 25);
     float up = saturate((n.y - 0.7) * 5);
@@ -737,10 +783,34 @@ float2 GlossFix(DomeIn i)
     // (1.47: puddles as Wetness's: the small mirrors and the big matte ones, on road-dark floors)
     float thrM = lerp(0.7, 0.42, saturate(RN4.x));   // (1.49: the small ones' size)
     float pm = smoothstep(thrM, thrM + 0.14, nz) * RN2.z, pb = BigPuddle(P);
-    float puddle = saturate(max(pm, pb) * (1 - smoothstep(0.25, 0.65, Lum(alb))) * (1 - green));
-    float rim = smoothstep(thrM - 0.1, thrM + 0.02, nz) * (1 - smoothstep(thrM, thrM + 0.14, nz)) * RN2.z * (1 - smoothstep(0.25, 0.65, Lum(alb))) * (1 - green);
-    if (RN2.x > 0 && up > 0) w = max(w, saturate(rim * 1.6) * mat * up * RainOpenAt(P) * (1 - InCabin(P)));   // (1.72: the puddle's soaked rim)
-    float target = lerp(RN2.w, lerp(RN3.z, RN4.y, saturate(pm / max(max(pm, pb), 1e-4))), puddle);   // wet asphalt: rough; puddles: their gloss (1.43: WetLightGloss)
+    // (2.1.0 dev.14: as Wetness: only on the flat, more in the low ground)
+    float flat = FlatK(n.y), lg = 0;
+    [branch] if (RN5.z > 0 && flat > 0 && up > 0) {
+        float r = clamp(2.5 / max(pxW, 1e-4), 4, 96);
+        float2 acc = 0;
+        const float2 o[4] = { float2(1, 0), float2(0, 1), float2(0.7071, 0.7071), float2(0.7071, -0.7071) };
+        float3 Q[2];
+        [unroll] for (int k = 0; k < 4; ++k) {
+            [unroll] for (int s = 0; s < 2; ++s) {
+                float2 off = o[k] * r * (s ? -1 : 1);
+                float zq = tGDepth.Load(int3(p + int2(off), 0));
+                float3 dq = normalize(i.t0.xyz + dX * off.x + dY * off.y);
+                float4 Bq = dq.x * R0 + dq.y * R1 + dq.z * R2;
+                float tq = (A.z - zq * A.w) / (zq * Bq.w - Bq.z);
+                Q[s] = tq > 0 && zq < 0.99999 ? cam + dq * tq : 1e5;
+            }
+            BasinAdd(P, Q[0], Q[1], acc);
+        }
+        lg = BasinOf(acc) * (1 - smoothstep(30, 60, t));
+    }
+    float puddle = saturate(LowFill(max(pm, pb) * flat, lg, max(RN2.z, RN3.x)) * (1 - smoothstep(0.25, 0.65, Lum(alb))) * (1 - green));
+    float rim = smoothstep(thrM - 0.1, thrM + 0.02, nz) * RN2.z * (1 - smoothstep(0.25, 0.65, Lum(alb))) * (1 - green) * flat;   // (dev.17: filled, as Wetness)
+    rim *= 1 - saturate(pb * 1.5);   // (dev.16: as Wetness)
+    // (2.1.0 dev.12: by the ground's texture too: the gloss kept a halo; dev.13: on a rough one no rim ring (it outshone the
+    // dulled puddle): an even soaked patch over the whole puddle instead, x the value squared)
+    { float pk = PudCharPx(p); if (pk < 0.999) rim = max(rim, puddle) * pk * pk; puddle *= pk; }
+    if (RN2.x > 0 && up > 0) w = max(w, saturate(rim * RN5.w) * mat * up * RainOpenAt(P) * (1 - InCabin(P)));   // (1.72: the puddle's soaked rim)
+    float target = lerp(RN2.w, lerp(RN3.z, RN4.y, saturate(pm / max(max(pm, pb), 1e-4)) * (1 - saturate(pb * 1.5))), puddle);   // (dev.16: as Wetness)   // wet asphalt: rough; puddles: their gloss (1.43: WetLightGloss)
     w *= 1 - 0.85 * UnderPlayer(P) * up;   // (1.73: no wet gloss under the player's car)
     float soft = max(SoftGroundPx(p, z), SoftGroundW(P));   // (1.97k: lawns soak it up; 1.97o: by the map too)
     w *= 1 - soft;
@@ -904,10 +974,37 @@ float3 GeoN(PSIn i, float depth)
 // 1.40: how up a surface faces, for the wetness: its own (geometric) normal where known, else the normal map's (leaves'
 // normal maps face up: trees got wet)
 float3 WetUp(float3 n, float3 gN) { return float3(0, dot(gN, gN) > 0.25 ? gN.y : n.y, 0); }
+// 2.1.0 (SsrEarlyOut, P39.w & 4): nothing to reflect here whatever Wetness would say: not a floor (or no wet weather at
+// all: Wetness gives 0, covered 0), no dry gloss with a real specular colour, no paint (walls of brick and concrete)
+bool SsrNone(float3 n, float3 gN, float glossN, float dryOk, float paint)
+{
+    if (!((int)P39.w & 4)) return false;
+    float up = saturate((WetUp(n, gN).y - 0.7) * 5);
+    bool dryW = (P12.y <= 0 && P11.w <= 0 && RN3.x <= 0) || up <= 0;
+    return dryW && SsrVis(glossN, n.y, 0) * dryOk <= 0 && paint <= 0;
+}
 // the wetness 0..1 (WetGround x roads 1, other floors WetOther, grass 0.05) and puddles (Puddles: on asphalt-dark floors,
 // 1.40: not scaled by WetGround, and on lighter asphalt too)
 // (1.47: pGloss: the puddles' gloss there: the small ones mirrors (0.95), the big ones matte (PuddleBigGloss);
 // 1.48: pWater: how much of it is standing water (the small ones 1, the big ones PuddleBigWater; 0: just damp))
+float PudChar(float2 pix) { float v = tWetMat.SampleLevel(sPoint, pix / Size.xy, 0).x; return v > 0.002 ? v : 1; }   // (2.1.0, tWetMat: above)
+// the low ground for the passes over the screen (the view ray t1 affine: a neighbour's = ray + X dx + Y dy), 1.2 m round
+float3 RelAtPx(float4 ray, float4 X, float4 Y, float2 pix, float2 off)
+{
+    float2 uv = (pix + off) / Size.xy;
+    float4 t = ray + X * off.x + Y * off.y;
+    float dd = tDepth.SampleLevel(sPoint, saturate(uv), 0).x - t.w;
+    return any(uv != saturate(uv)) || abs(dd) < 1e-9 ? 1e5 : t.xyz / dd;
+}
+float LowGround(float3 rel, float4 ray, float4 X, float4 Y, float2 pix, float dist)
+{
+    float px = dist * length(X.xyz) / max(length(ray.xyz), 1e-9);   // a pixel's width there, m
+    float r = clamp(2.5 / max(px, 1e-4), 4, 96);   // (dev.15: 2.5 m, was 1.2)
+    float2 acc = 0;
+    const float2 o[4] = { float2(1, 0), float2(0, 1), float2(0.7071, 0.7071), float2(0.7071, -0.7071) };
+    [unroll] for (int k = 0; k < 4; ++k) BasinAdd(rel, RelAtPx(ray, X, Y, pix, o[k] * r), RelAtPx(ray, X, Y, pix, -o[k] * r), acc);
+    return BasinOf(acc) * (1 - smoothstep(30, 60, dist));
+}
 float Wetness(float3 rel, float3 n, float4 ray, float4 X, float4 Y, float sgn, float2 pix, float3 alb, float3 world, out float puddle, out float covered, out float pGloss, out float pWater)
 {
     puddle = 0; covered = 0; pGloss = 0.95; pWater = 1;
@@ -926,13 +1023,39 @@ float Wetness(float3 rel, float3 n, float4 ray, float4 X, float4 Y, float sgn, f
     float road = 1 - smoothstep(0.25, 0.65, Lum(alb));   // (1.41: soft, no colourfulness: the texels' detail made grain)
     float thrM = lerp(0.7, 0.42, saturate(RN4.x));   // (1.49: the small ones' size, gloss, water: RN4)
     float pm = smoothstep(thrM, thrM + 0.14, nz) * P11.w, pb = BigPuddle(world);   // P11.w: the small ones
-    puddle = saturate(max(pm, pb) * road * (1 - green) * up * open);
+    // (2.1.0 dev.14: only on the flat; more in the low ground, less on humps)
+    float flat = FlatK(n.y), lg = 0;
+    [branch] if (RN5.z > 0 && flat > 0 && road * (1 - green) * open > 0.01) lg = LowGround(rel, ray, X, Y, pix, length(rel));
+    puddle = saturate(LowFill(max(pm, pb) * flat, lg, max(P11.w, RN3.x)) * road * (1 - green) * up * open);
     // 1.72: a puddle's rim: a band of soaked asphalt round it (wet, dark, glossy, not yet a mirror), as real puddles have
-    float rim = smoothstep(thrM - 0.1, thrM + 0.02, nz) * (1 - smoothstep(thrM, thrM + 0.14, nz)) * P11.w * road * (1 - green) * up * open;
-    wet = max(wet, saturate(rim * 1.6) * mat);
-    float share = saturate(pm / max(max(pm, pb), 1e-4));   // the small mirrors' share
+    // (2.1.0 dev.17: filled: the soaked ground goes on under the puddle (it was a band round it only: a bright ring, the blurred
+    // sky in it, round the puddle's darker mirror, the user); its strength PuddleRim (RN5.w; it was 1.6))
+    float rim = smoothstep(thrM - 0.1, thrM + 0.02, nz) * P11.w * road * (1 - green) * up * open * flat;
+    rim *= 1 - saturate(pb * 1.5);   // (dev.16: no rim inside a big puddle)
+    float pk = PudChar(pix);
+    if (pk < 0.999) rim = max(rim, puddle) * pk * pk;   // (dev.13: rough ground: an even soaked patch, no rim ring; GlossFix too)
+    wet = max(wet, saturate(rim * RN5.w) * mat);
+    // (dev.16: inside a big puddle a small one is part of it: its share (mirror) and its rim go with the big one's
+    // amount: no puddle in a puddle with its own ring, the user)
+    float share = saturate(pm / max(max(pm, pb), 1e-4)) * (1 - saturate(pb * 1.5));   // the small mirrors' share
     pGloss = lerp(RN3.z, RN4.y, share);
     pWater = lerp(RN3.w, RN4.z, share);
+    // 2.1.0: a rough ground (gravel, earth): the water lies between the stones (the lighter texels: a stone's top: above
+    // it till the puddle is deep), less of it, duller and less clear; the soaked ground round it stays wet
+    [branch] if (pk < 0.999) {
+        float rough = 1 - pk;
+        float hgt = saturate((Lum(alb) - 0.08) * 3.5);
+        float cover = smoothstep(hgt * 0.85 - 0.05, hgt * 0.85 + 0.2, puddle);
+        // (dev.11: as much less water as the value says (0.5: half), not only the stones' tops out of it; no soaked rim
+        // added: dev.10's read as more puddles, the user)
+        puddle *= lerp(1, cover, rough) * pk;
+        pGloss *= lerp(1, 0.7, rough);
+        pWater *= lerp(1, 0.5, rough);
+    }
+    // 2.1.0 dev.20 (autumn): a fallen leaf lies on the water: no mirror under it, a wet leaf's sheen only
+    float lc = SnCoverAt(pix);
+    puddle *= 1 - lc;
+    wet *= 1 - 0.5 * lc;
     return wet;
 }
 
@@ -987,7 +1110,10 @@ float3 ScreenGI(PSIn i, float3 rel, float3 n, float dd, float4 X, float4 Y, out 
     float j = (p4.x + p4.y * 4 + frac(P2.w * 0.618034)) / 16;   // 4x4 pattern (blur pass), shifted every frame (history)
     float flatSun = (!(L2.z & F_SHADOW) && L0.w >= 0) ? G[L0.w].y * G[L0.w].y : 1;
     float3 acc = 0;
-    [loop] for (int a = 0; a < 8; ++a) {
+    // 2.1.0 (HalfChecker, P39.z): the even samples one frame, the odd ones the next (the blur's history adds them up)
+    int gs = P39.z > 0.5 ? 2 : 1;
+    float gn = 8.0 / gs;
+    [loop] for (int a = gs == 2 ? ((int)P2.w & 1) : 0; a < 8; a += gs) {
         float u = frac(a * 0.618034 + j);
         float phi = (a + j) * 2.399963;                  // golden angle
         float r = R * (0.1 + 0.9 * frac(a * 0.381966 + j * 0.7));
@@ -1025,8 +1151,8 @@ float3 ScreenGI(PSIn i, float3 rel, float3 n, float dd, float4 X, float4 Y, out 
         acc += Ds.rgb * Ds.rgb * Lc * (ndlS * vis * alphaT * 0.318310) * fall;
         src.y += 1;
     }
-    src /= 8;
-    return acc / 8;
+    src /= gn;
+    return acc / gn;
 }
 
 // Light of the detected lamps at a point (radiance-like: irradiance / pi, before the albedo).
@@ -1552,8 +1678,11 @@ float3 SsFarCheck(int k, float3 world, float3 n, float lift, float2x2 rot, float
     }
     return float3(1, 0, -1);
 }
-float4 SunMaskAt(float4 ray, float depth, float3 gN, float3 nG, float noise, float3 camPos)
+// 2.1.0 (SunMaskHalf): par 0 / 1: the even / odd 8 of the 16 taps (the caster search, the penumbra's disk) this frame,
+// the other 8 the next (PS_SunTemporal averages them); -1: all 16
+float4 SunMaskAt(float4 ray, float depth, float3 gN, float3 nG, float noise, float3 camPos, int par)
 {
+    int ts = par >= 0 ? 2 : 1, tn = 16 / ts, tb = max(par, 0);
     float dd = depth - ray.w;
     if (abs(dd) < 1e-9) return float4(1, 0, 0, -1);
     float3 rel = ray.xyz / dd;
@@ -1605,7 +1734,8 @@ float4 SunMaskAt(float4 ray, float depth, float3 gN, float3 nG, float noise, flo
     float2 shS = SD[ks].xy * (SP4.z * 0.5);                        // (the sun's move since the map: see above)
     float searchR = searchM + SD[ks].w * SP4.z * 0.5;
     float bSum = 0, bN = 0, lSum = 0, lN = 0;
-    [unroll] for (int s = 0; s < 16; ++s) {
+    [loop] for (int s0 = 0; s0 < tn; ++s0) {
+        int s = s0 * ts + tb;
         float2 o = mul(rot, kVogel16[s]) * searchR + shS;          // metres along the map's right, up
         float zp = c0.z + dot(grad, o) * SC[ks].z;                  // the receiver's plane there
         float st = SsDepth(ks, uvS + float2(o.x, -o.y) * (0.5 * SC[ks].w));
@@ -1629,19 +1759,20 @@ float4 SunMaskAt(float4 ray, float depth, float3 gN, float3 nG, float noise, flo
     float rf = min(penM * 0.5, searchM);
     int kf = (rf > 24 * tex && k + 1 < (int)SP2.w && only < 0) ? k + 1 : k;
     float2 shF = SD[kf].xy * blockerM;                             // where those casters' shadow is now
-    if (bN > 15.5 && length(shF - shS) + rf < searchR * 0.9) return float4(0, blockerM, ndl, k);   // covered all around: full shadow
+    if (bN > tn - 0.5 && length(shF - shS) + rf < searchR * 0.9) return float4(0, blockerM, ndl, k);   // covered all around: full shadow
     // 2) the map compared over the penumbra's disk (in the next cascade when that disk spans many texels)
     float texF = SC[kf].y;
     float3 cf = SsCoord(kf, world + n * texF * lift);
     float2 uvF = cf.xy * float2(0.5, -0.5) + 0.5;
     float r = max(rf, texF * 0.75);
     float acc = 0;
-    [unroll] for (int t = 0; t < 16; ++t) {
+    [loop] for (int t0 = 0; t0 < tn; ++t0) {
+        int t = t0 * ts + tb;
         float2 o = mul(rot, kVogel16[t]) * r + shF;
         float zt = cf.z + (dot(grad, o) - texF) * SC[kf].z;
         acc += SsCmp(kf, uvF + float2(o.x, -o.y) * (0.5 * SC[kf].w), zt);
     }
-    float v = acc / 16;
+    float v = acc / tn;
     // 1.61: casters here (a post, a tree) and still a far building this cascade lost: the wider ones asked as well
     // (1.53 asked them only where this one had nothing at all around)
     if (v > 0.02 && only < 0) {
@@ -1685,7 +1816,7 @@ float4 PS_SunMask(PSIn i) : SV_Target0
     float depth = tDepth.SampleLevel(sPoint, uv, 0).x;
     float3 gN = GeoNRay(ray, depth);
     float3 nG = normalize(tNormal.SampleLevel(sPoint, uv, 0).xyz * 2 - 1);
-    return SunMaskAt(ray, depth, gN, nG, Ign(i.pos.xy), camPos);
+    return SunMaskAt(ray, depth, gN, nG, Ign(i.pos.xy), camPos, ((int)P39.w & 1) ? ((int)P2.w & 1) : -1);
 }
 
 // The mask smoothed over frames: the last frame's value found where this point was (its distance must agree), kept
@@ -1773,7 +1904,7 @@ float2 PS_SunUp(PSIn i) : SV_Target0
         vmax = max(vmax, h.x);
     }
     if (wsum > 0.05 && vmax - vmin < SP4.x) return float2(acc / wsum, casc);
-    float4 r = SunMaskAt(i.t1, depth, gN, nG, IgnStill(i.pos.xy), camPos);
+    float4 r = SunMaskAt(i.t1, depth, gN, nG, IgnStill(i.pos.xy), camPos, -1);
     return float2(r.x, r.w + SP4.y * 10);   // (SP4.y: the test harness counts these)
 }
 
@@ -1858,10 +1989,13 @@ float2 Relief(PSIn i, float3 rel, float3 n, float3 g, float3 toSun, float dd, fl
     float3 t = normalize(abs(g.y) < 0.9 ? cross(g, float3(0, 1, 0)) : cross(g, float3(1, 0, 0)));
     float3 b = cross(g, t);
     float sn, cs;
-    sincos(noise * 1.5708, sn, cs);
+    // 2.1.0 (ReliefSky2, P39.w & 2): 2 opposite directions, turned per pixel and frame over half a circle (was 4 over a
+    // quarter): half the reads; the turn changes every frame as before
+    int nA = ((int)P39.w & 2) ? 2 : 4;
+    sincos(noise * (nA == 2 ? 3.1415927 : 1.5708), sn, cs);
     float occA = 0;
     // (1.98g: a loop of the 4 directions, each one's 5 steps' 10 reads together; was 4 unrolled loops reading one by one)
-    [loop] for (int a = 0; a < 4; ++a) {
+    [loop] for (int a = 0; a < nA; ++a) {
         float3 d = a == 0 ? t * cs + b * sn : a == 1 ? -t * cs - b * sn : a == 2 ? b * cs - t * sn : -b * cs + t * sn;
         float h = 0, prev = RelSlope(n, g, d), hor = 0;
         RayProj rp = ProjSetup(rel, d, i.t1, X, Y, dd);
@@ -1883,7 +2017,7 @@ float2 Relief(PSIn i, float3 rel, float3 n, float3 g, float3 toSun, float dd, fl
         }
         occA += saturate(hor * 1.5);
     }
-    r.y = 1 - min(occA / 4 * 0.7 * fade * str, 0.75);
+    r.y = 1 - min(occA / nA * 0.7 * fade * str, 0.75);
     return r;
 }
 PSOut Out(PSOut o, float4 dest, float3 K, float3 S)
@@ -2002,7 +2136,11 @@ PSOut PS_Sun(PSIn i)
 #ifdef WRITE_DEPTH
     o.d = depth;
 #endif
+#ifdef SUN_LEAN
+    int mode = 0;   // 2.1.0 (SunLean): the debug views compiled out (fewer registers: 78 -> 69; 46 without the lamps)
+#else
     int mode = L2.w;
+#endif
     if (mode == 1 && i.t0.x < 0.5) return Out(o, dest, 1, 0);   // split screen: left half untouched
 
     float dd = depth - i.t1.w;
@@ -2349,6 +2487,7 @@ PSOut PS_Sun(PSIn i)
     K *= lerp(P9.z, 1, saturate((Lum(G[L0.x].xyz) - 0.5) / 2));
     // lamps at full resolution with highlights (the game's own V and gloss)
     float3 lamps = 0;
+#if !defined(SUN_LEAN) || SUN_LEAN < 2   // 2.1.0: SUN_LEAN 2: no lamp pass this frame (P8.x = 0): no lamp code
     bool lampAll = P10.y < 0.5;   // every lamp here (no lamp pass this frame; 1.98e: or no texel of the split's on this surface)
     if (P10.y > 0.5) {   // made by PS_Lamps at the shown resolution (or half); the glow here only without the late air
         // 1.98e: at half size split (P15.w): the pixel's strongest lamp whole here, its light and its shadow (sharp: the
@@ -2381,6 +2520,7 @@ PSOut PS_Sun(PSIn i)
     [branch] if (lampAll && P8.x > 0 && LampN.x > 0 && dist < P7.z) lamps = LampShade(world, n, V, albedo, oneMinus, Sp, power, (L2.z & F_SPEC) != 0, i.t0.xy,
                                                                             P9.x > 0 && dist < 120, P9.w > 0, i, rel, dd, X, Y, noise) * P8.x;
     if (P10.y > 0.5 && !(L2.z & F_AIRLATER)) lamps += GlowAt(i.t0.xy, dist);
+#endif
     // the sky reflected (modern lighting): the game's sky-light cube in the mirror direction, weighted by the split-sum
     // share for this roughness; shadowed by the occlusion (screen AO, sky occlusion, the texture's own). Not on paint /
     // metal / glass (screen reflections and the car's own reflections do those).
@@ -2655,7 +2795,10 @@ float SkyVis(PSIn i, float3 rel, float3 n, float dd, float dist, float noise, fl
     float3 tx = normalize(cross(up, n)), ty = cross(n, tx);
     float3 start = rel + n * 0.05;
     float vis = 0;
-    [unroll] for (int a = 0; a < 4; ++a) {
+    // 2.1.0 (HalfChecker, P39.z): 2 opposite directions a frame, the other 2 the next (PS_ABlur's history adds them up)
+    int nd = P39.z > 0.5 ? 2 : 4, par = (int)P2.w & 1;
+    [unroll] for (int k = 0; k < 4; ++k) [branch] if (k < nd) {
+        int a = nd == 2 ? k * 2 + par : k;
         float ang = (a + noise) * 1.5707963;
         float3 dir = tx * cos(ang) + ty * sin(ang);
         float hs = 0;                                          // the highest horizon so far (sine)
@@ -2678,7 +2821,7 @@ float SkyVis(PSIn i, float3 rel, float3 n, float dd, float dist, float noise, fl
         // surface: GTAO's integral) is 1 - h^2; the plain angle share 1 - h darkened low horizons as much as high walls
         vis += P25.x > 0.5 ? 1 - hs * hs : 1 - hs;
     }
-    vis *= 0.25;
+    vis /= nd;
     vis = vis * vis * (3 - 2 * vis);                            // a little more contrast: open stays open
     return lerp(1, vis, saturate(P11.x));
 }
@@ -2747,6 +2890,42 @@ HalfOut PS_Half(PSIn i)
 
     if (L2.w == 22) b = float3(src.y, src.x, 0);
     o.gi = float4(b, dist);
+    return o;
+}
+
+// 2.1.0: the reflections' rays put back at full width (w = the distance in the first). This frame's pixels as drawn;
+// the others from their left / right neighbours (both drawn this frame): both where they are this pixel's surface (its
+// distance alike), else the nearer in distance; marked (the ray's length -1 - it): PS_SSRBlur takes the history there
+// first. A sharp hit between two of the same surface: their places' middle (on a flat mirror they move smoothly).
+Texture2D<float4> tCbA : register(t94);
+Texture2D<float4> tCbB : register(t95);
+Texture2D<float4> tCbC : register(t96);
+struct CbFillOut { float4 a : SV_Target0; float4 b : SV_Target1; float4 c : SV_Target2; };
+CbFillOut PS_CbFill(PSIn i)
+{
+    CbFillOut o;
+    int2 p = int2(i.pos.xy);
+    int cw = (int)P39.y;
+    if ((p.x & 1) == CbOff(p.y)) {
+        int3 q = int3(min(p.x >> 1, cw - 1), p.y, 0);
+        o.a = tCbA.Load(q); o.b = tCbB.Load(q); o.c = tCbC.Load(q);
+        return o;
+    }
+    float dd = tDepth.SampleLevel(sPoint, i.t0.xy, 0).x - i.t1.w;
+    float dist = abs(dd) < 1e-9 ? 6e4 : min(length(i.t1.xyz / dd), 6e4);
+    int3 qa = int3(clamp((p.x - 1) >> 1, 0, cw - 1), p.y, 0), qb = int3(clamp((p.x + 1) >> 1, 0, cw - 1), p.y, 0);
+    float4 a0 = tCbA.Load(qa), a1 = tCbA.Load(qb);
+    float tol = dist * 0.03 + 0.1;
+    bool s0 = abs(a0.w - dist) < tol, s1 = abs(a1.w - dist) < tol;
+    bool pick1 = abs(a1.w - dist) < abs(a0.w - dist);
+    int3 q = pick1 ? qb : qa;
+    o.a = s0 && s1 ? (a0 + a1) * 0.5 : (pick1 ? a1 : a0);
+    o.b = tCbB.Load(q); o.c = tCbC.Load(q);
+    o.b.y = -1 - max(o.b.y, 0);
+    if (s0 && s1) {
+        float4 c0 = tCbC.Load(qa), c1 = tCbC.Load(qb);
+        if (c0.w >= 0 && c1.w >= 0) o.c.xy = (c0.xy + c1.xy) * 0.5;
+    }
     return o;
 }
 
@@ -2941,17 +3120,24 @@ float4 SsrRay(PSIn i, inout float gl, inout float th, inout float4 hi)
     float dist = length(rel);
     // 1.98c: the river (water.inc): standing water at its own distance (the G-buffer holds its bed)
     float4 Wm = P35.x > 0.5 ? tWater.SampleLevel(sPoint, i.t0.xy, 0) : 0;
-    bool water = Wm.w > 0.01;
+    // 2.1.0: only where the frame's surface lies at the water or behind it (its bed): a railing, a post, a car in front
+    // of the river is not water (the water target is the river drawn again without them: they turned see-through)
+    bool water = Wm.w > 0.01 && dist > Wm.w * 0.97 - 0.2;
     if (water) { dd *= dist / Wm.w; rel = i.t1.xyz / dd; dist = Wm.w; gN = float3(0, 1, 0); }
     if (dist > P12.z) return float4(0, 0, 0, dist);
     float4 N = tNormal.SampleLevel(sPoint, i.t0.xy, 0);
     float3 n = normalize(N.xyz * 2 - 1);
     float4 X = ddx(i.t1), Y = ddy(i.t1);
+    float paint = (L2.z & F_SPEC) && !water ? PaintAt(i.t0.xy, tSpec.SampleLevel(sPoint, i.t0.xy, 0), i.t1, dist) : 0;   // (1.98c: PaintAt)
+    float dryOk = (L2.z & F_SPEC) ? saturate((Lum(tSpec.SampleLevel(sPoint, i.t0.xy, 0).rgb) - 0.08) * 15) : 0;   // (1.42: stricter: stones shone dry)
+    dryOk *= DryChar(i.pos.xy) * (1 - SnCoverAt(i.pos.xy));   // (2.1.0 dev.14: by the ground's texture: NewLook_puddles.txt's 3rd value; dev.20: none under fallen leaves)
+    if (!water && SsrNone(n, gN, N.w, dryOk, paint)) return float4(0, 0, 0, dist);   // (2.1.0: before the wetness)
     float puddle, covered, pGloss, pWater;
     float3 alb = tDiffuse.SampleLevel(sLin, i.t0.xy, 0).rgb;
     float wet = Wetness(rel, WetUp(n, gN), i.t1, X, Y, dd, i.pos.xy, alb, rel + tCamPrev.Load(int3(3, 0, 0)).xyz, puddle, covered, pGloss, pWater);
     // 1.70: nothing on a car is wet road (a tyre's top under its arch shone with the sky like a puddle); its paint has its own
     { float onCarW = OnCarWet(rel + tCamPrev.Load(int3(3, 0, 0)).xyz, n.y); wet *= 1 - onCarW; puddle *= 1 - onCarW; }   // (1.98c: OnCarWet)
+    { float pm = saturate(paint * 4); wet *= 1 - pm; puddle *= 1 - pm; }   // (2.1.0: never on a car's paint: its mask is per pixel)
     // (1.97k: lawns soak it up; 1.97o: found by the screen's mask or by the map from above)
     // (1.98c: the map's on up-facing ground only: its filtered texels (0.4 m) spread onto the cars' sills and the kerbs'
     // sides, "sticking"; the blades are the screen's test's since their depth is in the depth read)
@@ -2962,9 +3148,7 @@ float4 SsrRay(PSIn i, inout float gl, inout float th, inout float4 hi)
     // wet asphalt is rough (it reflects a blurred sky: no cloud shapes in it); puddles are mirrors
     float glossDry = lerp(N.w, min(N.w, 0.45), covered);
     float gloss = lerp(glossDry, lerp(P23.y, pGloss, puddle), wet01);   // (1.44: WetSharp, was 0.62; 1.47: the puddles' own)
-    float paint = (L2.z & F_SPEC) && !water ? PaintAt(i.t0.xy, tSpec.SampleLevel(sPoint, i.t0.xy, 0), i.t1, dist) : 0;   // (1.98c: PaintAt)
     gloss = lerp(gloss, 0.93, saturate(paint));   // a clear coat: sharp reflections
-    float dryOk = (L2.z & F_SPEC) ? saturate((Lum(tSpec.SampleLevel(sPoint, i.t0.xy, 0).rgb) - 0.08) * 15) : 0;   // (1.42: stricter: stones shone dry)
     // a dry floor's own gloss path goes as the floor gets wet (else both add up: puddle-shaped sky patches)
     float dryVis = SsrVis(glossDry, n.y, 0) * dryOk * (1 - wetVis);
     if (wetVis <= 0 && dryVis <= 0 && paint <= 0) return float4(0, 0, 0, dist);
@@ -2985,7 +3169,7 @@ float4 SsrRay(PSIn i, inout float gl, inout float th, inout float4 hi)
     { float rough = 1 - gloss; gloss = 1 - sqrt(rough * rough + min(P22.x * 0.5 * nVar * (1 - flatK) * (1 - flatK), 0.8)); }
     float3 V = rel / dist;
     float3 Rv = reflect(V, n);
-    float jit = P21.w > 0.5 ? Ign(i.pos.xy) : 0.5;   // (1.43: SsrJitter)
+    float jit = P21.w > 0.5 ? Ign(CbPix(i)) : 0.5;   // (1.43: SsrJitter)
     float maxT = (P20.w > 0 ? P20.w : 40) + dist;   // (1.39: SsrRay: up walls and towers; it was 40 m past the point)
     float3 start = rel + n * (0.03 + dist * 0.003);
     float prevT = 0, tHit = maxT, tHide = 1e9;   // (1.52: tHide: where it first went behind something, unseen thickness)
@@ -3049,6 +3233,14 @@ float4 SsrRay(PSIn i, inout float gl, inout float th, inout float4 hi)
         }
         tHit = b;
     }
+    // 2.1.0 dev.15 (SsrNoGraze, P39.w & 8): a floor's ray that meets a floor further on at a grazing angle (a rise, the
+    // road over a crest): the road mirrored in itself (the user); faded to the sky from 16 degrees down to 2
+    float graze = 1;
+    if (hit && ((int)P39.w & 8) && gN.y > 0.6) {
+        float3 nh = normalize(tNormal.SampleLevel(sPoint, uvr, 0).xyz * 2 - 1);
+        if (nh.y > 0.7) graze = saturate((-dot(nh, Rv) - 0.035) / 0.24);
+        if (graze <= 0) hit = false;
+    }
     // 1.39: off the screen or into the sky: our sky as seen (the panorama), not nothing / the screen's edge
     bool pano = P21.x > 0.5;
     float3 sky = pano ? PanoSky(Rv, gloss) : 0;
@@ -3069,7 +3261,7 @@ float4 SsrRay(PSIn i, inout float gl, inout float th, inout float4 hi)
     hi = float4(-1, -1, dist, -1);   // (1.98: no sharp hit; its distance for the full-size pass's same-surface test)   // (1.46: on their own target, for the smoothing and the history)
     if (!hit && (!lastSky || pano)) return float4(sky, dist);
     float2 e = min(uvr, 1 - uvr);
-    float conf = saturate(min(e.x, e.y) * 12);                  // fade out near the screen edges (to the sky)
+    float conf = saturate(min(e.x, e.y) * 12) * graze;          // fade out near the screen edges (to the sky); dev.15: graze
     // 1.60: not inside its own lamp housing (a tail light's LEDs: white / black dots). 1.96i: not on floors: there a near
     // hit is a contact line (a wall's foot, a curb, a bin's base) and fading it to the sky drew a bright line along it
     conf *= lerp(saturate(tHit / 0.3 - 0.2), 1, saturate((gN.y - 0.6) * 4));
@@ -3086,6 +3278,7 @@ struct SsrRayOut { float4 c : SV_Target0; float2 a : SV_Target1; float4 h : SV_T
 SsrRayOut PS_SSR(PSIn i)
 {
     SsrRayOut o;
+    CbMove(i);   // (2.1.0)
     float gl = 0, th = 1000;
     float4 hi = float4(-1, -1, 0, -1);
     o.c = SsrRay(i, gl, th, hi);
@@ -3144,6 +3337,8 @@ float4 PS_SSRBlur(PSIn i) : SV_Target0
     int2 hmax = int2(Size.xy) - 1;
     float4 c = tSsr.Load(int3(p, 0));
     float2 ax = tSsrAux.Load(int3(p, 0));   // gloss, the ray's length
+    bool filled = ax.y < 0;                 // 2.1.0: not drawn this frame (SsrChecker): the history first
+    ax.y = filled ? -1 - ax.y : ax.y;
     // (1.44: 3x3 around it, 1-2-1 weights, for the rough only: the 4x4 box, half a pixel off, made blocks)
     float cd = c.w, sharp = P22.w < 0.5 ? 1 : P22.w > 1.5 ? 0 : saturate((ax.x - 0.7) * 5);   // (1.43: SsrSmooth)
     float4 hs[9];
@@ -3200,7 +3395,7 @@ float4 PS_SSRBlur(PSIn i) : SV_Target0
             // to this frame's (no streaks of the old picture)
             float run = player ? saturate(length(world - wp) / 0.25) : 0;
             float3 h = ClipTo(hc == hc ? hc : mu, mu, sg * P24.x * (1 - 0.5 * run) + 0.01 * mu + 0.001);
-            r = lerp(r, h, min(0.9 * P23.x, 0.97) * (1 - 0.45 * run));   // (1.43: SsrHistory)
+            r = lerp(r, h, filled ? 1.0 : min(0.9 * P23.x, 0.97) * (1 - 0.45 * run));   // (1.43: SsrHistory; 2.1.0: filled: all of it)
         } else r = lerp(blur, own, sharp * 0.5);   // just uncovered: nothing to settle on: softer for these few frames
     }
     return float4(r == r ? min(r, 6e4) : 0, c.w);
@@ -3257,7 +3452,7 @@ float4 PS_SSRSharp(PSIn i) : SV_Target0
 // The reflections onto the frame (dual-source blend: result = c + dest * k): the game's Fresnel (its spec colour and
 // factor), a water film's on wet ground, which also gets darker (wet materials absorb more).
 struct SsrOut { float4 c : SV_Target0; float4 k : SV_Target1; };
-SsrOut PS_SSRApply(PSIn i)
+SsrOut SsrApplyAt(PSIn i)
 {
     SsrOut o;
     int dbgV = L2.w;
@@ -3271,18 +3466,24 @@ SsrOut PS_SSRApply(PSIn i)
     float3 rel = i.t1.xyz / dd;
     float dist = length(rel);
     float4 Wm = P35.x > 0.5 ? tWater.SampleLevel(sPoint, i.t0.xy, 0) : 0;   // 1.98c: the river (as PS_SSR)
-    bool water = Wm.w > 0.01;
+    // 2.1.0: only where the frame's surface lies at the water or behind it (its bed): a railing, a post, a car in front
+    // of the river is not water (the water target is the river drawn again without them: they turned see-through)
+    bool water = Wm.w > 0.01 && dist > Wm.w * 0.97 - 0.2;
     if (water) { dd *= dist / Wm.w; rel = i.t1.xyz / dd; dist = Wm.w; gN = float3(0, 1, 0); }
     if (dist > P12.z) return o;
     float4 N = tNormal.SampleLevel(sPoint, i.t0.xy, 0);
     float3 n = normalize(N.xyz * 2 - 1);
     float4 Sp = (L2.z & F_SPEC) ? tSpec.SampleLevel(sPoint, i.t0.xy, 0) : 0;
     float4 X = ddx(i.t1), Y = ddy(i.t1);
+    // 2.1.0 (SsrEarlyOut): nothing reflects here: as at the end (c 0, k 1: not wet), the wetness not worked out
+    float paint = water ? 0 : PaintAt(i.t0.xy, Sp, i.t1, dist);   // (1.98c: as PS_SSR)
+    if (!dbg && !water && SsrNone(n, gN, N.w, saturate((Lum(Sp.rgb) - 0.08) * 15), paint)) return o;
     float puddle, covered, pGloss, pWater;
     float3 alb = tDiffuse.SampleLevel(sLin, i.t0.xy, 0).rgb;
     float wet = Wetness(rel, WetUp(n, gN), i.t1, X, Y, dd, i.pos.xy, alb, rel + tCamPrev.Load(int3(3, 0, 0)).xyz, puddle, covered, pGloss, pWater);
     // 1.70: nothing on a car is wet road (a tyre's top under its arch shone with the sky like a puddle); its paint has its own
     { float onCarW = OnCarWet(rel + tCamPrev.Load(int3(3, 0, 0)).xyz, n.y); wet *= 1 - onCarW; puddle *= 1 - onCarW; }   // (1.98c: OnCarWet)
+    { float pm = saturate(paint * 4); wet *= 1 - pm; puddle *= 1 - pm; }   // (2.1.0: never on a car's paint: its mask is per pixel)
     // (1.97k: lawns soak it up; 1.97o: found by the screen's mask or by the map from above)
     // (1.98c: the map's on up-facing ground only: its filtered texels (0.4 m) spread onto the cars' sills and the kerbs'
     // sides, "sticking"; the blades are the screen's test's since their depth is in the depth read)
@@ -3333,8 +3534,7 @@ SsrOut PS_SSRApply(PSIn i)
     // (1.42: at a glancing angle up to its gloss, not 1: rough wet asphalt glared; 1.47: puddles water's, 1, blurred or not:
     // the big matte ones reflect as much, only softer)
     F = lerp(F, 0.02 + lerp(max(gloss, 0.02) - 0.02, 0.98, puddle * pWater) * f5, wet01);   // (1.48: standing water's only)
-    // car paint: a clear coat over the paint (Fresnel from 4%: faint face on, strong at a glancing angle)
-    float paint = water ? 0 : PaintAt(i.t0.xy, Sp, i.t1, dist);   // (1.98c: as PS_SSR)
+    // car paint: a clear coat over the paint (Fresnel from 4%: faint face on, strong at a glancing angle; paint: above)
     float f5p = pow(1 - max(ndv, 0.12), 5) * (1 - edge);   // 1.60: the silhouette's last pixels (the normal there grazes): no white rim
     // 1.98c: CarPaintReflections over 1: a mirror-like coat for shots (face on up to 30%, not a real coat's 4%: it only
     // grew 1.5x at a glancing angle, the setting seemed to do nothing, the user)
@@ -3348,6 +3548,13 @@ SsrOut PS_SSRApply(PSIn i)
     int2 hmax = int2(P13.zw) - 1;
     float4 r = 0;
     float rw = 0, best = 1e9;
+    // 2.1.0 (SsrApplyOne, P39.x): the reflections at the frame's size: this pixel's own texel (the window below, at
+    // fq 0, took 27% from texels right and below: a soft blur, half a pixel off)
+    [branch] if (P39.x > 0.5) {
+        r = tSsr.Load(int3(min(int2(i.pos.xy), hmax), 0));
+        best = abs(r.w - dist) / (dist * 0.02 + 0.05);
+        rw = 1;
+    } else {
     // 1.71: a 4x4 window (the 4 nearest by place, the ring around them a little), each by how well its distance fits this
     // pixel's (sharp: another surface counts for almost nothing): on a thin thing (a pole, a window frame) none of the 4
     // nearest may be its own: they took the background's reflection (a 1-pixel outline); the ring may have its own
@@ -3362,12 +3569,13 @@ SsrOut PS_SSRApply(PSIn i)
         r += h * (wb * wd + 1e-7);
         rw += wb * wd + 1e-7;
     }
+    }
     r /= rw;
     r.rgb = max(r.rgb + tSsrDet.Load(int3(i.pos.xy, 0)).rgb, 0);   // 1.98: the sharp ones' detail at full size (PS_SSRSharp)
     float match = saturate(2 - best);   // 1.60: none of its texels is this surface (an edge: a white outline round cars)
     // the game gives nearly everything a high gloss: dry surfaces reflect only with a real specular colour
     // (paint, metal, glass), not concrete or brick (no clouds in a dry wall)
-    float dryOk = saturate((Lum(Sp.rgb) - 0.08) * 15);   // (as PS_SSR)
+    float dryOk = saturate((Lum(Sp.rgb) - 0.08) * 15) * DryChar(i.pos.xy) * (1 - SnCoverAt(i.pos.xy));   // (as PS_SSR; dev.14: x the texture's; dev.20: the leaves')
     // wet floors: as wet as they are (the rain map's gradient, no gloss threshold); dry: by gloss and a real specular
     float dryVis = SsrVis(glossDry, n.y, 0) * dryOk * (1 - wetVis);   // as PS_SSR
     // 1.62: a car's parts that are not paint: bumpy ones (a lamp's reflector, grilles) reflect nothing sharp (each pixel's
@@ -3411,6 +3619,7 @@ SsrOut PS_SSRApply(PSIn i)
     }
     return o;
 }
+SsrOut PS_SSRApply(PSIn i) { return SsrApplyAt(i); }
 
 // The lamps' light scattered by the air towards the camera along a view ray (0..T, homogeneous air): per lamp the
 // closed form of the integral of 1 / d^2 along the ray, (atan((T - tc) / h) - atan(-tc / h)) / h, h = the lamp's
@@ -3771,7 +3980,7 @@ float4 PS_Editor(PSIn i) : SV_Target0
 // ---- the air, drawn after the transparents (car glass, particles), right before post-processing.
 // Replays the sun pass's own vertex shader and draw, so the view ray is the same.
 // Blended: result = dest * alpha + rgb (no copy of the frame).
-float4 PS_Air(PSIn i) : SV_Target0
+float4 AirAt(PSIn i)
 {
     if (L2.w == 1 && i.t0.x < 0.5) return float4(0, 0, 0, 1);   // split screen: left half untouched
     float depth = tDepth.SampleLevel(sPoint, i.t0.xy, 0).x;
@@ -3792,6 +4001,18 @@ float4 PS_Air(PSIn i) : SV_Target0
     if (L2.w == 20) return float4(sh.xxx * DbgScale(), 0);
     float3 glow = P10.y > 0.5 ? GlowAt(i.t0.xy, dist) : 0;
     return float4(insc * (1 - hT) + glow, hT);
+}
+float4 PS_Air(PSIn i) : SV_Target0 { return AirAt(i); }
+// 2.1.0 (AirMerge): the reflections onto the frame and the air over them in one pass (one read and write of the frame,
+// one depth read less): the reflections dest' = c + dest k, the air dest'' = rgb + dest' a: = (rgb + c a) + dest (k a)
+SsrOut PS_SSRAir(PSIn i)
+{
+    SsrOut r = SsrApplyAt(i);
+    float4 a = AirAt(i);
+    SsrOut o;
+    o.c = float4(a.rgb + r.c.rgb * a.a, 0);
+    o.k = float4(r.k.rgb * a.a, 1);
+    return o;
 }
 
 // ---- on-screen text (drawn in Present)
@@ -3819,6 +4040,8 @@ cbuffer GradeCB : register(b12)
     float4 Gr3;   // split toning, mip of the local average, texel size
     float4 Gr4;   // x = split screen (left half untouched), y = frame (grain), z = bloom, w = grain
     float4 Gr5;   // film curve, red saturation, highlight desaturation, -
+    float4 Gr6;   // dev.27: the nitro look (DroneCam): x = blue, y = colour gone, z = more contrast, w = darker edges
+    float4 Gr7;   // dev.32: x = a hit's white flash (DroneCam)
 };
 
 float3 ToLin(float3 c) { return pow(max(c, 0), 2.2); }
@@ -3973,6 +4196,22 @@ float4 PS_Grade(VSOut i) : SV_Target
         float3 tone = lerp(float3(0.90, 0.98, 1.12), float3(1.08, 1.0, 0.88), smoothstep(0.15, 0.75, dl));
         lin *= lerp(1, tone / Lum(tone), Gr3.x);
     }
+    // dev.27: the nitro look: the colour drains away and the picture turns cold blue (more in the shadows and the middle
+    // tones than in the highlights, luminance kept)
+    if (Gr6.x + Gr6.y + Gr6.z > 0) {
+        float Lq = Lum(lin);
+        lin = lerp(lin, Lq, Gr6.y);
+        // dev.28: more contrast around middle grey (in stops: the dark parts darker, the bright ones a little brighter,
+        // the brightest held under white by the soft cap)
+        float Lc = max(Lq, 1e-5);
+        float Ln2 = 0.18 * exp2(log2(Lc / 0.18) * (1 + 0.8 * Gr6.z));
+        Ln2 = Ln2 > 0.8 ? 0.8 + 0.2 * (1 - exp(-(Ln2 - 0.8) / 0.2)) : Ln2;
+        lin *= Ln2 / Lc;
+        Lq = Ln2;
+        float dl = pow(saturate(Lq), 1 / 2.2);
+        float3 cold = float3(0.72, 0.92, 1.38);
+        lin *= lerp(1, cold / Lum(cold), Gr6.x * (1 - 0.5 * smoothstep(0.6, 1.0, dl)));
+    }
     // bloom: a soft glow (the copy's blurred levels, wide to wider): the bright parts glow, and the whole picture
     // diffuses a little towards it, like a mist filter on a camera
     if (Gr4.z > 0) {
@@ -3997,6 +4236,10 @@ float4 PS_Grade(VSOut i) : SV_Target
     // vignette
     float2 v = (uv - 0.5) * float2(1.0, 0.75);
     lin *= 1 - Gr2.w * smoothstep(0.1, 0.55, dot(v, v) * 2.0);
+    // dev.28: the nitro look's darker edges (a tighter, deeper vignette, the middle left alone)
+    if (Gr6.w > 0) lin *= 1 - Gr6.w * 0.85 * smoothstep(0.04, 0.6, dot(v, v) * 2.2);
+    // dev.32: a hit's flash: the picture washed towards white (most in the middle), quickly gone
+    if (Gr7.x > 0) lin = lerp(lin, max(lin, 1.0) * 1.05, Gr7.x * 0.85 * (1 - 0.4 * saturate(dot(v, v) * 2.0)));
     // 1.65: the 8-bit picture dithered: triangular noise of +-1 step (two uniform ones added) before it is rounded, so
     // smooth gradients (the sky, haze, a lamp's falloff after the curves) show no bands; below what the eye sees
     float tp = IgnStill(i.pos.xy) + IgnStill(i.pos.xy + float2(37.17, 11.83)) - 1;
@@ -4361,4 +4604,902 @@ float4 PS_Lens(RainV i) : SV_Target0
     float3 c = seen * (1.04 + glow - 0.45 * rim) + sky * hl * 0.8;
     float k = cov * i.a.w;
     return float4(c * k, k);
+}
+
+// ---------------------------------------------------------------- 2.1.0: the season (season.inc): autumn
+// Before the game's sun draw, over its quad: the albedo (o1: sqrt of the colour, alpha the game's AO) from its copy,
+// changed: the leaves turned, the lawns dried, fallen leaves on the floors. Written whole (alpha as it was).
+// dev.20: + the fallen leaves' cover (a second target: the wet passes leave the water's mirror out under them,
+// Wetness, the dry sheen too) and their gloss (a third: the normal buffer's alpha, blended toward matte: a leaf's sheen,
+// not the puddle's mirror under it); the fallen leaves gathered under and round the trees (the trees' map, season.inc:
+// where their leaves were seen, from above), few away from them (SN1.z); the leaves in the air (VS_Leaf, the air pass)
+// dev.21: the normal buffer's normal too under them (the asphalt's stones showed through the leaves: lit by its normal
+// map, the relief's small shadows from it); the leaves' mask by its depth (a surface drawn over a tree later kept the
+// tree's colour: "the trees show through the textures"); where the player's car went the leaves are swept up (the
+// swept map, t118: they fly up from there, VS_Leaf) and come back slowly; the second target's y: the density before
+// that (season.inc puts it on the trees' map: the leaves thrown up and the whirls only where leaves lie)
+cbuffer SeasonCB : register(b4) { float4 SN0, SN1, SN2, SN3, SN4, SN5; float4 SK[80]; float4 SDr[25]; float4 SN6, SN7; };
+// SN0: on, leaves turned, still green, lawns dried | SN1: fallen leaves, on roads, away from trees, the camera's row in G |
+// SN2: target w, h, leaves falling, thrown up by the car | SN3: the trees' map: corner x, z, 1 / extent, on |
+// SN4: the clock (s), the car's records, whirls, the falling leaves' slots | SN5: the swept map: corner x, z, 1 / extent,
+// on | SK: the player's car's records, 2 each: its place (the floor), speed (m/s); its velocity x, z, age (s), serial
+// (0: none) | SDr (dev.22): the leaves' drift (season.inc's SeasonDrift): 48 places 0.5 s apart (2 a row, relative to the
+// newest), the last row: its velocity now (x z), the newest one's time (SN4.x's clock), w: the fallen leaves under the
+// trees (dev.22b, AutumnUnderTrees) | SN6 (dev.22c): x the debug view (AutumnDebug), y (dev.22g) the fallen leaves' range (m), z (dev.23) winter (1), w
+// snow on the ground | SN7 (dev.23): snow on roads, on the trees, snowfall
+Texture2D<float4> tSnAlb : register(t122);
+Texture2D<float> tSnDepth : register(t123);
+Texture2D<float4> tSnSpec : register(t124);
+Texture2D<float> tSnLeaf : register(t125);    // the trees' leaves: their depth (0: none)
+Texture2D<float2> tSnGrass : register(t126);  // the lawns (grass.inc: x the share, y its depth)
+Texture2D<float4> tSnCan : register(t119);    // the trees' map: x their leaves seen there (its mips: the share round), y x their top (+ 1000); z the fallen leaves' density seen there, w the ground's height (+ 1000; 0: not seen)
+Texture2D<float2> tSnSwept : register(t118);  // the swept map: x when the car last went there (SN4.x's clock; 0 never), y how much lay there when it came
+static const uint kSnKickPer = 96, kSnWhirls = 6, kSnWhirlN = 64;
+static const float kSnRegrow = 120;           // (s: the swept leaves all back)
+// the trees' colours (linear albedo): yellow, orange, red, brown by h (0..1)
+float3 SnTreeCol(float h)
+{
+    float3 y = float3(0.78, 0.55, 0.07), o = float3(0.80, 0.30, 0.04), r = float3(0.52, 0.08, 0.035), b = float3(0.34, 0.19, 0.06);
+    return h < 0.4 ? lerp(y, o, h / 0.4) : h < 0.75 ? lerp(o, r, (h - 0.4) / 0.35) : lerp(r, b, (h - 0.75) / 0.25);
+}
+// the fallen ones: browner, duller (a few days down)
+float3 SnFallenCol(float h, float v)
+{
+    float3 c = h < 0.3 ? lerp(float3(0.55, 0.38, 0.08), float3(0.58, 0.24, 0.05), h / 0.3) :
+               h < 0.65 ? lerp(float3(0.58, 0.24, 0.05), float3(0.40, 0.12, 0.05), (h - 0.3) / 0.35) :
+                          lerp(float3(0.30, 0.18, 0.08), float3(0.20, 0.13, 0.07), (h - 0.65) / 0.35);
+    return c * (0.75 + 0.4 * v);
+}
+// one layer of leaves in a grid of cells (q: in cells): a cell holds a leaf by its hash (< density), placed, turned,
+// sized by more of it; its shape: pointed at both ends, a darker midrib. cov: how much of the pixel it covers (fw: the
+// pixel's width in cells, for the edge); tl (dev.21): its normal's tilt (in the layer's cells' axes): cupped, the edges
+// up, a little tilted as it lies
+// dev.58m: the cells' hash an integer one (WetHash on whole cells: frac(c x 123.34) steps 0.34 a cell, nearly the same
+// every third: the leaves in rows and a check, the user)
+float4 SnCellHash(float2 c)
+{
+    int2 ci = (int2)c;
+    uint h = RfHash((uint)ci.x * 0x8DA6B343U ^ RfHash((uint)ci.y * 0xD8163841U + 0x9E3779B9U));
+    uint h2 = RfHash(h ^ 0x68E31DA4U), h3 = RfHash(h2 ^ 0xB5297A4DU);
+    return float4(h >> 8, h2 >> 8, h3 >> 8, RfHash(h3 ^ 0x1B56C4E9U) >> 8) / 16777216.0;
+}
+float3 SnLeafLayer(float2 q, float D, float fw, out float cov, out float2 tl)
+{
+    float2 c = floor(q), f = frac(q) - 0.5;
+    float4 hc = SnCellHash(c);
+    float h0 = hc.x, h1 = hc.y, h2 = hc.z, h3 = hc.w;
+    cov = 0; tl = 0;
+    if (h0 >= D) return 0;
+    float a = h1 * 6.2832;
+    float2 ax = float2(cos(a), sin(a)), pr = float2(-ax.y, ax.x);
+    float2 l = f - (frac(float2(h2, h3) * 7.13 + h1) - 0.5) * 0.45;   // (dev.58m: more off its cell's middle, apart from its size)
+    l = float2(dot(l, ax), dot(l, pr));
+    float len = 0.26 + 0.18 * h2;
+    float u = l.x / len;
+    float w = len * (0.36 + 0.14 * h3) * pow(saturate(1 - u * u), 0.75);
+    float e = max(abs(l.y) - w, abs(u) - 1);
+    cov = saturate(0.5 - e / max(fw, 1e-4));
+    tl = -pr * clamp(l.y / max(w, 1e-3), -1, 1) * 0.45 + (float2(h2, h3) - 0.5) * 0.4;
+    float3 col = SnFallenCol(frac(h1 * 3.7 + h2), h3);
+    col *= 1 - 0.25 * saturate(1 - abs(l.y) / max(fw * 1.5, 0.012)) * step(abs(u), 0.9);   // the midrib
+    col *= 0.85 + 0.15 * saturate(1 - abs(u));                                               // curled ends a little darker
+    return col;
+}
+// dev.20: the trees' map at a place, at a mip (L: 2^L x 0.5 m texels): x the share of it under the trees' leaves, y
+// their top there
+float2 SnCanopy(float2 xz, float L)
+{
+    if (SN3.w < 0.5) return float2(0, -1e4);
+    float2 uv = (xz - SN3.xy) * SN3.z;
+    if (any(uv <= 0.01) || any(uv >= 0.99)) return float2(0, -1e4);
+    float4 m = tSnCan.SampleLevel(sLin, uv, L);
+    return float2(m.x, m.x > 1e-3 ? m.y / m.x - 1000 : -1e4);
+}
+// dev.21: the ground as last seen there (the trees' map's z, w: season.inc's ground splat): x the fallen leaves'
+// density (before the car swept them), y the ground's height, z 1 if seen
+float3 SnGround(float2 xz)
+{
+    if (SN3.w < 0.5) return 0;
+    float2 uv = (xz - SN3.xy) * SN3.z;
+    if (any(uv <= 0) || any(uv >= 1)) return 0;
+    float4 m = tSnCan.Load(int3(uv * 512, 0));
+    return m.w > 1 ? float3(m.z, m.w - 1000, 1) : 0;
+}
+// how near the trees a floor point is: 0 away .. 1 under one (~2 m round mostly, ~8 m a little); dev.22d: readier (a
+// thin crown's share in its map is small: "no red under the trees", the user's debug view)
+float SnNearTrees(float2 xz)
+{
+    return saturate(SnCanopy(xz, 2).x * 5) * 0.75 + saturate(SnCanopy(xz, 4).x * 6) * 0.25;
+}
+// the fallen leaves' density at a floor point (the share of cells holding one): drifts by the wind, many under the
+// trees, few away from them (SN1.z of the drifts); dev.22b (the user: "few leaves right under the trees, a setting to
+// make them many there"): under the trees x SDr[24].w (up to a carpet: the density is capped at 1)
+// dev.22d (the user: "the trees' leaves always, everywhere in their radius, whatever the surface: a heap round the
+// tree; apart from them fewer"): two parts, the larger kept: the trees' heap (any surface) and the scattered ones away
+// from them (cut on roads: road, SN1.y)
+float SnFallenD(float2 xz, float near, float road)
+{
+    float drift = WetNoise(xz / 9.0 + 21.3) * 0.6 + WetNoise(xz / 2.5 + 4.4) * 0.4;
+    float clump = smoothstep(0.2, 0.75, drift);
+    float away = SN1.z * clump * lerp(1, SN1.y, road);
+    float heap = near * (0.5 + clump) * SDr[24].w;
+    return SN1.x * max(away, heap);
+}
+// dev.21: the swept map: x when the car last went over a place (0: never), y the share lying there when it came
+float2 SnSwept(float2 xz)
+{
+    if (SN5.w < 0.5) return float2(0, 1);
+    float2 uv = (xz - SN5.xy) * SN5.z;
+    if (any(uv <= 0) || any(uv >= 1)) return float2(0, 1);
+    return tSnSwept.Load(int3(uv * 512, 0));
+}
+float SnBackAt(int2 q)
+{
+    if (any(q < 0) || any(q >= 512)) return 1;
+    float x = tSnSwept.Load(int3(q, 0)).x;
+    return x <= 0 ? 1 : saturate((SN4.x - x) / kSnRegrow);
+}
+// the share of the fallen leaves back where the car swept them (1: never swept), its texels blended (soft edges)
+float SnBack(float2 xz)
+{
+    if (SN5.w < 0.5) return 1;
+    float2 t = (xz - SN5.xy) * SN5.z * 512 - 0.5, f = frac(t);
+    int2 b = (int2)floor(t);
+    return lerp(lerp(SnBackAt(b), SnBackAt(b + int2(1, 0)), f.x), lerp(SnBackAt(b + int2(0, 1)), SnBackAt(b + int2(1, 1)), f.x), f.y);
+}
+// dev.23c: the snow's noise (the user: the drifts "very low quality, the pattern too visible and pixelated": WetNoise is
+// a value noise with a float hash that breaks up at the city's coordinates, its slope taken by differences): a gradient
+// noise on an integer hash, its slope exact (x: the value ~-0.7..0.7, yz: d/dx, d/dy)
+float2 SnGrad(int2 c)
+{
+    uint h = (uint)c.x * 73856093U ^ (uint)c.y * 19349663U;
+    h ^= h >> 13; h *= 0x5bd1e995U; h ^= h >> 15;
+    float a = (h & 0xFFFFU) * (6.2832 / 65536.0);
+    return float2(cos(a), sin(a));
+}
+float3 SnGNoise(float2 p)
+{
+    float2 fl = floor(p), f = p - fl;
+    int2 i = (int2)fl;
+    float2 u = f * f * f * (f * (f * 6 - 15) + 10), du = 30 * f * f * (f * (f - 2) + 1);
+    float2 ga = SnGrad(i), gb = SnGrad(i + int2(1, 0)), gc = SnGrad(i + int2(0, 1)), gd = SnGrad(i + int2(1, 1));
+    float va = dot(ga, f), vb = dot(gb, f - float2(1, 0)), vc = dot(gc, f - float2(0, 1)), vd = dot(gd, f - 1);
+    float k = va - vb - vc + vd;
+    float v = va + u.x * (vb - va) + u.y * (vc - va) + u.x * u.y * k;
+    float2 d = ga + u.x * (gb - ga) + u.y * (gc - ga) + u.x * u.y * (ga - gb - gc + gd) + du * (u.yx * k + float2(vb, vc) - va);
+    return float3(v, d);
+}
+// the drifts' height (x, ~-1..1) and its slope per metre (yz): 4 octaves (2.9, 1.25, 0.53, 0.23 m), each turned, the
+// first two stretched along the wind (dir: the drift's way); an octave fades out when under ~6 pixels (fp: m a pixel)
+float3 SnDriftH(float2 xz, float2 dir, float fp)
+{
+    float2 pr = float2(-dir.y, dir.x);
+    float2 q = float2(dot(xz, dir), dot(xz, pr));   // (along, across the wind)
+    float3 r = 0;
+    const float sc[4] = { 0.35, 0.8, 1.9, 4.3 }, am[4] = { 1.0, 0.45, 0.2, 0.08 };
+    [unroll] for (int k = 0; k < 4; ++k) {
+        float ca = cos(k * 1.7), sa = sin(k * 1.7);
+        float2 st = k < 2 ? float2(0.45, 1) : float2(1, 1);   // (stretched along the wind)
+        float2 qq = float2(ca * q.x - sa * q.y, sa * q.x + ca * q.y) * st * sc[k] + k * 17.3;
+        float3 n = SnGNoise(qq);
+        float fade = saturate((1 / (sc[k] * max(fp, 1e-4)) - 6) / 6);
+        // d/dq = R^T (d/dqq x st x sc)
+        float2 dqq = n.yz * st * sc[k];
+        float2 dq = float2(ca * dqq.x + sa * dqq.y, -sa * dqq.x + ca * dqq.y);
+        r += float3(n.x, dq) * am[k] * fade;
+    }
+    float2 dxz = r.y * dir + r.z * pr;   // (back to x, z)
+    return float3(r.x, dxz);
+}
+struct SnOut { float4 alb : SV_Target0; float2 cov : SV_Target1; float4 gl : SV_Target2; };
+SnOut PS_Season(PSIn i)
+{
+    SnOut o;
+    int2 p = int2(i.pos.xy);
+    float4 A = tSnAlb.Load(int3(p, 0));
+    o.alb = A; o.cov = 0; o.gl = 0;
+    float z = tSnDepth.Load(int3(p, 0));
+    float dd = z - i.t1.w;
+    dd = abs(dd) < 1e-9 ? 1e-9 : dd;
+    float3 rel = i.t1.xyz / dd;
+    float3 gx = ddx(rel), gy = ddy(rel);   // (derivatives before any branch)
+    float3 gn = cross(gy, gx);
+    gn *= rsqrt(max(dot(gn, gn), 1e-20));
+    if (dot(gn, rel) > 0) gn = -gn;
+    float fp = max(length(gx), length(gy));   // a pixel's size there, m
+    if (SN0.x < 0.5 || abs(z - i.t1.w) < 1e-9 || z >= 0.99999) return o;
+    float3 world = rel + G[(int)SN1.w].xyz;
+    float dist = length(rel);
+    float3 alb = A.rgb * A.rgb;
+    float s = Lum(A.rgb);
+    float paint = saturate((Lum(tSnSpec.Load(int3(p, 0)).rgb) - 0.04) * 25);
+    float car = max(paint, OnCar(world));
+    // dev.58l: the cars' paint mask too (water.inc, t93: the game's paint draws; the traffic's paint is dull, under the
+    // bright-specular bound, and its box could be missing: "leaves lying on the cars that are not mine", the user)
+    { float mz = abs(tPaintMask.Load(int3(p, 0))); float dm = mz - i.t1.w;
+      if (mz > 0 && abs(dm) > 1e-9 && abs(length(i.t1.xyz / dm) - length(i.t1.xyz / dd)) < length(i.t1.xyz / dd) * 0.01 + 0.03) car = 1; }
+    float green = saturate((alb.g - max(alb.r, alb.b)) / max(alb.g, 1e-4) * 3);
+    // the trees' leaves (dev.21: the leaves' depth is this pixel's: nothing drawn over them since)
+    float lz = tSnLeaf.Load(int3(p, 0));
+    float leaf = lz > 0 && abs(z - lz) <= max(1e-6, abs(z) * 2e-5) ? 1 : 0;
+    float pave = lz < 0 && abs(z + lz) <= max(1e-6, abs(z) * 2e-5) ? 1 : 0;   // (dev.23e: the paving, by its textures)
+    if (leaf > 0.5 && SN0.y > 0) {
+        float nT = WetNoise(world.xz / 6.0 + 3.1);
+        float nL = WetNoise(world.xz / 0.9 + world.y * 0.71 + 11.7);
+        float turned = smoothstep(SN0.z * 0.85 - 0.05, SN0.z * 0.85 + 0.12, nT * 0.75 + nL * 0.25);
+        float3 tc = SnTreeCol(frac(nT * 2.3 + nL * 0.35));
+        float3 rc = min(tc * (Lum(alb) / Lum(tc)) * 1.5, tc * 1.1);
+        alb = lerp(alb, rc, turned * green * saturate(SN0.y));
+        // dev.22e: the debug view: is this leaf on the trees' map where it is? green yes, magenta no (the map's test)
+        if (SN6.x > 0.5) alb = SnCanopy(world.xz, 0).x > 0.01 ? float3(0, 0.5, 0) : float3(0.6, 0, 0.6);
+    }
+    // the lawns: straw, brown, some green left in patches, blade to blade (dev.20: by the lawns' mask alone, the ground
+    // and our blades: the game's lawns are grey-green, their green mostly the light's: the green test let them, and the
+    // blades with them, through nearly as they were, "the grass did not change colour", the user)
+    float2 gm = tSnGrass.Load(int3(p, 0));
+    float lawn = abs(z - gm.y) <= max(1e-6, abs(z) * 2e-5) ? gm.x : 0;
+    float lawnK = saturate((lawn - 0.02) * 3);
+    if (lawnK > 0 && SN0.w > 0 && leaf < 0.5) {
+        float n = WetNoise(world.xz / 4.0 + 7.7) * 0.7 + WetNoise(world.xz / 1.1 + 2.3) * 0.3;
+        float bl = WetNoise(world.xz / 0.09 + 5.1) - 0.5;
+        float3 straw = lerp(float3(0.42, 0.34, 0.14), float3(0.26, 0.18, 0.08), saturate(n * 1.4 - 0.2 + bl * 0.5));
+        float3 dry = min(straw * (Lum(alb) / Lum(straw)) * 1.3, straw * 1.2);
+        alb = lerp(alb, dry, lawnK * saturate(SN0.w * (0.55 + 0.75 * n) + bl * 0.35));
+    }
+    // fallen leaves on the floors (dev.20: under the trees and round them, a third layer there: nearly a carpet)
+    float up = saturate((gn.y - 0.85) * 8);
+    // dev.22: none on a river's or a pond's bed (the user: "leaves lying on the water"): the water as last frame saw it
+    // here (water.inc's target, season.inc binds it; none: 0), this point at its distance or behind it
+    float4 Wm = tWater.Load(int3(p, 0));
+    bool underW = Wm.w > 0.01 && dist > Wm.w * 0.97 - 0.2;
+    // dev.21: the road by its grey (little colour) and its darkness (the light asphalt was above the old bound: the
+    // leaves lay on it as on a lawn, "on the roads near the trees too", the user); the trees' many there much less
+    // (dev.23: before the leaves: the snow's too)
+    float mx = max(alb.r, max(alb.g, alb.b)), sat = (mx - min(alb.r, min(alb.g, alb.b))) / max(mx, 1e-3);
+    float road = (1 - smoothstep(0.40, 0.52, s)) * (1 - smoothstep(0.15, 0.32, sat)) * (1 - lawnK) * saturate(1 - green * 2) * (1 - pave);
+    if (SN1.x > 0 && up > 0 && leaf < 0.5 && car < 0.5 && dist < SN6.y && !underW) {   // (dev.22g: the range a setting, was 150 m)
+        // (dev.22d: the trees' heap on any surface, SnFallenD)
+        float near = SnNearTrees(world.xz);
+        float D0 = SnFallenD(world.xz, near, road) * (1 + 0.6 * lawn) * up * (1 - car);
+        D0 = saturate(D0 * 0.8) * saturate((SN6.y - dist) / (SN6.y * 0.2));   // (thinning out over the range's last fifth)
+        float D = D0 * SnBack(world.xz);   // (swept up by the car: back slowly)
+        const float cell = 0.16;
+        float fw = fp / cell;
+        float detail = 1 - smoothstep(0.12 * SN7.w, 0.4 * SN7.w, fw);   // far: a leaf under a few pixels: their average (dev.23e: how far, SN7.w)
+        float3 col = alb;
+        float cv = 0;
+        float2 tl = 0;
+        [branch] if (detail > 0 && D > 0) {
+            float c0, c1, c2 = 0;
+            float2 t0, t1, t2 = 0;
+            float3 l2 = 0;
+            [branch] if (D > 0.45) {
+                float2 q2 = float2(dot(world.xz, float2(0.6, -0.8)), dot(world.xz, float2(0.8, 0.6))) / (cell * 0.87) + 0.71;
+                l2 = SnLeafLayer(q2, (D - 0.45) * 1.6, fw / 0.87, c2, t2);
+                t2 = float2(0.6 * t2.x + 0.8 * t2.y, -0.8 * t2.x + 0.6 * t2.y);   // (back to the world's axes)
+            }
+            float2 q1 = float2(dot(world.xz, float2(0.8, 0.6)), dot(world.xz, float2(-0.6, 0.8))) / (cell * 1.17) + 0.37;
+            float3 l1 = SnLeafLayer(q1, D * 0.8, fw / 1.17, c1, t1);
+            t1 = float2(0.8 * t1.x - 0.6 * t1.y, 0.6 * t1.x + 0.8 * t1.y);
+            float3 l0 = SnLeafLayer(world.xz / cell, D, fw, c0, t0);
+            col = lerp(lerp(lerp(col, l2, c2), l1, c1), l0, c0);
+            tl = lerp(lerp(lerp(0, t2, c2), t1, c1), t0, c0);
+            cv = 1 - (1 - c0) * (1 - c1) * (1 - c2);
+            tl /= max(cv, 1e-3);
+        }
+        float ka = saturate(D * 0.55);
+        float3 avg = lerp(alb, float3(0.40, 0.22, 0.07), ka);
+        alb = lerp(avg, col, detail);
+        float cover = lerp(ka, cv, detail);
+        o.cov = float2(cover, (D0 * 254 + 1) / 255);   // (y: the density before the sweep, 1/255 up: seen)
+        // the normal buffer (blended, season.inc: x cover + its own x (1 - cover)): the leaves' own normal, the gloss code
+        // toward a leaf's (the blend factor)
+        float3 nl = normalize(gn + float3(tl.x, 0, tl.y) * detail);
+        o.gl = float4(nl * 0.5 + 0.5, 1) * cover;
+        // dev.22c: the debug view: red how near the trees (their map), green the density; dev.22e: blue the ground seen
+        // on the map here (the leaves thrown up need it)
+        if (SN6.x > 0.5) alb = float3(near, D0, SnGround(world.xz).z) * 0.6;
+    }
+    // dev.23: winter. The trees' leaves dead and brown, snow on what of them faces up; snow on the floors and slopes
+    // (drifts, less on roads: SN7.x; less under the crowns; none under a roof or a bridge: the rain map; none on cars or
+    // under water), packed and grey where the player's car went (the swept map: back over 120 s); its normal smooth and up
+    if (SN6.z > 0.5 && !underW && car < 0.5) {
+        float open = RainOpen(world);
+        float nsn = WetNoise(world.xz / 3.0 + 13.1) * 0.6 + WetNoise(world.xz / 0.7 + 3.3) * 0.4;
+        if (leaf > 0.5) {
+            float3 dead = float3(0.17, 0.11, 0.06) * (0.7 + 0.6 * nsn);
+            alb = lerp(alb, min(dead, alb * 1.5 + 0.02), 0.85);
+            float sT = SN7.y * open * saturate(gn.y * 1.6 + 0.3) * smoothstep(0.25, 0.6, nsn * 0.7 + gn.y * 0.4);
+            alb = lerp(alb, float3(0.78, 0.80, 0.84), saturate(sT));
+        } else {
+            // dev.23b (the user: "rough squares instead of neat edges", the paving's dark bricks bare, "can it be real
+            // drifts"):
+            // the edges (the rain map's 0.5 m texels under a roof, the road's) broken by a fine noise; drifts: a height
+            // of noise (~2 m and ~0.5 m), deeper where more lies, its slope tilting the normal (lit mounds), a little
+            // brighter on their tops
+            // (dev.23e: the road this pixel's own: the taps round it copied the markings and the car ±off px, "all tripled";
+            // the paving by its textures instead, pave)
+            float rs = road;
+            const float2 wd = float2(0.8, 0.6);   // (dev.23d: fixed: the drift's way turns, the drifts crawled with it)
+            float3 dh = SnDriftH(world.xz, wd, fp);
+            float nf = SnGNoise(world.xz / 0.35 + 7.9).x * saturate((0.35 / max(fp, 1e-4) - 6) / 6) + 0.5;   // (fine, faded far)
+            float openN = saturate((open - 0.5) * 2.5 + (nf - 0.5) * 1.2 + 0.5);
+            float upS = saturate((gn.y - 0.55) * 4);
+            float S = SN6.w * lerp(1, SN7.x, rs) * (1 + 0.4 * lawnK) * upS * openN * (1 - 0.45 * SnNearTrees(world.xz));
+            float nsn2 = saturate(SnGNoise(world.xz / 3.0 + 13.1).x * 0.8 + 0.5);   // (dev.23c: smooth, not WetNoise)
+            S = saturate(S * (0.55 + 0.9 * nsn2 + 0.35 * dh.x) + (nf - 0.5) * 0.2);
+            S = smoothstep(0.05, 0.6, S);
+            float back = SnBack(world.xz);   // (the car's ruts)
+            float3 snowC = float3(0.82, 0.84, 0.88) * (0.95 + 0.05 * nsn2);
+            float3 slush = float3(0.38, 0.38, 0.40);
+            snowC = lerp(snowC, slush, saturate((1 - back) * 0.75 + rs * 0.25));
+            S *= lerp(0.5, 1, back);
+            // drifts (dev.23c): SnDriftH's height x deep (~0.25 m at most), its exact slope tilting the normal; hollows a
+            // little darker, crests a little brighter
+            float deep = S * S * (1 - rs * 0.7) * back;
+            float2 grad = dh.yz * 0.25 * deep;
+            snowC *= 1 + 0.06 * dh.x * deep;
+            alb = lerp(alb, snowC, S);
+            o.cov.x = max(o.cov.x, S);
+            float3 nU = normalize(normalize(gn + float3(0, 1.5, 0)) - float3(grad.x, 0, grad.y));
+            o.gl = o.gl * (1 - S) + float4(nU * 0.5 + 0.5, 1) * S;
+        }
+    }
+    o.alb = float4(sqrt(saturate(alb)), A.a);
+    return o;
+}
+
+// dev.20: the leaves in the air (season.inc's SeasonAirDraw, after the rain in the air pass; blended dest x (1 - a) + c).
+// dev.21 (the user: "they just go back and forth too often, no feeling of a real wind"; "they fly out from under the car
+// even where there are none"): the wind a field (SnWind): gusts that pass with it, swirls ~10 m across: leaves near each
+// other drift together; a falling leaf's way summed over it (6 steps). Three kinds:
+// - falling from the trees: SN4.w slots in a 70 m box round the camera (fixed in the world, wrapped), each now and then
+//   a leaf leaving a tree (more of them in a gust), falling at 0.7 .. 1.5 m/s, carried by the wind; some swing a little
+//   as they fall (once in 1.3 .. 2.2 s, uneven), some tumble, the rest glide; gone on the ground;
+// - picked up by the player's car: its records (SK, one each 0.1 s), 48 places a record in the strip it went over: the
+//   leaf lying there (the same cell of the ground's first two layers, its colour, size and turn), if one lay there (the
+//   density last seen there x the share the swept map says lay there when the car came); drawn along in its wake, up,
+//   out to the sides, slowed by the air, then falling with the wind; gone when back on the ground;
+// - whirls: kSnWhirls slots in an 80 m box, now and then a whirl where leaves lie: its leaves caught one after another,
+//   carried round and up (to ~2.5 m), the whirl going with the wind, then let go: flung out, settling.
+// dev.22 (the user: "they don't fly, they rush about; just let them fly smoothly one way, now and then turning
+// smoothly"): the wind field and its 6 steps gone (the steps moved with the leaf's age: its way redone each frame); all
+// carried by one drift (SnDrift: the CPU's, the game's wind's way turning slowly), each leaf at its own share of it; no
+// swinging; turning slower
+// Lit as a leaf: the sky from above, the sun through it (either side), less under a crown or a roof (the rain map's top)
+struct LeafV { float4 pos : SV_Position; float4 a : TEXCOORD0; float4 b : TEXCOORD1; float4 c : TEXCOORD2; float3 w : TEXCOORD3; };
+// a: along, across (-1..1), cover, distance | b: its colour (albedo) | c: its normal | w: its place
+// dev.22: the drift (m, x z) at a time (SN4.x's clock), relative to the newest step: the way the air carried a leaf
+// between two times is SnDrift(t1) - SnDrift(t0); the same for every leaf and every frame (the CPU sums it once)
+float2 SnDriftS(uint j) { float4 v = SDr[j >> 1]; return (j & 1) ? v.zw : v.xy; }
+float2 SnDrift(float ta)
+{
+    float tK = SDr[24].z;
+    if (ta >= tK) return SDr[24].xy * (ta - tK);
+    float j = clamp((ta - tK) / 0.5 + 47, 0, 47);
+    uint i = min((uint)j, 46U);
+    return lerp(SnDriftS(i), SnDriftS(i + 1), j - i);
+}
+float2 SnDriftV(float ta) { return (SnDrift(ta + 0.25) - SnDrift(ta - 0.25)) * 2; }
+// a leaf of the ground's layer L (0, 1) in the cell at a place: its middle, its direction (x z), half length, width
+// share, colour; false: none in that cell at this density
+bool SnGroundLeaf(uint L, float2 xz, float D, out float2 mid, out float2 dir, out float hl, out float wr, out float3 col)
+{
+    const float cell = 0.16;
+    float sc = L ? cell * 1.17 : cell;
+    float2 q = L ? float2(dot(xz, float2(0.8, 0.6)), dot(xz, float2(-0.6, 0.8))) / sc + 0.37 : xz / sc;
+    float2 c = floor(q);
+    float h0 = WetHash(c), h1 = WetHash(c + 17.31), h2 = WetHash(c + 41.07), h3 = WetHash(c + 5.73);
+    float2 m = (c + 0.5 + (float2(h2, h3) - 0.5) * 0.35 - (L ? 0.37 : 0)) * sc;
+    float a = h1 * 6.2832;
+    float2 d = float2(cos(a), sin(a));
+    mid = L ? float2(0.8 * m.x - 0.6 * m.y, 0.6 * m.x + 0.8 * m.y) : m;
+    dir = L ? float2(0.8 * d.x - 0.6 * d.y, 0.6 * d.x + 0.8 * d.y) : d;
+    hl = (0.30 + 0.14 * h2) * sc;
+    wr = (0.36 + 0.14 * h3) / 0.52;
+    col = SnFallenCol(frac(h1 * 3.7 + h2), h3);
+    return h0 < (L ? D * 0.8 : D);
+}
+LeafV VS_Leaf(uint vid : SV_VertexID, uint inst : SV_InstanceID)
+{
+    LeafV r;
+    r.pos = float4(0, 0, -1, 1); r.a = 0; r.b = 0; r.c = 0; r.w = 0;
+    float3 cam = tCamNow.Load(int3(3, 0, 0)).xyz;
+    float t = SN4.x;
+    float3 p, col;
+    float age, a = 1, hl = lerp(0.035, 0.055, RfRnd(inst, 40)), wr = 1, yaw0 = -1;
+    uint seed, kind;
+    uint nK = (uint)SN4.y * kSnKickPer;
+    if (inst < (uint)SN4.w) {
+        kind = 0;
+        if (SN6.z > 0.5) {
+            // dev.23: snowflakes, in a 36 m box round the camera, from 10 m above it, falling 0.6 .. 1.3 m/s, carried by
+            // the drift, swaying a little and slowly; gone on the ground
+            if (RfRnd(inst, 21) >= SN7.z / 3) return r;
+            float vs = lerp(0.6, 1.3, RfRnd(inst, 22));
+            float Ts = 16 / vs;
+            float phs = t / Ts + RfRnd(inst, 23), us = frac(phs);
+            seed = inst * 7919U + (uint)floor(phs) * 104729U;
+            float2 los = cam.xz - 18;
+            float2 q0 = float2(RfRnd(seed, 1), RfRnd(seed, 2)) * 36;
+            q0 = los + (q0 - los) - 36 * floor((q0 - los) / 36);
+            age = us * Ts;
+            float2 xs = q0 + (SnDrift(t) - SnDrift(t - age)) * lerp(0.8, 1.2, RfRnd(seed, 3))
+                      + float2(sin(age * 0.9 + RfRnd(seed, 4) * 6.2832), cos(age * 0.7 + RfRnd(seed, 5) * 6.2832)) * 0.2;
+            p = float3(xs.x, cam.y + 10 - vs * age, xs.y);
+            a = saturate(us * 20) * saturate((1 - us) * 20);
+            float3 gs = SnGround(p.xz);
+            if (gs.z > 0.5) { a *= saturate((p.y - gs.y) / 0.05); p.y = max(p.y, gs.y); }
+            float3 V0 = normalize(p - cam), Rt = normalize(cross(float3(0, 1, 0), V0) + float3(1e-4, 0, 0)), Up = cross(V0, Rt);
+            float hs = lerp(0.006, 0.013, RfRnd(seed, 6)), ds;
+            float4 cs = RfClip(p, ds);
+            if (cs.w < 0.3 || a <= 0.01) return r;
+            float scs = max(1, 1.5 / max(hs / (ds * RfPixAngle()), 1e-3));
+            float2 cq = float2((vid & 1) ? 1 : -1, (vid & 2) ? 1 : -1);
+            float dws;
+            r.pos = RfClip(p + (Rt * cq.x + Up * cq.y) * hs * scs, dws);
+            r.a = float4(cq, a / (scs * scs), ds);
+            r.b = float4(0.9, 0.92, 0.95, 1);   // (w: a snowflake)
+            r.c = float4(-V0, 0);
+            r.w = p;
+            return r;
+        }
+        if (RfRnd(inst, 21) >= SN2.z * 0.25) return r;   // (dev.23: twice the slots: a quarter)
+        float vf = lerp(0.7, 1.5, RfRnd(inst, 22));
+        float T = 14 / vf;
+        float ph = t / T + RfRnd(inst, 23), u = frac(ph);
+        seed = inst * 7919U + (uint)floor(ph) * 104729U;
+        float2 lo = cam.xz - 35;
+        float2 p0 = float2(RfRnd(seed, 1), RfRnd(seed, 2)) * 70;
+        p0 = lo + (p0 - lo) - 70 * floor((p0 - lo) / 70);   // (wrapped into the box round the camera)
+        float2 cn = SnCanopy(p0, 1);
+        age = u * T;
+        // more leaves let go now and then (they come in groups: a slow noise over the place and the time they let go);
+        // dev.22d: only from the trees (the user: "the leaves just appear in the air, none from the trees": 3% of them
+        // were let go anywhere), from anywhere in the crown down to ~half way to the ground (inside it hidden by its
+        // leaves: they come out of it)
+        if (cn.x <= 1e-3) return r;
+        float gu = saturate(WetNoise(p0 / 35 + float2((t - age) * 0.11, 3.7)) * 1.3 - 0.15);
+        if (RfRnd(seed, 3) >= saturate(cn.x * 6) * (0.35 + 1.3 * gu)) return r;
+        float3 g0 = SnGround(p0);
+        float gy0 = g0.z > 0.5 ? g0.y : cn.y - 6;
+        float top = cn.y - 0.2 - max(cn.y - gy0 - 0.5, 0) * 0.55 * RfRnd(seed, 4);
+        // carried by the drift since it let go (its own share of it)
+        float2 x = p0 + (SnDrift(t) - SnDrift(t - age)) * lerp(0.75, 1.15, RfRnd(seed, 5));
+        p = float3(x.x, top - vf * age, x.y);
+        a = saturate(u * 30) * saturate((1 - u) * 30);
+        float3 gd = SnGround(p.xz);   // (on the ground: gone)
+        if (gd.z > 0.5) { a *= saturate((p.y - gd.y) / 0.15); p.y = max(p.y, gd.y + 0.01); }
+        col = SnTreeCol(RfRnd(seed, 11)) * (0.75 + 0.35 * RfRnd(seed, 12));
+    } else if (inst < (uint)SN4.w + nK) {
+        kind = 1;
+        uint k = inst - (uint)SN4.w, rc = k / kSnKickPer, j = k % kSnKickPer;
+        if (SN2.w <= 0) return r;
+        float4 A = SK[rc * 2], B = SK[rc * 2 + 1];
+        if (B.w < 0.5 || A.w < 2.5) return r;
+        seed = (uint)B.w * 128U + j;
+        age = B.z;
+        float tr = t - age;
+        float2 fd = B.xy / max(A.w, 0.1), sd = float2(-fd.y, fd.x);
+        float side = RfRnd(seed, 1) * 2 - 1;
+        float hw = 1.15 + A.w * 0.012;   // (the car's half width, the air beside it: as the swept map's)
+        float2 s0 = A.xz - B.xy * 0.1 * RfRnd(seed, 2) + sd * side * hw;
+        // the leaf lying there (the ground's first two layers: the same cell, the same leaf), if one lay there when the
+        // car came: the density last seen x the share the swept map says
+        float3 gd = SnGround(s0);
+        float2 sw = SnSwept(s0);
+        if (gd.z < 0.5 || sw.x < tr - 0.3) return r;
+        float2 mid, dir;
+        if (!SnGroundLeaf(j & 1, s0, gd.x * sw.y * saturate(SN2.w), mid, dir, hl, wr, col)) return r;
+        yaw0 = atan2(dir.y, dir.x);
+        float kk = saturate((A.w - 2.5) / 20);   // (how hard)
+        float3 v0 = float3(B.x, 0, B.y) * lerp(0.25, 0.75, RfRnd(seed, 4))                       // drawn along in its wake
+                  + float3(sd.x, 0, sd.y) * side * lerp(0.4, 2.2, RfRnd(seed, 5)) * kk          // out to the sides
+                  + float3(0, lerp(1.2, 4.0, RfRnd(seed, 6)) * (0.35 + 0.65 * kk), 0);          // up
+        float2 w = SnDriftV(tr);
+        float3 vt = float3(w.x, -lerp(0.7, 1.3, RfRnd(seed, 7)), w.y);   // (at last: falling, carried)
+        float tau = lerp(0.35, 0.8, RfRnd(seed, 8));
+        float gy = A.y + 0.02;
+        p = float3(mid.x, gy, mid.y) + float3(0, vt.y, 0) * age + (v0 - vt) * tau * (1 - exp(-age / tau));
+        p.xz += SnDrift(t) - SnDrift(tr);
+        a = saturate(1 - (gy - p.y) / 0.25) * saturate((3.9 - age) * 3);   // (back down: gone)
+        p.y = max(p.y, gy);
+    } else {
+        kind = 2;
+        uint k = inst - (uint)SN4.w - nK, wi = k / kSnWhirlN, j = k % kSnWhirlN;
+        if (wi >= kSnWhirls || SN4.z <= 0) return r;
+        float P = lerp(10, 17, RfRnd(wi, 31));
+        float ph = t / P + RfRnd(wi, 32), tau = frac(ph) * P;
+        uint ws = wi * 7919U + (uint)floor(ph) * 104729U + 77U;
+        if (RfRnd(ws, 1) >= 0.4 * SN4.z) return r;   // (not this time)
+        float L = lerp(4.5, 8, RfRnd(ws, 2));
+        float2 lo = cam.xz - 40;
+        float2 c0 = float2(RfRnd(ws, 3), RfRnd(ws, 4)) * 80;
+        c0 = lo + (c0 - lo) - 80 * floor((c0 - lo) / 80);
+        float3 gd = SnGround(c0);
+        if (gd.z < 0.5 || gd.x < 0.12) return r;   // (where leaves lie)
+        seed = ws * 131U + j;
+        if (RfRnd(seed, 20) >= saturate(gd.x * 1.6)) return r;
+        float2 cc = c0 + (SnDrift(t) - SnDrift(t - tau)) * 0.5 + float2(sin(tau * 0.7 + wi), cos(tau * 0.55 + wi * 2.1)) * 0.5;
+        float st = RfRnd(seed, 1) * 1.8;   // (caught)
+        float r0 = lerp(0.4, 2.2, sqrt(RfRnd(seed, 2)));
+        float th0 = RfRnd(seed, 3) * 6.2832, H = lerp(0.3, 2.6, RfRnd(seed, 4) * RfRnd(seed, 4)) * lerp(0.7, 1.2, RfRnd(ws, 5));
+        float om = lerp(2.2, 4.5, RfRnd(seed, 5)) * (RfRnd(ws, 6) < 0.5 ? 1 : -1);
+        float cin = smoothstep(st, st + 1.2, tau);
+        float off = smoothstep(L - 1.5 + RfRnd(seed, 6), L + 1.0 + RfRnd(seed, 7) * 1.5, tau);   // (let go)
+        float lift = cin * (1 - off);
+        float hgt = H * lift * (0.8 + 0.2 * sin(tau * 1.7 + th0));
+        float rr = r0 * lerp(1, 0.55, cin) + hgt * 0.35 + off * lerp(0.5, 2.0, RfRnd(seed, 8));
+        float th = th0 + om * (max(tau - st, 0) - 0.5 * max(tau - L + 1, 0));
+        p = float3(cc.x + rr * cos(th), gd.y + 0.02 + hgt, cc.y + rr * sin(th));
+        a = saturate(lift * 3);
+        age = tau;
+        hl = lerp(0.045, 0.065, RfRnd(seed, 9));
+        col = SnFallenCol(RfRnd(seed, 11), RfRnd(seed, 12));
+    }
+    // its turning: round the up axis (slowly), round its length: swinging, tumbling over (some), or a slow rock
+    float yaw = (yaw0 > -0.5 ? yaw0 : RfRnd(seed, 13) * 6.2832) + lerp(-0.8, 0.8, RfRnd(seed, 14)) * age * (kind == 1 ? 2.5 : kind == 0 ? 0.5 : 1);
+    float rk = RfRnd(seed, 15);
+    float roll = rk < (kind == 0 ? 0.2 : 0.55) ? (kind == 0 ? lerp(1.5, 3.5, RfRnd(seed, 16)) : lerp(2.5, 6.0, RfRnd(seed, 16))) * age * (kind == 1 ? saturate(age * 3) : 1)
+                                                : (kind == 0 ? 0.35 : 0.5) * sin((kind == 0 ? lerp(0.8, 1.6, RfRnd(seed, 17)) : lerp(1.0, 2.2, RfRnd(seed, 17))) * age + RfRnd(seed, 18) * 6.2832);
+    float3 U = float3(cos(yaw), 0, sin(yaw)), V = float3(-U.z, 0, U.x) * cos(roll) + float3(0, sin(roll), 0);
+    float d;
+    float4 cc4 = RfClip(p, d);
+    if (cc4.w < 0.3 || a <= 0.01) return r;
+    r.b.w = 0;
+    // no smaller than ~1.5 pixels (then fainter: its colour spread over them)
+    float sc = max(1, 1.5 / max(hl / (d * RfPixAngle()), 1e-3));
+    float2 c = float2((vid & 1) ? 1 : -1, (vid & 2) ? 1 : -1);
+    float dw;
+    r.pos = RfClip(p + (U * c.x * hl + V * c.y * hl * 0.55 * wr) * sc, dw);
+    r.a = float4(c, a / (sc * sc), d);
+    r.b = float4(col, 0);
+    r.c = float4(cross(U, V), 0);
+    r.w = p;
+    return r;
+}
+// dev.22e: the sun's shadow at a leaf in the air (the user: "the moving leaves are not shaded: too bright in the
+// shadows"): our cascades (season.inc binds them; none: lit), one tap, the first that holds it
+float LeafSunVis(float3 w)
+{
+    [loop] for (int q = 0; q < 4; ++q) {
+        if (q >= (int)SP2.w) break;
+        float3 c = SsCoord(q, w);
+        if (max(abs(c.x), abs(c.y)) < 0.97) return SsCmp(q, c.xy * float2(0.5, -0.5) + 0.5, c.z - SC[q].z * 0.15);
+    }
+    return 1;
+}
+float4 PS_Leaf(LeafV i) : SV_Target0
+{
+    float2 q = i.a.xy;
+    if (i.b.w > 0.5) {   // dev.23: a snowflake: a soft round dot, lit by the sky and the sun (its shadow)
+        float cs = saturate((1 - dot(q, q)) * 2) * i.a.z * saturate((RfSceneDist(i.pos.xy) - i.a.w) / 0.1);
+        if (cs < 0.01) discard;
+        float3 Lds = SunLd(), Lcs = SunLc();
+        float tops;
+        float shs = (RfTop(i.w.xz, tops) ? (i.w.y < tops - 0.4 ? 0.35 : 1.0) : 0.7) * LeafSunVis(i.w);
+        float3 Ls = PanoSky(float3(0, 1, 0), 0.2) * P2.x + Lcs * P2.y * 0.5 * shs * 0.318310;
+        return float4(i.b.rgb * Ls * cs, cs);
+    }
+    float e = abs(q.y) - 0.95 * pow(saturate(1 - q.x * q.x), 0.7);   // its outline: pointed at both ends
+    float cov = saturate(0.5 - e / max(fwidth(q.y) * 1.5, 1e-3)) * i.a.z;
+    cov *= saturate((RfSceneDist(i.pos.xy) - i.a.w) / 0.15);         // behind the scene: hidden
+    if (cov < 0.01) discard;
+    float3 n = normalize(i.c.xyz + 1e-6);
+    float3 Ld = SunLd(), Lc = SunLc();
+    float top;
+    float sh = (RfTop(i.w.xz, top) ? (i.w.y < top - 0.4 ? 0.35 : 1.0) : 0.7) * LeafSunVis(i.w);
+    float3 amb = PanoSky(float3(0, 1, 0), 0.2) * 0.8 + PanoSky(float3(-Ld.x, 0.2, -Ld.z), 0.2) * 0.2;
+    float3 L = amb * P2.x + Lc * P2.y * (0.3 + 0.7 * abs(dot(n, -Ld))) * sh * 0.318310;
+    float3 c = i.b.rgb * L * (1 - 0.18 * saturate(1 - abs(q.y) / 0.1));   // (a darker midrib)
+    return float4(c * cov, cov);
+}
+
+// ---------------------------------------------------------------- dev.37: tail-light trails (trail.inc)
+// dev.39: the light's own shape drawn out: each light a ribbon flat across (its width) and one upright (its height),
+// in the world (the car's axes at that moment), so it is a wide, thin band as a slit-like tail light leaves it. Per
+// point (TrP, 4 each, newest first): the left light (w: strength, faded by age), the right, half its width across,
+// half its height up. An instance: one segment of one ribbon; seen edge-on it is kept a pixel or two wide (fainter).
+// Added to the scene: red, a hotter core; hidden behind what stands in front.
+cbuffer TrailCB : register(b9) { float4 TrH; float4 TrP[1024]; }   // TrH: points, lights a side (1, 2), brightness, a pair's gap (m)
+struct TrailV { float4 pos : SV_Position; float4 a : TEXCOORD0; };
+TrailV VS_Trail(uint vid : SV_VertexID, uint inst : SV_InstanceID)
+{
+    TrailV o;
+    o.pos = float4(0, 0, -1, 1); o.a = 0;
+    int n = (int)TrH.x;
+    // dev.48 (debug, scripts\NewLook_debug.ini [Debug] Trail=1): lights a side + 10; the streaks solid magenta, not
+    // hidden, not faded; one more instance: a green square at the top middle of the screen (does our draw reach it?)
+    bool dbg = TrH.y > 5.5;
+    float per = dbg ? TrH.y - 10 : TrH.y;
+    if (dbg && inst == 8 * 255) {
+        float2 cq = float2((vid & 2) ? 0.08 : -0.08, (vid & 1) ? 0.62 : 0.78);
+        o.pos = float4(cq, 0.5, 1);
+        o.a = float4(9, 1, 0, 1);
+        return o;
+    }
+    int rib = inst / 255;                 // (light 0..3: left, left 2nd, right, right 2nd) x 2 + upright
+    int i = (int)inst - rib * 255;
+    if (i >= n - 1) return o;
+    int li = rib >> 1, up = rib & 1, lr = li >> 1, sub = li & 1;
+    bool pair = per > 1.5;
+    if (sub == 1 && !pair) return o;
+    bool head = (vid & 1) == 0;
+    int j = head ? i : i + 1;
+    int jo = head ? i + 1 : i;
+    float4 q = TrP[j * 4 + lr], qo = TrP[jo * 4 + lr];
+    float3 e = up ? TrP[j * 4 + 3].xyz : TrP[j * 4 + 2].xyz, eo = up ? TrP[jo * 4 + 3].xyz : TrP[jo * 4 + 2].xyz;
+    if (q.w < 0.002 && qo.w < 0.002) return o;
+    if (pair) {   // (dev.41: two lights a side: each half the gap off the pair's middle, across the car)
+        float g = (sub ? 0.5 : -0.5) * TrH.w;
+        float3 ax = TrP[j * 4 + 2].xyz, axo = TrP[jo * 4 + 2].xyz;
+        q.xyz += normalize(ax + 1e-6) * g; qo.xyz += normalize(axo + 1e-6) * g;
+    }
+    float s = (vid & 2) ? 1 : -1;
+    float d, dm, dp, dd0;
+    // dev.40: a segment through the camera's near plane cut there (it was dropped whole: streaks cut off before the eye)
+    const float kNear = 0.35;
+    float w = RfClip(q.xyz, d).w, wo = RfClip(qo.xyz, dd0).w;
+    if (w < kNear && wo < kNear) return o;
+    if (w < kNear) { float t = (kNear - w) / (wo - w); q = lerp(q, qo, t); e = lerp(e, eo, t); }
+    float4 c = RfClip(q.xyz, d), cm = RfClip(q.xyz - e, dm), cp = RfClip(q.xyz + e, dp);
+    if (c.w < 0.05 || cm.w < 0.05 || cp.w < 0.05) return o;
+    // its half span on screen (pixels); edge-on: a pixel across the streak's own direction instead, fainter
+    float2 hs = (cp.xy / cp.w - cm.xy / cm.w) * Size.xy * 0.25;
+    float hl = length(hs);
+    float k = 1;
+    if (hl < 1.0) {
+        float dd;
+        float4 co = RfClip(qo.xyz, dd);
+        float2 sp = (co.xy / max(co.w, 1e-4) - c.xy / c.w) * Size.xy;
+        float2 dir = length(sp) > 1e-3 ? normalize(sp) : float2(1, 0);
+        k = saturate(hl);
+        hs = float2(-dir.y, dir.x);
+    }
+    if (dbg && length(hs) < 4) { hs = normalize(hs + 1e-6) * 4; k = 1; }
+    o.pos = c + float4(hs * s / (Size.xy * 0.5) * c.w, 0, 0);
+    o.a = float4(s, q.w * k, dbg ? -1 : d, up ? 0.6 : 1.0);
+    return o;
+}
+float4 PS_Trail(TrailV i) : SV_Target0
+{
+    if (i.a.x > 5) return float4(0, 40, 0, 0);    // (dev.48 debug: the green square)
+    if (i.a.z < 0) return float4(40, 0, 40, 0);   // (dev.48 debug: the streaks, solid magenta)
+    float x = abs(i.a.x);
+    float a = i.a.y * i.a.w * (1 - smoothstep(0.55, 1.0, x));       // the light's edges: soft
+    a *= saturate((RfSceneDist(i.pos.xy) - i.a.z + 0.5) / 0.4);   // behind the scene: hidden (the car's own body: not)
+    if (a < 0.001) discard;
+    float core = (1 - smoothstep(0.0, 0.5, x)) * saturate(i.a.y * 1.5);
+    float3 col = lerp(float3(1.0, 0.035, 0.012), float3(1.0, 0.3, 0.18), core);
+    return float4(col * a * TrH.z * 0.6, 0);
+}
+
+// ---------------------------------------------------------------- dev.54: tyre smoke (smoke.inc)
+// A puff: a quad facing the eye (its radius each way); its density a noise of its own (seed, age), a ball's light from our
+// sun, the sky and the scene round it; soft against the scene behind it and near the eye.
+cbuffer SmokeCB : register(b10) { float4 SmH; float4 SmP[2000]; }   // SmH: puffs, brightness, height / width; a puff: (place, radius), (alpha, seed, age / life, -)
+struct SmokeV { float4 pos : SV_Position; float4 a : TEXCOORD0; float4 b : TEXCOORD1; float3 r : TEXCOORD2; float3 u : TEXCOORD3; float3 e : TEXCOORD4; float3 w : TEXCOORD5; float k : TEXCOORD6; };
+SmokeV VS_Smoke(uint vid : SV_VertexID, uint inst : SV_InstanceID)
+{
+    SmokeV o;
+    o.pos = float4(0, 0, -1, 1); o.a = 0; o.b = 0; o.r = 0; o.u = 0; o.e = 0; o.w = 0; o.k = 1;
+    if (inst >= (uint)SmH.x) return o;
+    float4 P = SmP[inst * 2], Q = SmP[inst * 2 + 1];
+    float3 B = tCamNow.Load(int3(1, 0, 0)).xyz, C = tCamNow.Load(int3(2, 0, 0)).xyz;
+    float3 cam = tCamNow.Load(int3(3, 0, 0)).xyz;
+    float3 R = normalize(B + 1e-9), U = -normalize(C + 1e-9) * SmH.z;   // (dev.55: flatter than wide: it lies along the ground)
+    float2 cq = float2((vid & 2) ? 1 : -1, (vid & 1) ? 1 : -1);
+    float d0, d;
+    if (RfClip(P.xyz, d0).w < 0.3) return o;   // (at or behind the eye: left out)
+    float4 c = RfClip(P.xyz + (R * cq.x + U * cq.y) * P.w, d);
+    if (c.w < 0.05) return o;
+    float ang = Q.y * 6.2832 + Q.z * 0.8;   // (its noise turned: puffs unlike)
+    float2 nq = float2(cq.x * cos(ang) - cq.y * sin(ang), cq.x * sin(ang) + cq.y * cos(ang));
+    o.pos = c;
+    o.a = float4(cq, nq);
+    o.b = float4(Q.x, Q.y, Q.z, P.w);
+    o.r = R * max(d0, 0.01);   // (its length: the eye's distance to the puff's middle)
+    o.u = U;
+    o.e = normalize(cam - P.xyz);
+    o.w = P.xyz + (R * cq.x + U * cq.y) * P.w;   // (dev.56: the point in the world)
+    o.k = Q.w;   // (dev.57: full-size pixels to one of the target's: 2 at half size)
+    return o;
+}
+float SmHash(float3 p) { p = frac(p * 0.3183099 + 0.1); p *= 17.0; return frac(p.x * p.y * p.z * (p.x + p.y + p.z)); }
+float SmNoise(float3 x)
+{
+    float3 i = floor(x), f = frac(x);
+    f = f * f * (3 - 2 * f);
+    return lerp(lerp(lerp(SmHash(i), SmHash(i + float3(1, 0, 0)), f.x), lerp(SmHash(i + float3(0, 1, 0)), SmHash(i + float3(1, 1, 0)), f.x), f.y),
+                lerp(lerp(SmHash(i + float3(0, 0, 1)), SmHash(i + float3(1, 0, 1)), f.x), lerp(SmHash(i + float3(0, 1, 1)), SmHash(i + float3(1, 1, 1)), f.x), f.y), f.z);
+}
+float4 PS_Smoke(SmokeV i) : SV_Target0
+{
+    float2 q = i.a.xy;
+    float r2 = dot(q, q);
+    if (r2 >= 1) discard;
+    // (dev.56: its density mostly from one noise in the world, slowly drifting: puffs side by side show the same swirls,
+    // one cloud, not balls (the user); a little of the puff's own; a soft fall-off, no rim)
+    float3 wp = i.w * 0.55 + float3(SmH.w * 0.05, -SmH.w * 0.18, SmH.w * 0.07);
+    float nw = SmNoise(wp) * 0.5 + SmNoise(wp * 2.07 + 3.3) * 0.3 + SmNoise(wp * 4.3 + 7.1) * 0.2;
+    float3 np = float3(i.a.zw * 1.3 + i.b.y * 37.0, i.b.z * 1.2 + i.b.y * 11.0);
+    float n = nw * 0.75 + SmNoise(np) * 0.25;
+    float shape = 1 - r2;
+    float dens = saturate(shape * shape * (0.2 + 1.8 * (n - 0.3)));
+    float a = dens * i.b.x;
+    float dist = length(i.r), rad = i.b.w;
+    float z = sqrt(shape);
+    // soft against the scene behind (its depth at the puff's front surface here), and near the eye
+    a *= saturate((RfSceneDist(i.pos.xy * i.k) - (dist - rad * 0.4 * z)) / max(rad * 0.5, 0.05));
+    a *= saturate((dist - 0.5) / 1.5);
+    if (a < 0.002) discard;
+    float3 R = i.r / max(dist, 1e-4);
+    float3 nrm = normalize(R * q.x + i.u * q.y + i.e * z);
+    // (dev.56: lit as the leaves in the air are (the same scale as the scene: it was far too bright by day, the user):
+    // the sky by P2.x, our sun by P2.y / pi, in the shade of our sun's maps and under roofs and crowns; a little
+    // brighter looking toward the sun (forward scatter); no light of the scene behind any more)
+    float3 Ld = SunLd(), Lc = SunLc();
+    float top;
+    bool under = RfTop(i.w.xz, top) && i.w.y < top - 0.4;
+    float sh = (under ? 0.35 : 1.0) * LeafSunVis(i.w);
+    float wrap = saturate(dot(nrm, -Ld) * 0.5 + 0.5);
+    float fwd = pow(saturate(dot(i.e, Ld)), 6) * 0.6;
+    float3 amb = PanoSky(float3(0, 1, 0), 0.2) * P2.x * (0.75 + 0.25 * nrm.y) * (under ? 0.4 : 1.0);   // (dev.57: under a bridge or a roof: less sky)
+    float3 sunL = Lc * P2.y * 0.318310 * sh * (wrap * 0.8 + fwd);
+    float thick = lerp(0.55, 1.0, saturate(1.0 - dens * 1.3));   // (dense inside: darker)
+    // (dev.57: a share of the light round it (the scene, blurred): the lamps at night (it was hard to see, the user))
+    float3 bg = tRainBg.SampleLevel(sLin, i.pos.xy * i.k / Size.xy, 5).rgb;
+    float3 col = 2.0 * SmH.y * (0.5 * (amb + sunL) + 0.3 * bg) * thick;
+    return float4(col * a, a);
+}
+
+// dev.57: the smoke's half-size target over the scene (premultiplied): one triangle over the screen
+float4 VS_SmokeUp(uint vid : SV_VertexID) : SV_Position
+{
+    float2 c = float2((vid << 1) & 2, vid & 2);
+    return float4(c * float2(2, -2) + float2(-1, 1), 0, 1);
+}
+float4 PS_SmokeUp(float4 pos : SV_Position) : SV_Target0
+{
+    float4 s = tRainBg.SampleLevel(sLin, pos.xy / Size.xy, 0);
+    if (s.a < 0.002) discard;
+    return s;
+}
+
+// ---------------------------------------------------------------- dev.58: the nitro plate (plate.inc)
+// dev.58i (the user): a thin neon tube by the car's side in one colour (the game's nitro cyan, hue / saturation set),
+// a faint tight glow, no dot at its top; burning, its top burns like the game's own bar's front: a white-hot flare with
+// a flat streak across, flickering, the last bit of the tube below it burning brighter, sparks rising off it and going
+// out (a square of its own round the front). PlH: shown 0..1, amount 0..1, state (0, 1 burning, 2 punch), time; PlC:
+// its foot, height; PlA: out from the car, width; PlB: up, brightness; PlD: -, hue turn (0..1), saturation, -.
+cbuffer PlateCB : register(b11) { float4 PlH; float4 PlC; float4 PlA; float4 PlB; float4 PlD; }
+static const float kPlSeg = 48;
+float3 PlCurve(float s) { return PlC.xyz + PlB.xyz * (s * PlC.w) + PlA.xyz * (0.06 * PlC.w * sin(3.14159 * s) - 0.02 * PlC.w * s); }
+struct PlateV { float4 pos : SV_Position; float4 a : TEXCOORD0; };
+PlateV VS_Plate(uint vid : SV_VertexID, uint inst : SV_InstanceID)
+{
+    PlateV o;
+    o.pos = float4(0, 0, -1, 1); o.a = 0;
+    float3 cam = tCamNow.Load(int3(3, 0, 0)).xyz;
+    float2 cq = float2((vid & 2) ? 1 : 0, (vid & 1) ? 1 : -1);
+    float3 side = normalize(cross(PlCurve(1) - PlCurve(0), cam - PlCurve(0.5)) + 1e-9);   // (one for the whole tube)
+    float3 w;
+    if (inst < (uint)kPlSeg) {
+        float s = (inst + cq.x) / kPlSeg * 1.04 - 0.02;
+        w = PlCurve(s) + side * cq.y * PlA.w * 1.0;   // (twice its width: a tight glow)
+        o.a = float4(s, cq.y, 0, 0);
+    } else {   // round the front: a square facing the eye
+        float3 B = tCamNow.Load(int3(1, 0, 0)).xyz, C = tCamNow.Load(int3(2, 0, 0)).xyz;
+        float3 R = -normalize(B + 1e-9), U = -normalize(C + 1e-9);
+        float2 c2 = float2(cq.x * 2 - 1, cq.y);
+        w = PlCurve(saturate(PlH.y)) + (R * c2.x + U * c2.y) * 0.22 * max(PlC.w / 0.5, 0.4);
+        o.a = float4(c2, 1, 0);
+    }
+    float dd;
+    float4 c = RfClip(w, dd);
+    if (c.w < 0.05) return o;
+    o.pos = c;
+    return o;
+}
+float PlHash(float n) { return frac(sin(n * 12.9898) * 43758.5453); }
+// the colour: the game's nitro cyan turned round the hue, its saturation set (PlD.yz)
+float3 PlTint()
+{
+    float3 c = float3(0.12, 0.85, 1.0);
+    float an = PlD.y * 6.28318, ca = cos(an), sa = sin(an);
+    float Y = dot(c, float3(0.299, 0.587, 0.114)), I = dot(c, float3(0.596, -0.274, -0.322)), Q = dot(c, float3(0.211, -0.523, 0.312));
+    float I2 = (I * ca - Q * sa) * PlD.z, Q2 = (I * sa + Q * ca) * PlD.z;
+    return max(float3(Y + 0.956 * I2 + 0.621 * Q2, Y - 0.272 * I2 - 0.647 * Q2, Y - 1.106 * I2 + 1.703 * Q2), 0);
+}
+float4 PS_Plate(PlateV i) : SV_Target0
+{
+    float vis = PlH.x, t = PlH.w, lv = saturate(PlH.y);
+    bool burn = PlH.z > 0.5;
+    float on = lv > 0.002 ? 1 : 0;
+    float3 tint = PlTint(), white = float3(1, 1, 1);
+    float3 col = 0; float a = 0;
+    if (i.a.z > 0.5) {   // the front, burning: the flare, the streak across, rising sparks
+        if (!burn || on < 0.5) discard;
+        float2 p = i.a.xy;   // (-1..1; the front in the middle)
+        float r = length(p);
+        float fl = 0.8 + 0.2 * sin(t * 47) * sin(t * 31 + 1.3);
+        col += lerp(tint, white, 0.7) * exp(-r * 14) * 0.9 * fl * saturate(1 - r);   // (dev.58j: smaller, weaker: too strong even at 0.2 brightness)          // (the hot heart)
+        col += tint * exp(-r * 6) * 0.12 * fl * saturate(1 - r);                          // (its glow)
+        col += lerp(tint, white, 0.5) * exp(-abs(p.y) * 80) * exp(-abs(p.x) * 4) * 0.4 * fl;   // (the flat streak across)
+        // sparks (as dev.58e/g's): cells rising off the front, swaying out, flickering, going out
+        float up = p.y * 14;                              // (in tube widths of a sort)
+        if (up > -0.5) {
+            // (dev.58k: 3 x faster, and each column at its own speed: they rose as one slow wave, the user)
+            float gx = p.x * 7 + sin(up * 0.5 + t * 15) * 0.4;
+            float csp = 33.0 * (0.65 + 0.7 * PlHash(floor(gx) * 7.77 + 1.1));
+            float2 g = float2(gx, up * 0.45 - t * csp + PlHash(floor(gx) * 3.3) * 10);
+            float2 gi = floor(g), gf = frac(g);
+            float hh = PlHash(gi.x * 17.3 + gi.y * 3.7);
+            float2 cp = float2(0.25 + 0.5 * PlHash(gi.x + gi.y * 9.1), 0.25 + 0.5 * hh);
+            float sp = hh > 0.55 ? saturate(1 - length((gf - cp) * float2(1, 0.55)) * 4.5) : 0;
+            float fade = saturate(1 - up / 13) * saturate(up * 2 + 1) * saturate(1 - abs(p.x) * 1.2);
+            sp *= fade * (0.5 + 0.5 * sin(t * 75 + hh * 50));
+            col += lerp(tint, white, 0.5 + 0.5 * saturate(1 - up / 5)) * sp * 2.0;
+        }
+        col *= vis * PlB.w;
+        if (max(col.r, max(col.g, col.b)) < 0.002) discard;
+        return float4(col, 0);   // (light only)
+    }
+    float s = i.a.x, xs = i.a.y * 2.0;                  // (across: its wall at +-1, the quad to +-2)
+    float L = PlC.w / max(PlA.w, 1e-3);
+    float yl = s * L, top = lv * L;
+    float cy = clamp(yl, 0.5, max(top - 0.5, 0.5));
+    float d = length(float2(xs, (yl - cy) * 2));        // (round ends)
+    float aa = 0.18;
+    float tube = saturate((1 - d) / aa + 0.5) * on * smoothstep(0.0, 0.15, s);
+    // one colour, a little paler along its middle (the neon's line)
+    float3 body = lerp(tint, lerp(tint, white, 0.55), exp(-xs * xs * 6));
+    // burning: the last bit below the front burns brighter, flickering by a noise
+    float below = top - yl;
+    float hotB = burn ? exp(-max(below, 0) * 0.25) * (0.75 + 0.5 * SmNoise(float3(xs * 2, yl * 0.5 - t * 9, t * 3))) : 0;
+    body = lerp(body, white, saturate(hotB * 0.7)) * (1 + hotB * 0.8) * (burn ? 1.1 : 1.0);
+    col += body * tube;
+    a = max(a, tube * 0.9);
+    col += tint * exp(-max(d - 1, 0) * 5) * (d > 1 ? 1 : 0) * on * 0.15 * smoothstep(0.0, 0.15, s);   // (a faint tight glow)
+    a = saturate(a) * vis;
+    col *= vis * PlB.w;
+    if (a < 0.002 && max(col.r, max(col.g, col.b)) < 0.002) discard;
+    return float4(col, a);
+}
+// ---------------------------------------------------------------- dev.58l: the traffic's paths (trafficviz.inc)
+// Lines in the world, a few pixels wide whatever the distance: each segment 3 float4 in tTvSeg (its ends, their
+// alpha in w; its colour, its width in pixels at 1080 lines). Dimmed behind the scene, not hidden (a debug view).
+Buffer<float4> tTvSeg : register(t97);
+struct TvV { float4 pos : SV_Position; float4 a : TEXCOORD0; float4 b : TEXCOORD1; };
+TvV VS_TrPath(uint vid : SV_VertexID, uint inst : SV_InstanceID)
+{
+    TvV o;
+    o.pos = float4(0, 0, -1, 1); o.a = 0; o.b = 0;
+    float4 A = tTvSeg.Load(inst * 3 + 1), B = tTvSeg.Load(inst * 3 + 2), C = tTvSeg.Load(inst * 3 + 3);   // (dev.58o: after the header)
+    float d0, d1;
+    float4 c0 = RfClip(A.xyz, d0), c1 = RfClip(B.xyz, d1);
+    if (c0.w < 0.05 && c1.w < 0.05) return o;
+    if (c0.w < 0.05) { float k = (0.05 - c0.w) / (c1.w - c0.w); c0 = lerp(c0, c1, k); d0 = lerp(d0, d1, k); }   // (cut at the eye)
+    if (c1.w < 0.05) { float k = (0.05 - c1.w) / (c0.w - c1.w); c1 = lerp(c1, c0, k); d1 = lerp(d1, d0, k); }
+    float2 h = tTvSeg.Load(0).xy * 0.5;   // (dev.58o: the back buffer's size)
+    float2 s0 = c0.xy / c0.w * h, s1 = c1.xy / c1.w * h;
+    float2 dir = s1 - s0;
+    dir = dot(dir, dir) > 1e-6 ? normalize(dir) : float2(1, 0);
+    float2 perp = float2(-dir.y, dir.x);
+    bool end = (vid & 2) != 0;
+    float side = (vid & 1) ? 1 : -1;
+    float hw = C.w * h.y / 540 * 0.5 + 0.5;
+    float4 c = end ? c1 : c0;
+    float2 off = perp * side * hw + dir * (end ? hw : -hw);
+    o.pos = c + float4(off / h * c.w, 0, 0);
+    o.a = float4(C.rgb, side);
+    o.b = float4(end ? d1 : d0, end ? B.w : A.w, 0, 0);
+    return o;
+}
+float4 PS_TrPath(TvV i) : SV_Target0
+{
+    float a = i.b.y * saturate((1 - abs(i.a.w)) * 2.5);
+    a *= RfSceneDistUv(i.pos.xy / tTvSeg.Load(0).xy) > i.b.x - 0.4 ? 1 : 0.35;   // (behind the scene: dim)
+    if (a < 0.002) discard;
+    return float4(i.a.rgb * a, a);   // (dev.58o: on the back buffer: as they are)
 }

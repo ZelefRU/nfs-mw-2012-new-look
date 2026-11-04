@@ -12,12 +12,13 @@ struct TerrPs { ID3D11PixelShader* ps; void* code; SIZE_T size; int tM, sM, t[3]
 static TerrPs g_terr[128];
 static volatile LONG g_terrN;
 // grass layers' textures (1.99: + the dense green one, a lawn's main layer: no blades there, the user's Shift+X; the
-// patchy one's lawns had them)
-static unsigned long long g_grassTex[64] = { 0xa2b6bb46a43d55e5ull, 0x881af2945adab64full };
-static int g_grassTexN = 2;
+// patchy one's lawns had them; 2.1.0 dev.22: + a rocky slope's grass layer, Tiling2: "not enough grass there", the user's
+// Shift+X)
+static unsigned long long g_grassTex[64] = { 0xa2b6bb46a43d55e5ull, 0x881af2945adab64full, 0x998e01022ec46b9bull };
+static int g_grassTexN = 3;
 static ID3D11PixelShader* g_psGrassView;
 static ID3D11Buffer* g_grassCb;
-static float g_grassCbData[4];
+static float g_grassCbData[8];   // (2.1.0: GF, GF2)
 static ID3D11DepthStencilState *g_grassDsEq, *g_grassDsOff;
 static ID3D11BlendState* g_grassViewBlend;
 static ID3D11SamplerState* g_grassMaskSmp;          // 1.98c: the lawn's mask read linear (wrap) for the grass share
@@ -98,7 +99,7 @@ static bool GrassEnsure()
         code->Release();
     } else if (err) { Log("grass: the view shader did not compile: %s", (const char*)err->GetBufferPointer()); err->Release(); }
     D3D11_BUFFER_DESC bd = {};
-    bd.ByteWidth = 16; bd.Usage = D3D11_USAGE_DEFAULT; bd.BindFlags = D3D11_BIND_CONSTANT_BUFFER;
+    bd.ByteWidth = 32; bd.Usage = D3D11_USAGE_DEFAULT; bd.BindFlags = D3D11_BIND_CONSTANT_BUFFER;   // (2.1.0: + GF2)
     g_dev->CreateBuffer(&bd, 0, &g_grassCb);
     D3D11_DEPTH_STENCIL_DESC dd = {};
     dd.DepthEnable = TRUE; dd.DepthWriteMask = D3D11_DEPTH_WRITE_MASK_ZERO; dd.DepthFunc = D3D11_COMPARISON_EQUAL;
@@ -137,7 +138,7 @@ static bool GrassMaskFor(TerrPs& e)
     int L = 0;
     int reg = e.off / 16, comp = (e.off % 16) / 4;
     const char* sw = "xyzw";
-    L += sprintf(src + L, "cbuffer M : register(b%d) { float4 C[%d]; };\ncbuffer GrassCB : register(b10) { float4 GF; };\n", e.cb, reg + 2);
+    L += sprintf(src + L, "cbuffer M : register(b%d) { float4 C[%d]; };\ncbuffer GrassCB : register(b10) { float4 GF, GF2; };\n", e.cb, reg + 2);
     // (1.98c: sampled by ours, linear (s15): the game's gave squares of its mask texels: the grass in steps)
     L += sprintf(src + L, "Texture2D tM : register(t%d);\nSamplerState sM : register(s15);\nstruct In {\n", e.tM);
     const char* uvName = 0;
@@ -158,7 +159,7 @@ static bool GrassMaskFor(TerrPs& e)
     if (comp < 3) sprintf(ratio, "float2(C[%d].%c, C[%d].%c)", reg, sw[comp], reg, sw[comp + 1]);
     else sprintf(ratio, "float2(C[%d].w, C[%d].x)", reg, reg + 1);
     L += sprintf(src + L, "};\nfloat4 main(In i) : SV_Target\n{\n    float3 m = tM.Sample(sM, i.%s.xy * %s).xyz;\n"
-                          "    m /= max(dot(m, 1), 1e-4);\n    return float4(max(dot(m, GF.xyz), 0.004), i.%s.z, 0, 0);\n}\n", uvName, ratio, posName);
+                          "    m /= max(dot(m, 1), 1e-4);\n    return float4(max(dot(m, GF.xyz), 0.004), i.%s.z, max(dot(m, GF2.xyz), 0.004), 0);\n}\n", uvName, ratio, posName);
     ID3DBlob *code = 0, *err = 0;
     if (FAILED(g_compile(src, strlen(src), "grassmask", 0, 0, "main", "ps_4_0", D3DCOMPILE_OPTIMIZATION_LEVEL3, 0, &code, &err))) {
         Log("grass: a mask shader did not compile: %s\n%s", err ? (const char*)err->GetBufferPointer() : "?", src);
@@ -1040,7 +1041,7 @@ static void GrassDraw(ID3D11DeviceContext* ctx)
     // 1.98c: each ring's tiles seen (GrassTiles), all in one buffer, a ring's from its offset
     static unsigned short tiles[kGrassTileMax * 2];
     int tOff[7] = {}, nRing = 0;
-    for (int l = 0; l < 6 && g_p[P_GRASS].v > 0.5f; ++l) {
+    for (int l = 0; l < 6 && g_p[P_GRASS].v > 0.5f && g_p[P_SEASON].v < 1.5f; ++l) {   // (2.1.0 dev.23b: none in winter: under the snow)
         if (l && R0 * (float)(1 << (l - 1)) >= R) break;
         float sl = s * (float)(1 << l), Rl = R0 * (float)(1 << l);
         float rIn = l ? 0.6f * R0 * (float)(1 << (l - 1)) : 0.0f, mg = sl * 1.5f + 0.5f + 1.2f * g_p[P_GRASS_HEIGHT].v;
@@ -1174,6 +1175,114 @@ static bool GrassDryDraw(ID3D11DeviceContext* ctx)
 static void GrassDiagSrvs(const char* where, ID3D11DeviceContext* ctx);   // (1.98c diagnostics, below)
 static void GrassDbgSnapScene(ID3D11DeviceContext* ctx, ID3D11RenderTargetView* scene);
 
+// 2.1.0: the puddles' character by the ground's texture (scripts\NewLook_puddles.txt: "hash value" lines; read again
+// when it changes). 1: as before (flat: mirror puddles); lower: the water between the stones, duller; 0: none. For the
+// 3-layer ground shaders: each layer's value, blended by the draw's mask as the grass share (the same mask shader),
+// into g_wetMat (x: the value, 0: none written: as 1) where the draw is the visible surface. Read by Wetness (t121).
+struct PudTex { unsigned long long h; float v, g; };   // (2.1.0 dev.14: g: the dry gloss kept)
+static PudTex g_pud[256];
+static int g_pudN;
+static HalfRT g_wetMat;
+static UINT g_wetMatW, g_wetMatH, g_wetMatFrame, g_pudDraws, g_pudSeen;   // (draws into the mask, terrain draws with a listed layer)
+static void PudLoad()
+{
+    static FILETIME seen;
+    static UINT nextCheck;
+    if (g_frame < nextCheck) return;
+    nextCheck = g_frame + 90;
+    char p[MAX_PATH];
+    sprintf(p, "%sNewLook_puddles.txt", g_dir);
+    WIN32_FILE_ATTRIBUTE_DATA fa;
+    if (!GetFileAttributesExA(p, GetFileExInfoStandard, &fa)) { g_pudN = 0; return; }
+    if (!CompareFileTime(&fa.ftLastWriteTime, &seen)) return;
+    seen = fa.ftLastWriteTime;
+    FILE* f = fopen(p, "r");
+    if (!f) return;
+    char line[512];
+    int n = 0;
+    while (n < 256 && fgets(line, sizeof(line), f)) {
+        unsigned long long h = 0;
+        float v = 1, gl = 1;
+        if (line[0] == '#' || sscanf(line, "%llx %f %f", &h, &v, &gl) < 2 || !h) continue;
+        g_pud[n].h = h; g_pud[n].v = v < 0 ? 0 : v > 1 ? 1 : v; g_pud[n].g = gl < 0 ? 0 : gl > 1 ? 1 : gl; ++n;
+    }
+    fclose(f);
+    g_pudN = n;
+    Log("puddles: %d textures in NewLook_puddles.txt", n);
+}
+static void PudOf(ID3D11ShaderResourceView* v, float* pv, float* pg)
+{
+    *pv = *pg = 1;
+    if (!v || !g_pudN) return;
+    ID3D11Resource* r = 0;
+    v->GetResource(&r);
+    if (!r) return;
+    TxInfo* e = TxFind((ID3D11Texture2D*)r, false);
+    r->Release();
+    if (!e || !e->hash) return;
+    for (int k = 0; k < g_pudN; ++k) if (g_pud[k].h == e->hash) { *pv = g_pud[k].v; *pg = g_pud[k].g; return; }
+}
+static void PudAfterDraw(ID3D11DeviceContext* ctx, const DrawCall& d, TerrPs* te, ID3D11ShaderResourceView* const* sv)
+{
+    PudLoad();
+    if (!g_pudN || g_p[P_PUD_TEX].v < 0.5f) return;
+    float pf[8] = { 1, 1, 1, 0, 1, 1, 1, 0 };   // GF: the puddles, GF2: the dry gloss, per layer
+    for (int k = 0; k < 3; ++k) PudOf(sv[k], &pf[k], &pf[4 + k]);
+    if (pf[0] > 0.999f && pf[1] > 0.999f && pf[2] > 0.999f && pf[4] > 0.999f && pf[5] > 0.999f && pf[6] > 0.999f) return;
+    ++g_pudSeen;
+    ID3D11RenderTargetView* rtv[4] = {};
+    ID3D11DepthStencilView* dsv = 0;
+    ctx->OMGetRenderTargets(4, rtv, &dsv);
+    ID3D11Resource* nres = 0;
+    g_air.normal->GetResource(&nres);
+    if (nres) nres->Release();
+    bool gb = false;
+    for (int k = 0; k < 4; ++k) if (rtv[k]) { ID3D11Resource* q = 0; rtv[k]->GetResource(&q); if (q == nres) gb = true; if (q) q->Release(); }
+    if (rtv[0] && dsv && gb) {
+        ID3D11Resource* r = 0;
+        rtv[0]->GetResource(&r);
+        D3D11_TEXTURE2D_DESC td = {};
+        if (r) { ((ID3D11Texture2D*)r)->GetDesc(&td); r->Release(); }
+        if (td.Width && (td.Width != g_wetMatW || td.Height != g_wetMatH || !g_wetMat.t)) {
+            FreeRT(g_wetMat);
+            if (MakeRT(g_wetMat, td.Width, td.Height, DXGI_FORMAT_R16G16B16A16_FLOAT, false)) { g_wetMatW = td.Width; g_wetMatH = td.Height; Log("puddles: material mask %ux%u", td.Width, td.Height); }
+            else { g_wetMatW = g_wetMatH = 0; Log("puddles: no material mask"); }
+        }
+        if (g_wetMat.t) {
+            if (g_wetMatFrame != g_frame + 1) {
+                float z[4] = {};
+                ctx->ClearRenderTargetView(g_wetMat.rtv, z);
+                g_wetMatFrame = g_frame + 1;
+            }
+            if (memcmp(pf, g_grassCbData, 32)) { memcpy(g_grassCbData, pf, 32); ctx->UpdateSubresource(g_grassCb, 0, 0, pf, 0, 0); }
+            ID3D11PixelShader* sPs = 0; ctx->PSGetShader(&sPs, 0, 0);
+            ID3D11Buffer* sCb = 0; ctx->PSGetConstantBuffers(10, 1, &sCb);
+            ID3D11DepthStencilState* sDs = 0; UINT sRef = 0; ctx->OMGetDepthStencilState(&sDs, &sRef);
+            ID3D11BlendState* sBl = 0; FLOAT bf[4]; UINT bm; ctx->OMGetBlendState(&sBl, bf, &bm);
+            ctx->OMSetRenderTargets(1, &g_wetMat.rtv, dsv);
+            ctx->OMSetDepthStencilState(g_grassDsEq, 0);
+            ctx->OMSetBlendState(0, 0, 0xffffffff);
+            oPSSetShader(ctx, te->mask, 0, 0);
+            ctx->PSSetConstantBuffers(10, 1, &g_grassCb);
+            ID3D11SamplerState* sSm = 0; ctx->PSGetSamplers(15, 1, &sSm);
+            ctx->PSSetSamplers(15, 1, &g_grassMaskSmp);
+            Replay(ctx, d);
+            ++g_pudDraws;
+            ctx->PSSetSamplers(15, 1, &sSm);
+            if (sSm) sSm->Release();
+            oPSSetShader(ctx, sPs, 0, 0);
+            ctx->PSSetConstantBuffers(10, 1, &sCb);
+            ctx->OMSetDepthStencilState(sDs, sRef);
+            ctx->OMSetBlendState(sBl, bf, bm);
+            ctx->OMSetRenderTargets(4, rtv, dsv);
+            IUnknown* rel[] = { sPs, sCb, sDs, sBl };
+            for (int k = 0; k < 4; ++k) if (rel[k]) rel[k]->Release();
+        }
+    }
+    for (int k = 0; k < 4; ++k) if (rtv[k]) rtv[k]->Release();
+    if (dsv) dsv->Release();
+}
+
 // after a terrain draw: its grass share into the mask where it is the visible surface
 static void GrassAfterDraw(ID3D11DeviceContext* ctx, const DrawCall& d)
 {
@@ -1182,6 +1291,7 @@ static void GrassAfterDraw(ID3D11DeviceContext* ctx, const DrawCall& d)
     ++g_grassTerrDraws;
     ID3D11ShaderResourceView* sv[3] = {};
     for (int k = 0; k < 3; ++k) if (te->t[k] >= 0) ctx->PSGetShaderResources(te->t[k], 1, &sv[k]);
+    PudAfterDraw(ctx, d, te, sv);   // 2.1.0: the puddles' character by texture
     float f[4] = { GrassIsTex(sv[0]) ? 1.0f : 0.0f, GrassIsTex(sv[1]) ? 1.0f : 0.0f, GrassIsTex(sv[2]) ? 1.0f : 0.0f, 0 };
     for (int k = 0; k < 3; ++k) if (sv[k]) sv[k]->Release();
     if (f[0] + f[1] + f[2] <= 0) return;
@@ -1213,7 +1323,8 @@ static void GrassAfterDraw(ID3D11DeviceContext* ctx, const DrawCall& d)
                 ctx->ClearRenderTargetView(g_grassMask.rtv, z);
                 g_grassMaskFrame = g_frame + 1;
             }
-            if (memcmp(f, g_grassCbData, 16)) { memcpy(g_grassCbData, f, 16); ctx->UpdateSubresource(g_grassCb, 0, 0, f, 0, 0); }
+            float f8[8] = { f[0], f[1], f[2], f[3], 0, 0, 0, 0 };
+            if (memcmp(f8, g_grassCbData, 32)) { memcpy(g_grassCbData, f8, 32); ctx->UpdateSubresource(g_grassCb, 0, 0, f8, 0, 0); }
             ID3D11PixelShader* sPs = 0; ctx->PSGetShader(&sPs, 0, 0);
             ID3D11Buffer* sCb = 0; ctx->PSGetConstantBuffers(10, 1, &sCb);
             ID3D11DepthStencilState* sDs = 0; UINT sRef = 0; ctx->OMGetDepthStencilState(&sDs, &sRef);
@@ -1245,6 +1356,7 @@ static void GrassAfterDraw(ID3D11DeviceContext* ctx, const DrawCall& d)
 // 1.97k: the mask for the rain's passes (t85): soft ground, no puddles, no wet sheen (none when not made this frame)
 // 1.97o: + the map (t86) and its place (t87); this frame's or the last's (the wet gloss pass comes before the map's
 // making), not only this frame's
+static ID3D11ShaderResourceView* SeasonCoverSrv();   // (season.inc)
 static void GrassSoftBind(ID3D11DeviceContext* ctx)
 {
     bool on = g_enabled;   // (1.98: the lawns with the grass off too)
@@ -1255,6 +1367,10 @@ static void GrassSoftBind(ID3D11DeviceContext* ctx)
     if (!map) ++g_grassSoftN[2];
     ID3D11ShaderResourceView* v[3] = { mask ? g_grassMask.srv : 0, map ? g_gm[0].srv : 0, map ? g_grassSoftSrv : 0 };
     ctx->PSSetShaderResources(85, 3, v);
+    ID3D11ShaderResourceView* pm = g_wetMat.srv && g_wetMatFrame == g_frame + 1 ? g_wetMat.srv : 0;   // 2.1.0: the puddles' character
+    ctx->PSSetShaderResources(121, 1, &pm);
+    ID3D11ShaderResourceView* lc = SeasonCoverSrv();   // 2.1.0 dev.20: the fallen leaves' cover (t127: no puddle under them)
+    ctx->PSSetShaderResources(127, 1, &lc);
 }
 
 // 1.98c (diagnostics, the grass still see-through): which of the G-buffer's targets, its depth, the depth read a
@@ -1760,6 +1876,8 @@ static void GrassBeforeSun(ID3D11DeviceContext* ctx, const DrawCall& d)
     if (GetTickCount() - lastLog > 20000) {
         lastLog = GetTickCount();
         Log("grass: %u terrain draws, %u with grass (since the last line), %d grass textures", g_grassTerrDraws, g_grassDraws, g_grassTexN);
+        Log("puddles by texture: %u terrain draws with a listed layer, %u drawn into the mask (since the last line; %d listed, %s)", g_pudSeen, g_pudDraws, g_pudN, g_p[P_PUD_TEX].v > 0.5f ? "on" : "off");
+        g_pudSeen = g_pudDraws = 0;
         Log("grass: the rain's lawns bound %u times: %u with no mask, %u with no map", g_grassSoftN[0], g_grassSoftN[1], g_grassSoftN[2]);
         g_grassTerrDraws = g_grassDraws = 0;
         g_grassSoftN[0] = g_grassSoftN[1] = g_grassSoftN[2] = 0;
@@ -1783,7 +1901,7 @@ static void GrassBeforeSun(ID3D11DeviceContext* ctx, const DrawCall& d)
     GrassDbgStage(ctx, 2);   // 1.98c: the debug's picture before the game's sun draw
     GrassSunDepth(ctx);      // 1.98c: the blades' depth in what it reads
     GrassSoftBind(ctx);   // 1.97k: no puddles on the lawns (t85: the sun pass, the reflections)
-    if (g_view != 38 || g_grassMaskFrame != g_frame + 1 || !g_air.depth || !g_psGrassView || !g_grassViewBlend || !g_air.diffuse || !g_grassMask.srv) return;
+    if (g_viewR != 38 || g_grassMaskFrame != g_frame + 1 || !g_air.depth || !g_psGrassView || !g_grassViewBlend || !g_air.diffuse || !g_grassMask.srv) return;
     ID3D11Resource* r = 0;
     g_air.diffuse->GetResource(&r);
     if (!r) return;

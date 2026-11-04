@@ -966,14 +966,23 @@ static const PpFx kPpFx[] = {
     { "ambient occlusion", 6, false },
     { "sky occlusion", P_SKY_OCC, false },
     { "bounce light", P_BOUNCE, false },
+    { "sky occl., bounce over 2 frames (off: costs)", P_HALF_CB, false },   // (2.1.0; negative = it saves)
     { "haze", 16, false },
     { "light shafts", 19, false },
     { "sun glow", 18, false },
     { "reflections", P_SSR, false },
     { "reflections: wet ground", P_SSR + 1, false },
+    { "reflections: rays over 2 frames (off: costs)", P_SSR_CB, false },   // (2.1.0)
     { "car paint reflections", 109, false },
     { "puddles", 112, false },
     { "sky: ours", P_SKY, false },
+    { "clouds: march over 2 frames (off: costs)", P_SKY_HALF, false },   // (2.1.0)
+    { "sun pass: lean shader (off: costs)", P_SUN_LEAN, false },   // (2.1.0)
+    { "reflections + air in one pass (off: costs)", P_AIR_MERGE, false },
+    { "sun mask taps over 2 frames (off: costs)", P_SS_MASK_HALF, false },
+    { "relief sky 2 directions (off: costs)", P_REL_SKY2, false },
+    { "reflections: skip dry walls early (off: costs)", P_SSR_EARLY_OUT, false },
+    { "reflections at 100%: no blur (off: costs)", P_SSR_ONE, false },
     { "sky: no cloud march", 260, false, 1.0f, true },          // (SkyTest 1 .. 5, sky.inc / skyrefl.inc)
     { "sky: no cloud shadow map", 260, false, 2.0f, true },
     { "sky: no sky probe", 260, false, 3.0f, true },

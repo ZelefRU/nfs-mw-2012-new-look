@@ -12,7 +12,7 @@
 // - written into the game's 1x1 exposure before every draw that reads it (257 of its shaders do; 1.98aa put its own back
 //   after the first: the rest of the frame read its jumping value: blinks); ours never reads it back: no feedback.
 static const char* kAeSrc = R"HLSL(
-cbuffer AE : register(b0) { float4 A0; float4 A1; };   // A0: dt, strength, tau brighter, tau darker | A1: EV, learn, anchor (the ini's), -
+cbuffer AE : register(b0) { float4 A0; float4 A1; };   // A0: dt, strength, tau brighter, tau darker | A1: EV, learn, anchor (the ini's), highlights kept (dev.58w)
 Texture2D<float4> tScene : register(t0);
 Texture2D<float4> tGame : register(t1);
 Texture2D<float4> tPrev : register(t2);
@@ -40,12 +40,26 @@ O ps(float4 pos : SV_Position)
         sw += q; sl += q * clamp(log2(max(l, 1e-4)), m1 - 1.5, m1 + 1.5);
     }
     float m = sw > 0 ? sl / sw : m1;
+    // dev.58w: the bright part kept (the user: looking down at a dark street the sky went white): the points over 2 EV
+    // above the mean, unweighted (wherever they are); when they are a fair share of the frame (5 .. 20 %), the exposure
+    // held so their level comes out at most 2^0.5 (3.45 EV over mid grey: short of the tone curve's white)
+    float bn = 0, bl = 0;
+    [loop] for (int y3 = 0; y3 < 18; ++y3) [loop] for (int x3 = 0; x3 < 32; ++x3) {
+        float2 uv = (float2(x3, y3) + 0.5) / float2(32, 18);
+        float l = dot(tScene.Load(int3(uv * float2(w, h), 0)).rgb, float3(0.2126, 0.7152, 0.0722));
+        if (!(l >= 0 && l < 1e6)) continue;
+        float lg = log2(max(l, 1e-4));
+        if (lg > m1 + 2) { bn += 1; bl += lg; }
+    }
+    float bShare = bn / 576, mh = bn > 0 ? bl / bn : m1;
+    float keep = A1.w * smoothstep(0.05, 0.2, bShare);
     float4 p = tPrev.Load(int3(0, 0, 0));
     bool first = !(p.w > 0.5) || !(abs(p.x) < 50 && abs(p.y) < 50 && abs(p.z) < 50);
     float4 gv = tGame.Load(int3(0, 0, 0));
     float dt = A0.x;
     float anc = first ? A1.z : (A1.y > 0.5 ? lerp(p.x, m, 1 - exp(-dt / 60)) : p.x);
     float tgt = -2.95 - (A0.y * m + (1 - A0.y) * anc) + A1.x;
+    tgt = lerp(tgt, min(tgt, 0.5 - mh + A1.x), keep);   // (dev.58w: the bright part at ~2^0.5 at most, by AeHighlights)
     float cur = first ? tgt : p.z;
     cur = lerp(cur, tgt, 1 - exp(-dt / max(tgt > cur ? A0.z : A0.w, 0.01)));
     O o;
@@ -155,7 +169,7 @@ static bool AeRun(ID3D11DeviceContext* ctx, ID3D11Texture2D* t, ID3D11ShaderReso
     float sp = g_p[274].v > 0.05f ? g_p[274].v : 0.05f;
     float cbv[8] = { dt, g_p[273].v, 3.0f / sp, 1.0f / sp,
                      g_p[275].v + (g_p[276].v - g_p[275].v) * g_nightF + g_p[277].v * deck,
-                     g_ssFullDay && deck < 0.2f && g_nightF < 0.05f ? 1.0f : 0.0f, g_p[278].v, 0 };
+                     g_ssFullDay && deck < 0.2f && g_nightF < 0.05f ? 1.0f : 0.0f, g_p[278].v, g_p[426].v };   // (dev.58w: AeHighlights)
     D3D11_MAPPED_SUBRESOURCE m;
     if (FAILED(ctx->Map(g_aeCb, 0, D3D11_MAP_WRITE_DISCARD, 0, &m))) return false;
     memcpy(m.pData, cbv, sizeof(cbv));

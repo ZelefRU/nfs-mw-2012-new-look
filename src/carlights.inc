@@ -231,7 +231,12 @@ static short g_carStageMesh[kCarStages][kCarDraws];   // each draw's mesh (g_mes
 static ID3D11Buffer* g_carMatBuf;
 // drive: seconds seen driving (forward, steady); lit once that is long enough. b: its bounds (local; hasB: known)
 // still: seconds seen standing; parked once long enough (then it needs a long drive to be lit: a knocked car rolls)
-struct Car { float p[3], x[3], z[3], v[3]; unsigned seen, age; double t; float drive, sp, still; bool lit, hasB, parked; float bmin[3], bmax[3]; };
+// dev.58l: hp, ht: its records for the traffic's paths (trafficviz.inc: a ring, hh the next, hn how many)
+static const int kTvHist = 64;
+struct Car { float p[3], x[3], z[3], v[3]; unsigned seen, age; double t; float drive, sp, still; bool lit, hasB, parked; float bmin[3], bmax[3];
+             float hp[kTvHist][3]; double ht[kTvHist]; unsigned char hh, hn; };
+static void TvRecord(Car& C, double tw);   // (trafficviz.inc)
+static bool TvOn() { return g_p[423].v > 0.5f || g_view == 42 || g_teOn; }   // (dev.58z7: and the traffic editor)   // (dev.58m: or its view, 42)
 static const float* CarFixOf(const Car& C);
 static int g_carAim = -1;      // the car aimed at while editing (its lights blink)
 
@@ -240,13 +245,13 @@ static Car g_car[kCars];
 
 static void CarAfterDraw(ID3D11DeviceContext* ctx, const DrawCall& dc)
 {
-    if (g_p[P_TRAFFIC].v <= 0) return;
+    if (g_p[P_TRAFFIC].v <= 0 && !TvOn()) return;   // (dev.58l: or the traffic's paths)
     // 1.98j: the two copies a car draw (~580 draws a frame with traffic) cost ~1 ms of GPU (the frame map: the main
     // G-buffer +1.0 ms with traffic, +0.13 with the mod off): none in full day (the lamps are off then, the cars' too)
     // 1.98c: by day the CPU's capture kept (the cars' places: the shader's OnCar, without them the sky light under a
     // full deck was taken off the cars' paint too: colours inverted), the GPU list (the lamps) not
-    bool dayOnly = g_ssFullDay && g_p[P_LAMP_DAY].v <= 0 && g_view != 24 && !g_weOn;
-    if (dayOnly && ((g_frame & 1) || (g_p[271].v < 0.5f && g_view != 39))) return;   // (by day only for CarCare / view 39)
+    bool dayOnly = g_ssFullDay && g_p[P_LAMP_DAY].v <= 0 && g_viewR != 24 && !g_weOn;
+    if (dayOnly && ((g_frame & 1) || (g_p[271].v < 0.5f && g_viewR != 39 && !TvOn()))) return;   // (dev.58l: or the traffic's paths)   // (by day only for CarCare / view 39)
     VsInfo* e = DrawVs(ctx);   // (1.65: asked once a draw)
     if (!e || !(e->carBits & 2) || (e->carBits & 5) || e->wSlot < 0 || !MainTarget(ctx)) return;
     if (!g_carMatBuf) {
@@ -425,6 +430,7 @@ static void CarsReadOne(ID3D11DeviceContext* ctx, int k)
         }
         memcpy(C.p, w + 12, 12); memcpy(C.x, w, 12); memcpy(C.z, w + 8, 12);
         C.seen = when; C.t = tw; ++C.age;
+        TvRecord(C, tw);   // (dev.58l: the traffic's paths)
     }
     for (int t = 0; t < g_carN; ++t)
         if (tw - g_car[t].t > (g_car[t].lit ? 60.0 : 4.0)) { g_car[t] = g_car[--g_carN]; --t; }   // out of view: a lit car is kept a minute

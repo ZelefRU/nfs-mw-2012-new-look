@@ -1343,7 +1343,7 @@ static void WeToggle()
     // the effects off while editing (the game runs faster), back as they were after
     if (g_weOn) { g_weWasEnabled = g_enabled; g_enabled = false; g_camKnown = false; }
     else g_enabled = g_weWasEnabled;
-    if (g_weOn && g_view == 24) g_view = 0;   // the lamp editor takes the same mouse
+    if (g_weOn && g_viewR == 24) g_view = 0;   // the lamp editor takes the same mouse
     g_weDrag = g_weHover = 0;
     if (!g_weOn) { WeSelClear(); g_wePartWant = false; g_wePickReq = 0; }
     WeMsg(g_weOn ? "WORLD EDITOR (effects off, Y: on): cross on an object, LMB (Ctrl+LMB / Ctrl+MMB: add more)" : "world editor closed (%d edits kept)", g_weN);
@@ -1457,7 +1457,7 @@ static bool WeKeys(bool shift, bool ctrl)
 static void WeUpdate(bool active)
 {
     if (!g_weOn) { if (g_weDrag) { g_weDrag = 0; WeTidy(); } return; }
-    if (!g_camKnown || !g_hwnd || g_view == 24) return;   // (the lamp editor has the mouse)
+    if (!g_camKnown || !g_hwnd || g_viewR == 24) return;   // (the lamp editor has the mouse)
     POINT ms;
     RECT rc;
     if (!GetCursorPos(&ms) || !GetClientRect(g_hwnd, &rc) || rc.right <= 0 || rc.bottom <= 0) return;
@@ -1710,7 +1710,8 @@ static void WeFrame()
 // at Present, over the picture: the selection's outline, hidden ones shown, the gizmo, the cross
 static void WeOverlay(IDXGISwapChain* sc, ID3D11DeviceContext* ctx)
 {
-    if (!g_weOn || !g_vsText || !WeEnsure()) return;
+    if (!g_vsText || !WeEnsure()) return;   // (dev.58z9: the traffic editor's too: its cross only, blue)
+    bool tr = !g_weOn;
     ID3D11Texture2D* bb = 0;
     if (FAILED(sc->GetBuffer(0, __uuidof(ID3D11Texture2D), (void**)&bb)) || !bb) return;
     if (bb != g_bbTex || !g_bbRtv) {
@@ -1727,7 +1728,7 @@ static void WeOverlay(IDXGISwapChain* sc, ID3D11DeviceContext* ctx)
     rect[0] = -1; rect[1] = 1; rect[2] = 2; rect[3] = 2;
     float W = (float)bd.Width, H = (float)bd.Height;
     info[0] = W; info[1] = H;
-    bool mask = g_weMask.t && g_weMaskFrame + 1 == g_frame;
+    bool mask = !tr && g_weMask.t && g_weMaskFrame + 1 == g_frame;
     if (mask) { D3D11_TEXTURE2D_DESC md; g_weMask.t->GetDesc(&md); info[2] = (float)md.Width; info[3] = (float)md.Height; }
     info2[1] = mask ? 1.0f : 0.0f;
     int n = 0;
@@ -1739,12 +1740,12 @@ static void WeOverlay(IDXGISwapChain* sc, ID3D11DeviceContext* ctx)
     };
     float px = W * 0.5f, py = H * 0.5f;   // the cross (the drag pointer while dragging)
     RECT rc;
-    if (g_weDrag && g_hwnd && GetClientRect(g_hwnd, &rc) && rc.right > 0 && rc.bottom > 0) { px = g_wePtrX / rc.right * W; py = g_wePtrY / rc.bottom * H; }
-    float cs = H * 0.012f;
-    add(px - cs, py, px + cs, py, 1, 0.25f, 0.2f, 1.5f);
-    add(px, py - cs, px, py + cs, 1, 0.25f, 0.2f, 1.5f);
+    if (!tr && g_weDrag && g_hwnd && GetClientRect(g_hwnd, &rc) && rc.right > 0 && rc.bottom > 0) { px = g_wePtrX / rc.right * W; py = g_wePtrY / rc.bottom * H; }
+    float cs = H * 0.012f, cr = tr ? 0.25f : 1, cg = tr ? 0.6f : 0.25f, cbl = tr ? 1 : 0.2f;
+    add(px - cs, py, px + cs, py, cr, cg, cbl, tr ? 2.0f : 1.5f);
+    add(px, py - cs, px, py + cs, cr, cg, cbl, tr ? 2.0f : 1.5f);
     float P[3], u0, v0;
-    if (g_camKnown && WeSetPivot(P)) {
+    if (!tr && g_camKnown && WeSetPivot(P)) {
         float len = GizmoLen(P);
         if (ProjectUV(P, &u0, &v0)) {
             static const float col[3][3] = { { 1, 0.25f, 0.2f }, { 0.35f, 1, 0.3f }, { 0.3f, 0.55f, 1 } };

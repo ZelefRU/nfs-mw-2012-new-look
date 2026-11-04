@@ -8,7 +8,7 @@ reflections, wet streets, volumetric clouds, street-lamp lights and haze, all tu
 
 [Русская версия](README.ru.md) · [Changelog](CHANGELOG.md) · [Known issues / TODO](TODO.md) · [Dev log](docs/DEVLOG.md)
 
-> Version **2.0.0** (formerly **NFSLight**). Work in progress: it runs and looks good on the author's PC; expect rough edges (see
+> Version **2.1.0** (formerly **NFSLight**). Work in progress: it runs and looks good on the author's PC; expect rough edges (see
 > [Known issues](#known-issues)).
 
 ## Features
@@ -35,6 +35,7 @@ reflections, wet streets, volumetric clouds, street-lamp lights and haze, all tu
 - A clear coat on car paint; paint finishes for the player's car (pearl, colour shift, candy, chrome, satin, matte).
 - Wet ground from a rain map seen from above (dry under roofs and bridges), small mirror puddles, big matte puddles,
   a "wetness" control from damp patches to standing water.
+- Puddles by the ground's texture (`NewLook_puddles.txt`), none on slopes, gathering in low ground (experimental).
 
 **Sky and air**
 - Volumetric clouds (after Guerrilla's Nubis) with their shadows on the city; presets from clear to storm.
@@ -53,14 +54,27 @@ reflections, wet streets, volumetric clouds, street-lamp lights and haze, all tu
 - Weather (rain by hand or by itself, weather kinds, falling rain, splashes, ripples, rain on the lens): in the menu's
   WEATHER section, **off** in the release while it is being finished.
 
+**Seasons**
+- Summer (the game as it is), autumn or winter (**Season** in the menu, summer by default).
+- Autumn: turned trees, dried lawns, fallen leaves heaped under the trees, leaves falling from the crowns, drifting
+  with the wind, thrown up by the car, whirls.
+- Winter: snow on the ground, roads and trees, smooth drifts, wheel ruts behind the car, snowfall.
+
+**With DroneCam** (a separate add-on)
+- [DroneCam](https://github.com/ZelefRU/nfs-mw-2012-drone-cam), a dynamic drone chase camera, is a mod of its own but
+  is built as an add-on to NewLook: with both installed its settings are in NewLook's menu (DRONE CAM group), and
+  NewLook draws its effects: the nitro look, a flash on hard hits, tail-light trails on nitro, tyre smoke, a nitro plate.
+
 **Tools**
 - An in-game menu: a simple view (14 sections, each on / off with its main settings) and an advanced one (every
-  setting, live, saved to `NewLook.ini`); quality presets Low / Medium / High / Ultra; 30+ debug views.
+  setting, live, saved to `NewLook.ini`); quality presets Low / Medium / High / Ultra; 30+ debug views; English or
+  Russian (**Language**).
 - A built-in benchmark (Ctrl+B, 2-3 min, day and night): each section's cost in ms and its share of the mod's cost,
   in the menu and in `scripts\NewLook_bench_report.txt`.
 - **World editor** (Ctrl+J): hide, move, turn, scale and copy the game's own objects; props can be baked into the
   game's track files (`worldtools/`), and the city can be edited in Blender (see `worldtools/README.md`).
 - A shader cache: the mod switches on at once after the first start.
+- Experimental, for modders: a view of the traffic's paths and lanes, a traffic lane editor (Ctrl+T).
 
 ## Requirements
 - Need for Speed: Most Wanted (2012), PC (tested: the Steam version, `NFS13.exe`).
@@ -102,6 +116,7 @@ the real system D3D11 / DXGI, not ReShade's proxy.
 - `NewLook.ini`: the settings.
 - `NewLook_lamps.txt`, `_zones`, `_lamp_presets`, `_lamp_templates`: the lamp map and zones.
 - `NewLook_carlights.txt`: light positions for traffic car models.
+- `NewLook_puddles.txt`: the puddles' character per ground texture.
 - Written by the mod: `NewLook.log` (send it with a bug report), `NewLook_bench_report.txt` (the benchmark),
   `NewLook_cache\` (compiled shaders), `NewLook_world.txt` (world editor edits).
 
@@ -109,7 +124,7 @@ the real system D3D11 / DXGI, not ReShade's proxy.
 See [TODO.md](TODO.md). The main ones: far buildings' shadows can still pop or come in ragged where the shadow
 cascades meet; night cost with many lamps; the weather and the grass are not finished (the grass ripples a little,
 sticks at the edges at times and now and then grows on kerbs); a paint finish, when on, can spread to traffic cars
-pressed against the player's car.
+pressed against the player's car; in winter the weather's rain stays rain, and there is no snow on roofs or cars yet.
 
 ## Building from source
 - Visual Studio 2022 Build Tools (x86, C++). `src\build.bat` builds `build\NewLook.asi` (one translation unit:

@@ -107,7 +107,7 @@ static bool RainEnsure()
     D3D11_BUFFER_DESC bd = {};
     bd.ByteWidth = 16; bd.Usage = D3D11_USAGE_DYNAMIC; bd.BindFlags = D3D11_BIND_CONSTANT_BUFFER; bd.CPUAccessFlags = D3D11_CPU_ACCESS_WRITE;
     g_dev->CreateBuffer(&bd, 0, &g_rainShiftCb);
-    bd.ByteWidth = 896;   // (1.47: + RN3; 1.49: + RN4; 1.59: + RP: the player's car a frame ago)
+    bd.ByteWidth = 912;   // (1.47: + RN3; 1.49: + RN4; 1.59: + RP: the player's car a frame ago; 2.1.0: + RN5)
     if (!g_rainCb) g_dev->CreateBuffer(&bd, 0, &g_rainCb);   // (1.98c: may be made already: RainFrame)
     Log("rain map: %d^2, %.0f m around the camera (kept: whatever the sun cascade ever had)", kRainRes, kRainHalf * 2);
     return true;
@@ -424,7 +424,7 @@ static void RainFrame(ID3D11DeviceContext* ctx)
     // cars' paint, colours inverted; the player's car's drops, shading, history: none)
     if (!g_rainCb && g_dev) {
         D3D11_BUFFER_DESC bd = {};
-        bd.ByteWidth = 896; bd.Usage = D3D11_USAGE_DYNAMIC; bd.BindFlags = D3D11_BIND_CONSTANT_BUFFER; bd.CPUAccessFlags = D3D11_CPU_ACCESS_WRITE;
+        bd.ByteWidth = 912; bd.Usage = D3D11_USAGE_DYNAMIC; bd.BindFlags = D3D11_BIND_CONSTANT_BUFFER; bd.CPUAccessFlags = D3D11_CPU_ACCESS_WRITE;
         static bool told;
         if (FAILED(g_dev->CreateBuffer(&bd, 0, &g_rainCb))) g_rainCb = 0;
         else if (!told) { told = true; Log("rain constants made (the cars for the shaders)"); }
@@ -626,7 +626,7 @@ static void RainFrame(ID3D11DeviceContext* ctx)
             if (ms > g_playerCpuRb) g_playerCpuRb = ms;
         }
         if (g_playerSeen && g_playerGpuFrame != g_frame + 1) ++g_playerNoGpu;
-        float c[224] = {};
+        float c[228] = {};
         c[0] = g_rainC[0]; c[1] = g_rainC[1]; c[2] = kRainHalf; c[3] = g_rainC[2];
         c[4] = kRainRange; c[5] = g_rainCur >= 0 ? 1.0f : 0.0f;
         int n = 0;
@@ -667,10 +667,10 @@ static void RainFrame(ID3D11DeviceContext* ctx)
         }
         static bool used[kCars];
         memset(used, 0, sizeof(used));
-        if (g_p[P_TRAFFIC].v > 0) CarsRead(ctx);   // 1.98c: by day too (it was read only with the lamps: the traffic's places stale, no boxes)
+        if (g_p[P_TRAFFIC].v > 0 || TvOn()) CarsRead(ctx);   // 1.98c: by day too (it was read only with the lamps: the traffic's places stale, no boxes)
         while (n < 16) {
             int best = -1;
-            float bd = 80.0f * 80.0f;
+            float bd = 300.0f * 300.0f;
             for (int t = 0; t < g_carN; ++t) {
                 if (used[t] || g_frame - g_car[t].seen > 10) continue;
                 float d2 = g_camKnown ? Dist2(g_car[t].p, g_cam[3]) : 0;
@@ -683,13 +683,24 @@ static void RainFrame(ID3D11DeviceContext* ctx)
             ++n;
         }
         c[6] = (float)n;
+        {   // dev.58l: how many cars the shaders know (the leaves on the traffic, the user)
+            static DWORD said; if (GetTickCount() - said > 10000) { said = GetTickCount();
+                int seen = 0; for (int t = 0; t < g_carN; ++t) if (g_frame - g_car[t].seen <= 10) ++seen;
+                Log("car boxes for the shaders: %d (player %d), traffic followed %d, seen lately %d", n, c[211] > 0.5f ? 1 : 0, g_carN, seen); }
+        }
         c[8] = g_p[P_SSR + 1].v; c[9] = g_p[111].v; c[10] = g_p[112].v; c[11] = g_p[P_NOISE + 6].v;   // wetness, dry gloss kept, puddles, wet gloss (1.43)
         c[7] = kRainHalf * 2 / kRainRes;
         c[204] = g_p[P_PUDDLE_BIG].v; c[205] = g_p[P_PUDDLE_BIG + 1].v; c[206] = g_p[P_PUDDLE_BIG + 2].v;   // 1.47: big matte puddles (RN3)
         c[207] = g_p[P_PUDDLE_BIG + 4].v;   // 1.48: the water in them
         c[208] = g_p[P_PUDDLE_BIG + 5].v; c[209] = g_p[P_PUDDLE_BIG + 6].v; c[210] = g_p[P_PUDDLE_BIG + 7].v;   // 1.49: the small ones (RN4)
+        {   // 2.1.0 (RN5): puddles only on the flat (full up to the slope, none from twice it; 0: any), and the low ground
+            float a = g_p[P_PUD_SLOPE].v * 3.14159265f / 180;
+            c[224] = a > 0 ? cosf(a * 2) : -3.0f; c[225] = a > 0 ? cosf(a) : -2.0f;
+            c[226] = g_p[P_PUD_LOW].v;
+            c[227] = g_p[P_PUD_RIM].v;   // (dev.17: the soaked ground round a puddle)
+        }
         D3D11_MAPPED_SUBRESOURCE m;
-        if (SUCCEEDED(ctx->Map(g_rainCb, 0, D3D11_MAP_WRITE_DISCARD, 0, &m))) { memcpy(m.pData, c, 896); ctx->Unmap(g_rainCb, 0); }
+        if (SUCCEEDED(ctx->Map(g_rainCb, 0, D3D11_MAP_WRITE_DISCARD, 0, &m))) { memcpy(m.pData, c, 912); ctx->Unmap(g_rainCb, 0); }
     }
 }
 // the constants (b13) and the map (t51), bound where wetness is used
@@ -702,4 +713,119 @@ static void RainBind(ID3D11DeviceContext* ctx)
     ctx->PSSetShaderResources(51, 1, &v);
     ID3D11ShaderResourceView* pm = g_playerGpuFrame == g_frame + 1 ? g_playerGpuSrv : 0;   // 1.78: t77
     ctx->PSSetShaderResources(77, 1, &pm);
+}
+
+// 2.1.0 dev.21: what the camera sees from below put into the map too ("puddles and wetness under a bridge sometimes",
+// the user: a bridge or a roof not yet in the map, or never in the sun cascade, stayed open to the rain): the main
+// view's pixels (every 4th each way, its corner turning over 16 frames) whose G-buffer normal faces down and which are
+// over 1.2 m above the camera (no car's underside), placed by this frame's camera record, drawn as points into the map
+// with the depth's less (the highest kept). In the air pass (the camera record made).
+static const char* kRainCeilSrc = R"HLSL(
+cbuffer C : register(b0) { float4 SC, MP, EY; };
+// SC: the screen w, h, 1/w, 1/h | MP: the map's centre x, z, 1 / half size, top | EY: 1 / range, the splat's corner (x + 4 y), -, -
+Texture2D<float> tDepth : register(t0);
+Texture2D<float4> tNrm : register(t1);
+Texture2D<float4> tCam : register(t2);
+float4 vsCeil(uint id : SV_VertexID) : SV_Position
+{
+    float4 o = float4(-2, -2, 0.5, 1);
+    uint w4 = ((uint)SC.x + 3) >> 2, cs = (uint)EY.y;
+    int2 px = int2(id % w4, id / w4) * 4 + int2(cs & 3, cs >> 2);
+    if (any(px >= (int2)SC.xy)) return o;
+    float z = tDepth.Load(int3(px, 0));
+    if (z >= 0.99999) return o;
+    float3 n = tNrm.Load(int3(px, 0)).xyz * 2 - 1;
+    if (n.y > -0.55 * length(n)) return o;   // (facing down)
+    float2 uv = (px + 0.5) * SC.zw;
+    float4 t = tCam.Load(int3(0, 0, 0)) + tCam.Load(int3(1, 0, 0)) * uv.x + tCam.Load(int3(2, 0, 0)) * uv.y;
+    float dd = z - t.w;
+    if (abs(dd) < 1e-9) return o;
+    float3 eye = tCam.Load(int3(3, 0, 0)).xyz, p = t.xyz / dd + eye;
+    if (p.y < eye.y + 1.2 || p.y > eye.y + 80) return o;
+    float2 c = (p.xz - MP.xy) * MP.z;
+    float d = (MP.w - p.y) * EY.x;
+    if (any(abs(c) >= 1) || d <= 0 || d >= 1) return o;
+    return float4(c, d, 1);
+}
+)HLSL";
+static ID3D11VertexShader* g_rainCeilVs;
+static ID3D11Buffer* g_rainCeilCb;
+static ID3D11DepthStencilState* g_rainDsLess;
+static bool g_rainCeilFailed;
+static void RainCeil(ID3D11DeviceContext* ctx, int cur, ID3D11ShaderResourceView* depth)
+{
+    if (g_p[P_SSR + 1].v <= 0 || g_rainCur < 0 || !g_rainRs || !depth || !g_air.normal || g_camFrame[cur] != g_frame + 1) return;
+    if (!g_rainCeilVs || !g_rainCeilCb || !g_rainDsLess) {
+        if (g_rainCeilFailed || !g_compile) return;
+        g_rainCeilFailed = true;   // (once)
+        ID3DBlob *code = 0, *err = 0;
+        if (SUCCEEDED(g_compile(kRainCeilSrc, strlen(kRainCeilSrc), "rainceil", 0, 0, "vsCeil", "vs_4_0", D3DCOMPILE_OPTIMIZATION_LEVEL3, 0, &code, &err))) {
+            g_dev->CreateVertexShader(code->GetBufferPointer(), code->GetBufferSize(), 0, &g_rainCeilVs);
+            code->Release();
+        } else if (err) { Log("rain map: the ceilings' shader did not compile: %s", (const char*)err->GetBufferPointer()); err->Release(); }
+        D3D11_BUFFER_DESC bd = {};
+        bd.ByteWidth = 48; bd.Usage = D3D11_USAGE_DYNAMIC; bd.BindFlags = D3D11_BIND_CONSTANT_BUFFER; bd.CPUAccessFlags = D3D11_CPU_ACCESS_WRITE;
+        g_dev->CreateBuffer(&bd, 0, &g_rainCeilCb);
+        D3D11_DEPTH_STENCIL_DESC dd = {};
+        dd.DepthEnable = TRUE; dd.DepthWriteMask = D3D11_DEPTH_WRITE_MASK_ALL; dd.DepthFunc = D3D11_COMPARISON_LESS;
+        g_dev->CreateDepthStencilState(&dd, &g_rainDsLess);
+        if (!g_rainCeilVs || !g_rainCeilCb || !g_rainDsLess) { Log("rain map: no ceilings from the view (its parts not made)"); return; }
+        g_rainCeilFailed = false;
+        Log("rain map: the ceilings seen from below added (the view's normals facing down, over the camera)");
+    }
+    ID3D11Resource* r = 0;
+    depth->GetResource(&r);
+    D3D11_TEXTURE2D_DESC td = {};
+    if (r) { ((ID3D11Texture2D*)r)->GetDesc(&td); r->Release(); }
+    if (!td.Width || !td.Height) return;
+    float cb[12] = { (float)td.Width, (float)td.Height, 1.0f / td.Width, 1.0f / td.Height, g_rainC[0], g_rainC[1], 1 / kRainHalf, g_rainC[2],
+                     1 / kRainRange, (float)(g_frame & 15), 0, 0 };
+    D3D11_MAPPED_SUBRESOURCE m;
+    if (FAILED(ctx->Map(g_rainCeilCb, 0, D3D11_MAP_WRITE_DISCARD, 0, &m))) return;
+    memcpy(m.pData, cb, sizeof(cb));
+    ctx->Unmap(g_rainCeilCb, 0);
+    // save
+    ID3D11RenderTargetView* sRtv[8] = {}; ID3D11DepthStencilView* sDsv = 0; ctx->OMGetRenderTargets(8, sRtv, &sDsv);
+    D3D11_VIEWPORT sVp[16]; UINT nVp = 16; ctx->RSGetViewports(&nVp, sVp);
+    ID3D11VertexShader* sVs = 0; ctx->VSGetShader(&sVs, 0, 0);
+    ID3D11GeometryShader* sGs = 0; ctx->GSGetShader(&sGs, 0, 0);
+    ID3D11PixelShader* sPs = 0; ctx->PSGetShader(&sPs, 0, 0);
+    ID3D11InputLayout* sIl = 0; ctx->IAGetInputLayout(&sIl);
+    D3D11_PRIMITIVE_TOPOLOGY sTop; ctx->IAGetPrimitiveTopology(&sTop);
+    ID3D11DepthStencilState* sDs = 0; UINT sRef = 0; ctx->OMGetDepthStencilState(&sDs, &sRef);
+    ID3D11RasterizerState* sRs = 0; ctx->RSGetState(&sRs);
+    ID3D11ShaderResourceView* sVsrv[3] = {}; ctx->VSGetShaderResources(0, 3, sVsrv);
+    ID3D11ShaderResourceView* sMap[2] = {}; ctx->PSGetShaderResources(51, 1, &sMap[0]); ctx->VSGetShaderResources(51, 1, &sMap[1]);
+    ID3D11Buffer* sCb = 0; ctx->VSGetConstantBuffers(0, 1, &sCb);
+    // ours (the map's view off both stages while it is the target)
+    ID3D11ShaderResourceView* no = 0;
+    ctx->PSSetShaderResources(51, 1, &no); ctx->VSSetShaderResources(51, 1, &no);
+    ctx->OMSetRenderTargets(0, 0, g_rainDsv[g_rainCur]);
+    D3D11_VIEWPORT v = { 0, 0, (float)kRainRes, (float)kRainRes, 0, 1 };
+    ctx->RSSetViewports(1, &v);
+    ctx->RSSetState(g_rainRs);
+    ctx->OMSetDepthStencilState(g_rainDsLess, 0);
+    ctx->IASetInputLayout(0);
+    ctx->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_POINTLIST);
+    ctx->VSSetShader(g_rainCeilVs, 0, 0);
+    ctx->GSSetShader(0, 0, 0);
+    oPSSetShader(ctx, 0, 0, 0);
+    ctx->VSSetConstantBuffers(0, 1, &g_rainCeilCb);
+    ID3D11ShaderResourceView* in[3] = { depth, g_air.normal, g_camRec[cur].srv };
+    ctx->VSSetShaderResources(0, 3, in);
+    oDraw(ctx, ((td.Width + 3) / 4) * ((td.Height + 3) / 4), 0);
+    ID3D11ShaderResourceView* none[3] = {};
+    ctx->VSSetShaderResources(0, 3, none);
+    // back
+    ctx->OMSetRenderTargets(8, sRtv, sDsv);
+    ctx->RSSetViewports(nVp, sVp);
+    ctx->VSSetShader(sVs, 0, 0); ctx->GSSetShader(sGs, 0, 0); oPSSetShader(ctx, sPs, 0, 0);
+    ctx->IASetInputLayout(sIl); ctx->IASetPrimitiveTopology(sTop);
+    ctx->OMSetDepthStencilState(sDs, sRef); ctx->RSSetState(sRs);
+    ctx->VSSetShaderResources(0, 3, sVsrv);
+    ctx->PSSetShaderResources(51, 1, &sMap[0]); ctx->VSSetShaderResources(51, 1, &sMap[1]);
+    ctx->VSSetConstantBuffers(0, 1, &sCb);
+    IUnknown* rel[] = { sDsv, sVs, sGs, sPs, sIl, sDs, sRs, sVsrv[0], sVsrv[1], sVsrv[2], sMap[0], sMap[1], sCb };
+    for (int k = 0; k < (int)(sizeof(rel) / sizeof(rel[0])); ++k) if (rel[k]) rel[k]->Release();
+    for (int k = 0; k < 8; ++k) if (sRtv[k]) sRtv[k]->Release();
 }

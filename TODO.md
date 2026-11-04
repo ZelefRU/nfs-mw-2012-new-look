@@ -3,6 +3,19 @@
 Rule: features first, polish later. (check) = done, not yet seen in game.
 
 ## Fixes to come back to
+- (2026-11-02, the user, 2.1.0-dev.23e, shots 617/618) **Winter: the brick paving still bare by brick** (617): whole
+  dark bricks with no snow, sharp brick-shaped holes, so the paving mark (SeasonTexPave, kSnPaveTex 36bf258e016c1209 /
+  4c79e30366d529d9, pick 001) did not take there. Check: other tiling hashes on this paving (Shift+X it again), the
+  texture in a slot past 7, the draw not Immediate / not MainTarget, or the bricks a decal (f8ce502cc364eff0) drawn
+  over with its own depth (then the mask depth does not match). Maybe tell paving by the albedo's brick-red hue too.
+- (same) **Winter: no snow on the big cable bridge** (618, I92 South): the deck bare all along. Suspects: RainOpen
+  (the rain map sees the cables / pylons as a roof), the deck taken as underwater (tWater), or road only (SN7.x).
+  Check with the debug view what kills S there.
+- (2026-11-02, the user, 2.1.0-dev.21) **Reflections: no road in the road** (SsrNoGraze, 305) fixes the road seen
+  reflected in the road, but brings bright reflections where there should be none. Off by default from dev.22; to
+  rework (which rays it cuts: the grazing test too wide? a confidence instead of a hard cut).
+- (2026-11-01, the user) The windscreen from inside (the cockpit / bumper view): its reflection shows what is under
+  the car, hugely magnified. Our reflections on the car's glass from below (carrain.inc's glass, or SSR on the glass)?
 - **Black dots in strong reflections** (car tail lights / lamp glass, sun on wet ground): not gone after 1.69 (dark
   floor) and 1.70 (3x3 median). Next idea: no ray-marched reflections on lamp glass and other small bumpy car parts
   (the sky probe only), or a confidence from how far the ray's hit is from its neighbours'.
@@ -98,6 +111,18 @@ Rule: features first, polish later. (check) = done, not yet seen in game.
 - Not yet tried in game: copies (Ctrl+D) and worldtools/bake.bat.
 
 ## Optimisation (1.96 started it; the priority now)
+- 2.0.0 profile (2026-11-01, 5120x1440, RTX 3080, the user's settings above Ultra): the game 7.7 ms, NewLook day
+  15.9 (ours 13.6: half-res pass 3.0 = sky occl. 1.4 + bounce 0.9 + AO 0.3; reflections 2.5 rays + 0.9 apply; sun
+  pass 2.3; grass 1.6; shadow mask 1.0; air 0.8; grading 0.7), night 18.5 (lamps 5.5 of it, bounce 2.2). The user:
+  120 -> 30-40 FPS is still too much. Plan, by gain:
+  1. A pixel budget: past ~3.7 MP (1440p) our internal targets do not grow with the screen: the half-res pass,
+     reflections' rays and the air at a capped size (5120x1440 -> about 2560x1440's), with the depth-aware upsample.
+     ~3-4 ms there. A menu row "our effects' resolution" (auto / 100 / 75 / 50 %).
+  2. Sky occlusion and bounce over 2 frames (half of the pixels each, the camera record's reprojection): ~1.2 ms.
+  3. Reflections: rays for half of the pixels a frame (checkerboard) + the TAA there already: ~1.2 ms.
+  4. The sun pass leaner: the slow terms (bounce fetch, relief's sky part) from the half-res pass: ~1 ms.
+  5. Lamps at night: screen-space shadows with fewer steps far away (1.9 ms now).
+  6. Ship Quality High rather than custom (the user's SsrRay 380, ShadowDistance 810 are above Ultra).
 - 1.98b plan (user, 2026-10-26; target -40..50 % of NewLook: day ~16 -> 8-10 ms, night ~25 -> 12-15 ms at 5120x1440):
   1. (1.98b, check) the pass profile: Ctrl+Shift+B, by day and at night; the user sends scripts\NewLook_profile.txt.
   2. The lighting split: the smooth terms at half size, a lean full-size pass.

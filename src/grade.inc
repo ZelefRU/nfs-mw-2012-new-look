@@ -53,7 +53,7 @@ static bool GradeEnsure(UINT w, UINT h, DXGI_FORMAT texFmt, DXGI_FORMAT viewFmt)
     if (FAILED(g_dev->CreateShaderResourceView(g_gradeTex, &sv, &g_gradeSrv))) { Log("look: copy view failed"); g_gradeTex->Release(); g_gradeTex = 0; return false; }
     if (!g_cbGrade) {
         D3D11_BUFFER_DESC bd = {};
-        bd.ByteWidth = 96; bd.Usage = D3D11_USAGE_DYNAMIC; bd.BindFlags = D3D11_BIND_CONSTANT_BUFFER; bd.CPUAccessFlags = D3D11_CPU_ACCESS_WRITE;
+        bd.ByteWidth = 128; bd.Usage = D3D11_USAGE_DYNAMIC; bd.BindFlags = D3D11_BIND_CONSTANT_BUFFER; bd.CPUAccessFlags = D3D11_CPU_ACCESS_WRITE;
         if (FAILED(g_dev->CreateBuffer(&bd, 0, &g_cbGrade))) return false;
     }
     g_gradeW = w; g_gradeH = h; g_gradeFmt = viewFmt;
@@ -86,10 +86,51 @@ static void LookApplyPreset(int k)
     sprintf(g_lampMsg, "look: preset \"%s\"", kLookPresets[k].name);
 }
 
+static bool g_dcFx2;
+// dev.27: the nitro look from DroneCam (version.dll, DroneCam_GetState): blue and colour gone, 0..1. Its counter
+// stops (no camera updates: a menu, DroneCam off): faded out here
+struct DcFxState { float nitro, speed, accel, drift, burn, brake, fxBlue, fxDesat; unsigned long fxTick; float fxContrast, fxVignette, fxFlash; };   // (dev.32: + a hit's flash)   // (dev.28: + contrast, edges)
+static bool g_dcFx3;
+static void NitroFx(float& blue, float& desat, float& con, float& vig, float& flash)
+{
+    typedef const DcFxState* (__stdcall* GetFn)();
+    static GetFn get; static bool tried;
+    static unsigned long lastTick; static DWORD lastChange; static float b, d, k, v, fl;
+    if (!tried) {
+        tried = true; HMODULE m = GetModuleHandleA("version.dll");
+        if (m) get = (GetFn)GetProcAddress(m, "DroneCam_GetState");
+        // the newer struct (0.35+): it has the contrast / edges key in its ini
+        float t;
+        typedef int(__cdecl* GetPFn)(const char*, float*);
+        GetPFn gp = m ? (GetPFn)GetProcAddress(m, "DroneCam_GetParam") : 0;
+        g_dcFx2 = gp && gp("NitroFxVignette", &t);
+        g_dcFx3 = gp && gp("ImpactFlash", &t);   // (0.39+: the flash)
+    }
+    const DcFxState* st = get ? get() : 0;
+    DWORD now = GetTickCount();
+    bool live = false;
+    __try {
+        if (st) {
+            if (st->fxTick != lastTick) { lastTick = st->fxTick; lastChange = now; }
+            live = now - lastChange < 300 && st->fxBlue == st->fxBlue && st->fxDesat == st->fxDesat;
+            if (live) { b = st->fxBlue; d = st->fxDesat; }
+            // (DroneCam 0.34 had no contrast / edges: its struct ends at the counter; 0.35 sets the version.dll's fields)
+            if (live) { fl = g_dcFx3 ? st->fxFlash : 0; if (!(fl == fl)) fl = 0; }
+            if (live) { k = g_dcFx2 ? st->fxContrast : 0; v = g_dcFx2 ? st->fxVignette : 0; if (!(k == k)) k = 0; if (!(v == v)) v = 0; }
+        }
+    } __except (EXCEPTION_EXECUTE_HANDLER) { get = 0; }
+    if (!live) { b *= 0.9f; d *= 0.9f; k *= 0.9f; v *= 0.9f; fl *= 0.8f; if (fl < 1e-3f) fl = 0; if (b < 1e-3f) b = 0; if (d < 1e-3f) d = 0; if (k < 1e-3f) k = 0; if (v < 1e-3f) v = 0; }
+    blue = b < 0 ? 0 : b > 1 ? 1 : b; desat = d < 0 ? 0 : d > 1 ? 1 : d;
+    con = k < 0 ? 0 : k > 1 ? 1 : k; vig = v < 0 ? 0 : v > 1 ? 1 : v; flash = fl < 0 ? 0 : fl > 1 ? 1 : fl;
+}
+
 // right after the game's final post pass drew
 static void GradePass(ID3D11DeviceContext* ctx)
 {
-    if (!g_psGrade || !g_vsText || !g_cbText || g_p[P_LOOK].v < 0.5f || g_gradeFrame == g_frame + 1) return;
+    float fxB = 0, fxD = 0, fxC = 0, fxV = 0, fxF = 0;
+    NitroFx(fxB, fxD, fxC, fxV, fxF);
+    bool look = g_p[P_LOOK].v > 0.5f, fx = fxB > 0 || fxD > 0 || fxC > 0 || fxV > 0 || fxF > 0;   // (dev.27: with the look off, the nitro look alone)
+    if (!g_psGrade || !g_vsText || !g_cbText || !(look || fx) || g_gradeFrame == g_frame + 1) return;
     ID3D11RenderTargetView* rtv = 0;
     ctx->OMGetRenderTargets(1, &rtv, 0);
     if (!rtv) return;
@@ -110,14 +151,20 @@ static void GradePass(ID3D11DeviceContext* ctx)
         g_gradeLastTarget = res;
         ctx->CopySubresourceRegion(g_gradeTex, 0, 0, 0, 0, res, rd.Texture2D.MipSlice, 0);
         ctx->GenerateMips(g_gradeSrv);
-        float gc[24] = {
+        float gc[32] = {
             g_p[P_LOOK + 1].v + g_p[P_NIGHT_EV].v * g_nightF, g_p[P_LOOK + 2].v, g_p[P_LOOK + 5].v, g_p[P_LOOK + 6].v,   // exposure (+ the night's), contrast, saturation, vibrance
             g_p[P_LOOK + 3].v, g_p[P_LOOK + 4].v, g_p[P_LOOK + 7].v, g_p[P_LOOK + 8].v,       // shadows, highlights, temperature, tint
             g_p[P_LOOK + 9].v, g_p[P_LOOK + 10].v, g_p[P_LOOK + 11].v, g_p[P_LOOK + 12].v,   // clarity, dehaze, sharpen, vignette
             g_p[P_LOOK + 13].v, log2f(td.Width / 48.0f), 1.0f / td.Width, 1.0f / td.Height,  // split toning, local average mip, texel
-            g_view == 1 ? 1.0f : 0.0f, (float)(g_frame & 63), g_p[P_LOOK + 14].v, g_p[P_LOOK + 15].v,   // split screen, frame, bloom, grain
+            g_viewR == 1 ? 1.0f : 0.0f, (float)(g_frame & 63), g_p[P_LOOK + 14].v, g_p[P_LOOK + 15].v,   // split screen, frame, bloom, grain
             g_p[P_LOOK_X].v, g_p[P_LOOK_X + 1].v, g_p[P_LOOK_X + 2].v,
-            g_p[195].v > 0.5f ? 1 + g_p[196].v : 0.0f };   // 1.68: our anti-aliasing (FXAA), its softness                              // film curve, reds, highlight desaturation
+            g_p[195].v > 0.5f ? 1 + g_p[196].v : 0.0f,
+            fxB, fxD, fxC, fxV,
+            fxF, 0.0f, 0.0f, 0.0f };   // dev.32: a hit's flash (DroneCam 0.39)   // dev.27: the nitro look (dev.28: + contrast, darker edges)
+        if (!look) {   // the look off: everything neutral but the nitro look
+            static const float kNeutral[24] = { 0, 1, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0 };
+            for (int i = 0; i < 24; ++i) if (i != 13 && i != 14 && i != 15 && i != 17) gc[i] = kNeutral[i];
+        }   // 1.68: our anti-aliasing (FXAA), its softness                              // film curve, reds, highlight desaturation
         D3D11_MAPPED_SUBRESOURCE m;
         if (SUCCEEDED(ctx->Map(g_cbGrade, 0, D3D11_MAP_WRITE_DISCARD, 0, &m))) { memcpy(m.pData, gc, sizeof(gc)); ctx->Unmap(g_cbGrade, 0); }
         float rect[4] = { -1, 1, 2, 2 };

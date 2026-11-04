@@ -3935,3 +3935,598 @@ Waiting for the user's screenshots of the current glitches.
 - The new defaults (the user's values) are above Ultra in the costly ones: ShadowDistance 810 (Ultra 450),
   ReflectionScale 100, SsrRay 380 (Ultra 250), BounceLight 4, ShadowFarBudget 400. Asked the user whether to ship
   Quality High instead.
+
+## 2.1.0-dev.1 (2026-11-01): the checkerboard: the half-res pass and the reflections' rays over 2 frames
+- The user (5120x1440, 120 -> 30-40 FPS) chose plan items 2 and 3 (TODO: Optimisation). Both passes drawn into a
+  target half as wide: each texel is the left or the right one of its 2 pixels by the pair of rows and the frame
+  (CbOff: ((y >> 1) + frame) & 1; pairs of rows so a 2x2 quad moves alike and the derivatives stay exact). CbMove
+  shifts t0 / t1 / pos onto that pixel (by ddx x (off - 0.5) / 2); Size is the narrow target's, so ProjSetup's
+  pixel offsets, SceneDist and the uv maths hold unchanged. CbPix: the full-width pixel for the noise (Ign) and
+  ScreenGI's 4x4 pattern.
+- PS_CbFill (new, t94..t96, P39.y the narrow width) puts them back at full width into the old targets (g_hrt[0..1];
+  g_ssrRT[0], g_ssrAux, g_ssrHit): this frame's pixels as drawn, the others from the left / right neighbours (both
+  drawn): averaged where both are this surface (distance within 3 % + 0.1 m), else the nearer; the 2nd / 3rd
+  targets from the picked one (the hits' packed w is not averaged). The blurs' history (AO 85 %, bounce, the
+  reflections' 90 %) settles them; nothing after them changed.
+- New: HalfChecker (292, AO section, "AO, sky occl., bounce: 2 frames") and SsrChecker (293, REFLECTIONS, "Reflections:
+  rays over 2 frames"), both on; green dots; in the pass profile (Ctrl+Shift+B) as A / B tests. LightCB + P39.
+- Expected at 5120x1440: half-res pass 3.0 -> ~1.6 ms, rays 2.5 -> ~1.4 ms. To check: shimmer on sharp mirrors and
+  at edges while moving (the filled pixels are a neighbour's for a frame), the history after a cut.
+
+## 2.1.0-dev.2 (2026-11-01): the half-res pass by samples, not pixels; the rays' filled pixels from the history
+- The user (dev.1, now at 2560x1440, ~75 FPS by day): strong stair-steps in the reflections (the car's deck, the road
+  markings by the car), stripes crawling on the walls from the shadows, no FPS difference seen. The log: half-res
+  1.3-1.8 ms, reflections 0.8-1.15 at 2560x1440: some saving, less than hoped.
+- The stripes: PS_ABlur keeps a history for AO / sky occlusion (x) only; the contact shadows (z) and shafts (y) took
+  the drawn half and the copied half in turn every frame. The half-res pass is back on every pixel; HalfChecker (292,
+  "Sky occl., bounce: over 2 frames") now halves their samples instead (P39.z): SkyVis 2 opposite directions of its
+  4 a frame (the other 2 the next), ScreenGI the even / odd of its 8. Their blurs' history adds them up.
+- The rays (SsrChecker) keep the checkerboard; PS_CbFill marks a filled pixel (its ray length -1 - it, R16G16F) and
+  PS_SSRBlur takes the history whole there (clipped to the neighbourhood) when it fits, the neighbour's copy only
+  when there is none. A sharp hit between two of the same surface: their places' middle.
+- TODO: the windscreen seen from inside reflects what is under the car, hugely magnified (the user).
+
+## 2.1.0-dev.3 (2026-11-01): the rays' checkerboard off by default
+- The user's pass profile (dev.2, 2560x1440, RTX 3080): the game 6.1 ms, NewLook 7.1 by day / 7.7 at night.
+  "Sky occl., bounce over 2 frames" saves 0.43 ms by day / 0.29 at night (no artefacts reported: kept on).
+  "Reflections: rays over 2 frames" saves 0.21 / 0.37, and the stair-steps stay along the reflections' edges (a car's
+  sill in a puddle: the filled pixels there have no fitting history and take a neighbour's): SsrChecker 0 by default,
+  kept as an option.
+- The profile's biggest now (by day): grass 1.29 (on in the user's ini), our sun pass 1.21, clouds 1.00 ("no cloud
+  march" saves 0.88), reflections 1.89 in all, half-res pass 0.80, sun shadow mask 0.56.
+
+## 2.1.0-dev.4 (2026-11-01): the clouds' march over 2 frames (SkyCloudHalf, 294)
+- The user: go on with the clouds (1.0 ms by day at 2560x1440, SkyCloudRes 80 %). How they ran: the march at half the
+  cloud picture's size each frame (one quarter-size pixel of each 2x2 in turn, SK7.yz), the resolve without history
+  since 1.98j (with it they shook and the buildings' edges smeared up into them).
+- Now (SK11.w): the march drawn into half its width, each texel the left or the right march pixel of its pair by the
+  pair of rows and the frame (CloudOff; the dome point moved along ddx as CbMove), no 2x2 turn with it (SK7.yz 0.5).
+  resolveHalf: this frame's marched pixels round it (4 x 2, a tent 2 wide along the rows) give the picture; the last
+  picture where this direction was (reprojected at the clouds' base, as before) half of it, held within those
+  pixels' range (+10 %). Next to the city (a hidden march pixel round it) this frame's alone (no smearing there).
+  cs->hist kept on for the main view with it.
+- sky.inc's kCloudCommon split into three literals (MSVC's 16 KB limit: C2026).
+- Menu: SKY & CLOUDS, after the cloud resolution; green dot; in the pass profile as an A / B test.
+- User (dev.4): a slight loss in the clouds' quality, acceptable; 82 -> 86 FPS looking at the clouds, hardly any
+  difference in normal play. Kept on by default.
+
+## 2.1.0-dev.5 (2026-11-01): the sun pass, a lean shader
+
+- PS_Sun was 78 temp registers (~10440 slots, fxc ps_4_0): the debug views (mode = L2.w) and the lamp code kept every
+  value live. New compile-time variants (SUN_LEAN macro, kShList gets an int lean; g_psSunLean[2][4]):
+  SUN_LEAN 1 = mode forced 0 (69 regs, ~9530 slots); SUN_LEAN 2 = also no lamp block (lampAll/LampShade/LampOne/GlowAt)
+  (45 regs, ~7490 slots). Chosen in the sun pass when g_view == 0 and SunLean (295, on): variant 2 when cb.P8[0] == 0
+  (no lamp pass this frame: by day), else 1. Captures (shots) keep g_psSun[0]. Menu: AO section after 292 (green dot);
+  pass profile A/B "sun pass: lean shader (off: costs)". Same picture expected; to measure: day and night profile.
+
+The user (dev.5): FPS did not change at all (the sun pass is fetch-bound, not register-bound).
+
+## 2.1.0-dev.6 (2026-11-01): three cuts from the dev.2 QHD profile
+
+- AirMerge (296): PS_SSRApply and PS_Air bodies made functions (SsrApplyAt, AirAt); PS_SSRAir draws both in the
+  reflections' dual-source pass: c = air.rgb + refl.c * air.a, k = refl.k * air.a (one frame read/write less).
+  Only g_view 0 with reflections on; the glow check (P10.y / t41) moved before the reflections.
+- SunMaskHalf (297): SunMaskAt(..., par): PS_SunMask takes the even/odd 8 of the 16 Vogel taps (caster search and
+  the penumbra disk) by frame (P39.w & 1); PS_SunTemporal averages them. PS_SunUp's full-size fallback keeps 16.
+- ReliefSky2 (298): relief's sky part 2 opposite directions turned over half a circle (P39.w & 2), was 4 over a quarter.
+  (Moving it to the half-res pass rejected: its detail is 1-2 pixels.)
+- All three in the AO section after 295, green dots, A/B entries in the pass profile.
+
+dev.6 profile (the user: 81-82 FPS at QHD, was ~75): AirMerge saves 0.30 ms of the frame by day and night;
+ReliefSky2 0.14 day / 0.26 night; SunMaskHalf ~0 in the frame (the mask pass itself -0.08: the taps are not its
+cost): its default set to 0 in the source (next build).
+
+## 2.1.0-dev.7 (2026-11-01): reflections, two cuts (the user: reflections off = 80 -> 90 FPS)
+
+- SsrEarlyOut (299, P39.w & 4): SsrNone() before Wetness in PS_SSR and PS_SSRApply: not a floor (or no wet weather),
+  no dry gloss with a real specular colour, no paint -> as the late "nothing reflects" return (exact; debug views not).
+  PS_SSR: paint and dryOk now worked out before the wetness.
+- SsrApplyOne (300, P39.x in the apply's cb): reflections at the frame's size (ReflectionScale 100, no checkerboard):
+  the apply loads its own texel; the 4x4 window at fq 0 gave 27% to texels right / below (a soft blur half a pixel
+  off): slightly sharper reflections with it on.
+- Both in REFLECTIONS after 293, green dots, A/B in the pass profile. fxc: PS_SSR 41 temps, apply 20, merged 20.
+- SsrSharp / wetness shared between the passes: not done (Wetness is a few reads; a target for it costs as much).
+
+The user (dev.7): looks fine so far.
+
+## 2.1.0-dev.8 (2026-11-02): the railing by the river see-through
+- Shot: an iron railing in front of the river showed the water's reflection through its bars. The water target is the
+  river drawn again with the game's depth test, but the railing is drawn after the river: the target holds water there.
+  PS_SSR / PS_SSRApply took the pixel as water at the water's distance. Now water only where the frame's surface lies at
+  the water or behind it (its bed): dist > Wm.w * 0.97 - 0.2.
+
+The user (dev.8): the railing is fine now.
+
+## 2.1.0-dev.9 (2026-11-02): the bright sky keeps its colour (SkyKeepColour, 301)
+- The user: at dawn the sky (dark ground, the eye adaptation up) goes from peach-pink to white; cloud brightness down only
+  makes it grey; the car's reflections are good. Cause: the game's tone mapping 1 - exp(-c w) per channel.
+- sky.inc main: SkyKeepHue(sky): e = c w (w: t120 = g_expoSrv, the game's exposure, a frame late); displayed
+  d = lerp(1 - exp(-e), e (1 - exp(-m)) / m, SK13.x) (m: the brightest channel: as before; the others keep their
+  ratio); back through the inverse: -ln(1 - d) / w. The sun disc kept apart (added after, behind our clouds as before).
+  Main view only (SK13.x 0 in the probe and the game's other views): the car's reflections unchanged.
+- SkyCB grows to SK13 (224 bytes: both buffers, SkyFill k[56]). Param 301 in SKY after H_LOOK (0..1, step 0.1, def 1).
+- fxc: sky main / clouds / resolve / SKY_SQRT, PS_Sun, PS_SSRAir compile.
+
+## 2.1.0-dev.11 (2026-11-02): puddles on the cars again; by-texture puddles weaker than meant
+- The user (dev.10): puddles "riding onto the car" are back (1.98's unreproduced report); PuddleByTexture on or off:
+  puddles still there, as if more were added. Their log: "puddles: material mask" never written (the mask was never made
+  while they looked: the place or the draws unknown), so the toggle changed nothing.
+- PS_SSR / PS_SSRApply: wet and puddle x (1 - saturate(paint x 4)) after OnCarWet: never on a car's paint (PaintAt: the
+  paint mask, per pixel; OnCarWet's boxes come from the cars' places and can lag or miss a car).
+- Wetness by texture: puddle x lerp(1, cover, rough) x pk (0.5: half the water; was x saturate(pk x 3): ~all of it);
+  the soaked rim (wet = max(...)) removed; pGloss x lerp(1, 0.7, rough), pWater x lerp(1, 0.5, rough).
+- The log every 20 s: "puddles by texture: N terrain draws with a listed layer, M drawn into the mask".
+
+## 2.1.0-dev.12 (2026-11-02)
+- Puddles by texture: the halo round a reduced puddle was the G-buffer gloss pass (GlossFix, PS_WetGloss*), which computed its own puddle without the texture value: the game's lighting still shone there. Now x PudCharPx there (puddle and rim), and the soaked rim in Wetness x the value too.
+- NewLook_puddles.txt: + 86ed6779108544ec 0.4 (the same lot's third layer, worn concrete).
+## 2.1.0-dev.13 (2026-11-02)
+- Puddles by texture: the small puddles' soaked rim (Wetness and GlossFix) stayed as a bright ring round the dulled puddle (the user: "halos, not like puddles"). On a listed texture: no ring, an even soaked patch over the whole puddle x value squared.
+## 2.1.0-dev.14 (2026-11-02)
+- PuddleMaxSlope (303, def 5 deg): puddles (and the rim) full up to it, none from twice it (RN5.xy: cosines; geometric normal). Wetness and GlossFix.
+- PuddleLowGround (304, def 1, experimental): the height against 4 pairs of neighbours ~1.2 m round (screen depth; interpolated by distance so a plane gives 0; neighbours over 0.4 m off or 4 m away left out); 5 cm below: full. Puddles deeper/wider there (even where the noise has none, x the puddle amount), less on humps; fades 30-60 m. 8 depth taps, only where a puddle can be.
+- NewLook_puddles.txt: optional 3rd number = dry gloss kept per texture (the mask now RGBA16F: z; the generated mask shader writes dot(m, GF2) into z; g_grassCb 32 bytes). x dryOk in PS_SSR and the apply. 9f7d20957b38bd98 (slabs with a speckled gloss: mirror dots) 1 0.2.
+- Rain cb 896 -> 912 bytes (RN5).
+## 2.1.0-dev.15 (2026-11-02)
+- dev.14 feedback: slope limit good (no puddles on ramps); but puddles in sharp squares/spots and changing with the camera's pitch: the low ground read slabs a few cm apart as basins/humps. Now 2.5 m round (was 1.2), full at 12 cm (was 5), humps take off half, neighbours up to 6 m / 0.5 m.
+- SsrNoGraze (305, def 1, P39.w & 8): a floor's ray meeting a floor further on at a grazing angle (16 down to 2 deg: faded to the sky): the road mirrored in itself on rises and crests (the user).
+## 2.1.0-dev.16 (2026-11-02)
+- dev.15: the rise's self-reflection better (the user). A small puddle inside a big one showed as a mirror with its own rim (puddle in a puddle): its share and rim x (1 - pb*1.5) (Wetness, GlossFix).
+## 2.1.0-dev.17 (2026-11-02)
+- dev.16: small puddles merge into big ones (the user). The small ones' soaked rim was a band round them only: a bright ring (blurred sky) round the darker mirror. Now filled (goes on under the puddle), strength PuddleRim (306, def 0.4; was 1.6) in Wetness and GlossFix.
+## 2.1.0-dev.18 (2026-11-02)
+- dev.17: no rings round the puddles any more (the user).
+- Autumn (season.inc, PS_Season; Season 307 = 1; 308..312: leaves turned, still green, lawns dried, fallen leaves, on roads). The albedo changed before the game's sun draw (copied, read, written whole: o1 is sqrt of the colour, alpha AO). Leaves: each leaves' draw (WindIsLeaves) replayed with depth EQUAL into an R8 mask (before WindAfterDraw: with our wind GS); recoloured by a 6 m world noise (yellow/orange/red/brown), green share only. Lawns: grass.inc's mask (depth match: ground and blades) to straw/brown. Fallen leaves: floors (geometric normal up), not cars (spec paint, OnCar), 2 layers of leaf shapes in a 0.16 m grid, drifts by noise, x0.3 on asphalt, far their average. Camera: G[s->oView] (the sun draw's gGlobalCB, this frame). Section WIND -> WIND & SEASON (307 in its kill list).
+## 2.1.0-dev.19 (2026-11-02)
+- dev.18: autumn on: the screen flickered fast (the user). Binding the albedo as our target unbinds it from the game's sun draw's textures; not put back. Now PS t0..t31 saved and put back round the season pass.
+## 2.1.0-dev.20 (2026-11-02)
+- dev.19: the flicker gone, trees and lawns' ground fine (the user). Reported: the grass blades still green; the fallen leaves on puddles "transparent"; leaves everywhere; wanted: more round the trees, falling leaves, leaves thrown up when driving past.
+- Grass: the lawn drying was gated by the albedo's green share; the game's lawns (and the blades, which take the ground's colour) are grey-green (their green is the light's), so nearly unchanged. Now by the lawn mask alone (share > 0.02), + a 9 cm noise (blade to blade).
+- Transparent leaves: the wet passes (Wetness: SSR, apply, our sun pass) put the puddle's mirror over the new albedo. PS_Season now writes 3 targets: albedo, the leaves' cover (R8 g_snCover, t127 via GrassSoftBind and after the season pass; Wetness: puddle x (1 - c), wet x (1 - 0.5c); dryOk x (1 - c)), the normal buffer's alpha (gloss code, blended + 0.6c x (1 - a): toward matte; formats with 8-bit alpha only). The game's own WetGloss pass runs at the sky draw, before ours: not covered.
+- Trees' map (season.inc SeasonCanopy): the leaves' mask pixels (every 4th, corner over 4 frames) splatted from above (GrassView's inverse view) into a 512^2 RGBA32F map of 0.5 m round the camera (MAX: x 1, y top + 1000), corner in 8 m steps (last map shifted), mips. SnNearTrees: mip 2 (2 m) x 0.7 + mip 4 (8 m) x 0.3. Fallen density = AutumnFallen x lerp(away (313, 0.15) x clump, 0.5 + clump, near); a third leaf layer where D > 0.45 (nearly a carpet). (Fixed: layer 1's edge width used fw x 1.17 instead of / 1.17.)
+- Leaves in the air (VS_Leaf / PS_Leaf, the air pass after the rain, blend dest x (1 - a) + c): 6000 slots in a 70 m box (world-fixed, wrapped): from the trees' map (its top), 0.7..1.5 m/s, wind drift, swing, yaw/roll tumbling, >= 1.5 px (fainter); AutumnFalling (314). Thrown up by the player's car (AutumnThrownUp, 315): CPU records every 0.08 s (g_playerMat place, velocity), 32 in the cb (SK), 32 leaves a record by the fallen density there and the speed (3..15 m/s): up 1..4.5 m/s, out, 0.2..0.55 of the car's velocity, air drag (tau 0.25..0.5 s) to falling + wind; gone back on the ground. Lit: PanoSky from above + the sun through (abs N.L) / pi, x0.35 under the rain map's top (a crown, a roof) when known, else 0.7.
+- SeasonCB 48 -> 1104 bytes (SN0..SN4, SK[64]); kShN 48 -> 50.
+
+## 2.1.0-dev.21 (2026-11-02): autumn fixes, leaves picked up by the car, wind gusts, whirls; rain map ceilings
+User feedback on dev.20 (screenshots 591-594): the asphalt's stones show through the fallen leaves; with AutumnFallen up, roads near trees covered; the falling leaves sway back and forth too often (no real wind); leaves fly out from under the car where none lie (wish: the lying ones picked up); sometimes puddles / wetness under a bridge; the trees show through other surfaces; wish: local groups of leaves in the air. Lawns drying confirmed working.
+- Leaves' mask by depth (season.inc): g_snLeaf R8 -> R32F, the replay's PS writes SV_Position.z; PS_Season and the trees' map splat take a pixel as a leaf only where |depth - mask| <= max(1e-6, z x 2e-5) (a surface drawn over the leaves later kept the trees' colour).
+- Under the fallen leaves the normal buffer's normal too (RT2 now RGBA: rgb = n x cover + dst x (1 - cover); alpha = 0.65 (blend factor) x cover + dst x (1 - cover)): the asphalt's normal map (and relief, which reads it) no longer shows its stones through. Leaf normal = the geometric normal + a per-leaf tilt from SnLeafLayer (cupped edges, a random tilt; layers 1, 2 rotated back to world axes).
+- Roads: road = (1 - smoothstep(0.40, 0.52, sqrt-lum)) x (1 - smoothstep(0.15, 0.32, saturation)) x not lawn x not green (old: only dark: light asphalt counted as not road); near-trees boost x (1 - 0.65 road).
+- Swept map (season.inc SeasonSweep, before PS_Season): 512^2 RG32F of 0.25 m (128 m) round the camera, corner 8 m steps, rebuilt each frame from the last (shifted) with the player's car stamped (g_playerMat, the latest record's speed > 4 m/s; footprint 1.0 + m by 2.3 + 0.4 m, m = 0.15 + 0.012 v, ragged edge noise): x = the clock, y = the share lying when the pass began (regrowth since the last pass, 1 never). PS_Season: D = D0 x back (4-tap bilinear of saturate((clock - x) / 120)). Clock = QPC seconds from the season's start + 10 (SN4.x).
+- Ground seen on the trees' map: PS_Season's second target is R8G8 (x cover, y (D0 x 254 + 1) / 255); the air pass splats it (every 4th pixel) into the trees' map's z (D0), w (ground height + 1000), write mask BA, no blend (latest). Leaf splat's MAX blend now writes RG only.
+- Trees' map (+ ground) and its splats moved to the air pass (SeasonMaps), placed by this frame's camera record (g_camRec: A + B u + C v, the eye) instead of GrassView (that view exists only where lawn terrain is drawn: no trees' map in streets without lawns).
+- Thrown-up leaves: records every 0.1 s, 40 (4 s), SK[80]; 48 samples a record in the strip the car went over (between it and the last record, side x (1.15 + 0.012 v)); each picks the ground's leaf in that cell (layer 0 or 1, the same hash: place, turn, size, colour) and flies only if one lay there: h0 < D0 (map z) x y (swept map) x AutumnThrownUp, and the swept map says this pass covered it (x >= record time - 0.3). Motion: 0.25..0.75 of the car's velocity, out to the sides, up 1.2..4 m/s (x speed), drag tau 0.35..0.8 s toward the wind field + falling 0.7..1.3 m/s; gone back on the ground.
+- Wind for the leaves in the air: SnGust (noise ~35 m carried with the wind, ~8 s) and SnWind = U x (0.35 + 1.3 g) + swirls (~10 m, ~4 s) x max(|U|, 0.6) x (0.8 + 1.2 g) x 1.6. Falling leaves: path integrated over 6 steps; held up a little in gusts; release chance x (0.35 + 1.3 gust) (groups); 45% swing gently (0.04..0.12 m, 1.3..2.2 s, uneven), 30% tumble, the rest rock slowly; yaw +-0.8 rad/s (was 2.5); gone on the ground (map w).
+- Whirls (AutumnWhirls, 316, 0..2, default 1): 6 slots in an 80 m box, period 10..17 s, chance 0.4 x param, only where the ground's density >= 0.12; 64 leaves caught one after another, round (2.2..4.5 rad/s) and up (to ~2.6 m), drifting with the wind, then flung out and settled (faded on landing).
+- Rain map ceilings (rain.inc RainCeil, the air pass): the view's pixels (every 4th, corner over 16 frames) with the G-buffer normal facing down (n.y < -0.55) and 1.2..80 m above the camera, placed by the camera record, drawn as points into the rain map (depth LESS): bridges / roofs seen from below count even when the sun cascade never had them.
+- SeasonCB 1104 -> 1376 bytes (SN0..SN5, SK[80]); new slot t118 (the swept map, PS and VS); state save/restore helper SnSave.
+
+## 2.1.0-dev.22 (2026-11-02): smooth leaf drift, ivy turns, no leaves under water, more grass
+User feedback on dev.21: the falling leaves "don't fly, they rush about"; leaves lying on a pond's water; the far sprite trees stay green; ivy walls (Shift+X) should turn too; grass missing on a slope (Shift+X); SsrNoGraze brings wrong bright reflections.
+- Cause of the jitter: each falling leaf's path was re-integrated every frame over 6 steps of age/6, the wind field sampled at times and places that moved with the age, so the path was not the same from frame to frame.
+- Leaf drift (season.inc SeasonDrift, NewLook.hlsl SnDrift): the CPU integrates one shared drift, a step every 0.5 s (double), velocity per step: the game's wind direction (none: 0.6 rad) + 0.6 sin(2 pi t/50) + 0.3 sin(2 pi t/23 + 1.3), speed max(0.8 |U|, 0.8) x (0.8 + 0.2 sin(2 pi t/31)). The last 48 steps (24 s) go to the cb as SDr[0..23] (2 per row, relative to the newest), SDr[24] = velocity now, newest step's time. Piecewise linear and fixed once summed, so a leaf's way p0 + m (C(t) - C(t_release)) is the same every frame. A gap > 24 s (or the clock going back) restarts it.
+- Falling leaves: horizontal = drift x their own share 0.75..1.15; no swing, no gust lift; release chance from a slow noise over place and release time (not the wind any more); yaw +-0.4 rad/s, 20% tumble at 1.5..3.5 rad/s (was 30% at 2.5..6), the rest rock 0.35 x sin(0.8..1.6 rad/s). Thrown-up leaves: their wind replaced by the drift (velocity at release for the drag, the drift's way since). Whirls: centre moved by half the drift. SnGust / SnWind removed.
+- The cb's array is SDr, not SD: SD is already a field of the shadow cbuffer (fxc X3003 redefinition).
+- SeasonCB 1376 -> 1776 bytes (+ SDr[25]).
+- No fallen leaves on a river's or a pond's bed: PS_Season reads last frame's water target (water.inc, t91; SeasonPass binds it when g_waterFrame is this or the last frame, saved and restored) at the same pixel, the same test as the SSR: Wm.w > 0.01 && dist > 0.97 Wm.w - 0.2. Needs WaterReflect and SSR on (the target is drawn only then); edges lag one frame on a fast turn.
+- Grass: + 0x998e01022ec46b9b (pick 001, terrain shader ae7691b178a6346b, Tiling2) in g_grassTex (now 3).
+- Leaves by texture (season.inc SeasonTexLeaves): a draw whose PS t0 (diffuse) hash is in kSnLeafTex goes into the leaf mask too. First entry: the ivy 0x03ab5e4e27857f01 (pick 002, the props' shader 87d160400be1b76f: 4 G-buffer targets, no discard, no 'diffuseTintCol' in its name). WindIsLeaves unchanged (the wind GS stays off the ivy).
+- Sprite trees: not caught (no pick of them yet; probably another shader). Asked the user for a Shift+X on one.
+- SsrNoGraze (305) default 1 -> 0; TODO.md note (the bright wrong reflections it brings).
+
+## 2.1.0-dev.22b (2026-11-02): a setting for the fallen leaves under the trees
+User: the drift is smooth now, but few leaves right under the trees; wants a separate setting to make many there.
+- AutumnUnderTrees (317, "Autumn: leaves under trees", 0..4, default 1.5): SnFallenD's under-the-trees term (0.5 + clump) x it; the density stays capped at 1 (a full carpet: all three layers). Passed in SDr[24].w (was unused). Thrown-up leaves follow it by themselves (the canopy map's z is PS_Season's density). In the WIND & SEASON section after AutumnFallen; green dot.
+- Built while the game ran: not installed then (the shader alone would read 0 from the old .asi: no leaves under trees).
+
+## 2.1.0-dev.22c (2026-11-02): leaves under street trees, more thrown up, a debug view
+User on dev.22b: no extra leaves under the trees, AutumnUnderTrees changes nothing; the car does not always throw up leaves where they lie.
+- Likely cause (not seen in game): street trees stand on grey pavement, which the road test takes for road: near x (1 - 0.65 road) and x lerp(1, AutumnRoadLeaves 0.3, road) left ~1/3 of the under-tree density, and the setting's share with it (1.5 -> 4 moved the density ~0.07 -> ~0.16). Now under a crown the road's weight is rU = road x (1 - near x saturate(UT - 1) x 0.5).
+- AutumnDebug (318, experimental, orange dot): PS_Season paints the fallen-leaf floors red = near the trees (their map), green = density D0, blue = taken for road. For the next screenshots: tells a missed tree map from the road cut.
+- Thrown up: kSnKickPer 48 -> 96 (more of the strip's cells tried each 0.1 s; seed x 128 so serials don't overlap); speed threshold 4 -> 2.5 m/s (VS_Leaf and the swept map's stamp).
+- SeasonCB + SN6 (112 rows).
+
+## 2.1.0-dev.22d (2026-11-02): the trees' heap on any surface, falling leaves only from the crowns
+User (with AutumnDebug shots 601/602): the trees' leaves should lie always, everywhere in their radius, whatever the surface, a heap round the tree; fewer apart from them. Leaves should fall from the trees themselves (now they just appear in the air).
+- Debug shots: on the street (602) near the trees red only ~0.1 x the blue: the tree map's share there small (thin crowns), and all of it taken for road; on the lawn (601) red high.
+- SnFallenD(xz, near, road) = SN1.x x max(away, heap): away = AutumnAwayFromTrees x clump x lerp(1, AutumnRoadLeaves, road); heap = near x (0.5 + clump) x AutumnUnderTrees, no road cut. dev.22c's rU removed.
+- SnNearTrees readier: saturate(mip2 x 5) x 0.75 + saturate(mip4 x 6) x 0.25 (was x 2.5 / 0.7, x 4 / 0.3).
+- Falling leaves: only where the tree map has leaves (the 3% anywhere gone), chance saturate(cn.x x 6) x (0.35 + 1.3 gust); start anywhere from the crown's top down to ~55% of the way to the ground (map w; unseen: top - 6 m), so they come out of the crown.
+- Not verified in game. If the heap still misses street trees, the tree map itself is the suspect (its splat from the leaf mask in the air pass).
+
+## 2.1.0-dev.22e (2026-11-02): leaves in the air shaded by the sun's shadow; the tree map's self-test
+User on dev.22d: no change under the trees; the car does not throw up leaves everywhere they lie; the moving leaves are not shaded (too bright in shadows).
+- All three point at the trees' map (tSnCan): the heap reads its x, the falling leaves start where its x is, the thrown-up ones need its z/w (the ground seen). Its splat code was read again (Pix / World / OnMap / psKeep / MAX blend / mips): no bug found by reading; the world-from-depth convention matches PS_CarGlass and others.
+- AutumnDebug now tests the map: tree leaves green = their place is on the map (mip 0 x > 0.01), magenta = not; floors red = near, green = D0, blue = the ground seen on the map (SnGround z; was: taken for road).
+- PS_Leaf: the sun term x LeafSunVis(world): our cascades (SsCoord / SsCmp), the first one holding the point, one tap, bias 0.15 m; SeasonAirDraw binds PS b7, s15, t57..t66 as the sun mask does (near, far 2/3, far 1, C1, C2), saved and restored. Our shadows off (or the maps older than 8 frames): lit as before.
+- Not verified in game.
+
+## 2.1.0-dev.22f (2026-11-02): the CPU's camera read back every frame (the trees' map stood still by day)
+User's AutumnDebug shots (603/604): most trees magenta (not on the map), one tree split by a straight line into green and magenta, the ground seen (blue) only in one region.
+- Cause: g_cam (the CPU's camera: the trees' map, the swept map and the rain map are placed round g_cam[3]) came only from the lamp finder's readback, and the lamp finder does not run in full day with LampsDay off. By day g_cam stood where the lamps last ran: the maps stayed round that place, everything farther than 128 m (64 m for the swept map) fell off them. The straight line through the tree = the map's edge. Explains all three: no heap (map x), falling leaves not from the trees (map x, y), not thrown up by the car (swept map / map z, w).
+- Fix: CamStageCopy / CamReadBack (newlook.cpp): the camera record copied every frame into a ring of 4 staging textures, read back 2+ frames later without waiting; sets g_cam, g_aim, g_camKnown. The lamp finder's own readback still writes them too.
+- Probably also fixes by day: the rain map round the camera (rain.inc 215), the lamp shadows' distances, other g_cam users.
+- Not verified in game.
+
+## 2.1.0-dev.22g (2026-11-02): fallen leaves' range, the season's GPU timings
+User: dev.22f works (leaves under the trees). Asked: a slider for their visible range, check the cost, then winter.
+- AutumnRange (319, "Autumn: fallen leaves distance", 20..400 m, default 150): SN6.y; the fallen leaves thin out over its last fifth (was a hard 150 m).
+- GPU timings: PR_SEASON (SeasonPass: PS_Season over the frame; counted in mod GPU) and PR_LEAVES (the trees' map + the leaves in the air, inside air). Shown in the overlay's GPU ms lines ("season", "leaves (in air)"). Not measured yet (needs the game).
+
+## 2.1.0-dev.23 (2026-11-02): winter, step 1
+- Season (307) 0..2: 2 = winter (SeasonWinter). New: WinterSnow 320 (0.85), WinterSnowRoads 321 (0.3), WinterSnowTrees 322 (0.7), WinterSnowfall 323 (0..3, 1). SN6.z winter, SN6.w snow; SN7 roads, trees, snowfall. SeasonCB 113 rows.
+- PS_Season, winter: trees' leaves dead brown (85%), snow where they face up (gn.y, noise) x SN7.y x RainOpen; floors and slopes (gn.y > 0.55): snow = SN6.w x lerp(1, SN7.x, road) x (1 + 0.4 lawn) x RainOpen (none under roofs / bridges) x (1 - 0.45 near the trees), drifts by noise; none on cars or under water; the car's tracks (swept map, back over 120 s) packed grey slush and thinner; written into the cover target (no puddle mirror under snow) and the normal buffer (smoothed up).
+- Snowfall: kSnFall 6000 -> 12000 slots (autumn leaves now take a quarter of them: same density); winter: flakes in a 36 m box round the camera from 10 m above it, 0.6..1.3 m/s, the shared drift, a slow 0.2 m sway; camera-facing round soft dots (PS_Leaf, b.w = 1), lit by sky + sun x shadow. Winter: falling leaves, thrown-up leaves and whirls off; fallen leaves x 0.3.
+- Not yet: the weather's rain stays rain (should be snow in winter); frozen puddles / no wet look; snow thrown up by the car; wheel ruts instead of the whole footprint; snow on roofs seen from above, on cars; the grass blades under snow. Not verified in game.
+
+## 2.1.0-dev.23b (2026-11-02): winter fixes: ruts, drifts, soft edges, no grass, no leaves
+User on dev.23 (shots 606-609): snow works; the grass had to be turned off by hand; the snow parts under the whole car, not the wheels; wants real drifts; small glitches, rough squares instead of neat edges; leaves still lie in places.
+- Grass blades off in winter (grass.inc ring loop: Season < 1.5); the lawn mask still made (the snow knows the lawns).
+- Ruts: the swept map's stamp in winter (CAR.z = 1) only two wheel strips: |abs(lx) - 0.8| < 0.2 + 0.15 m (noisy), |lz| < 2.3. Autumn unchanged (the whole car). HLSL: `in` is a keyword (renamed `inside`).
+- Squares: the paving's dark bricks were taken for road one by one (bare bricks in the snow, 607). The road for the snow now the mean of 5 taps (the point + 4 at ~0.4 m on screen, 1..24 px). Under-roof edges (the rain map's 0.5 m texels, 608/609): the openness pushed by a 0.23 m noise before its threshold, the snow amount too: ragged, organic edges.
+- Drifts: a noise height (2 m x 0.7 + 0.5 m x 0.3) x depth (S^2, less on roads and in ruts); its gradient (differences 0.15 m) tilts the snow's normal (x 0.35): lit mounds and hollows; tops a little brighter.
+- Winter: fallen leaves 0 (was x 0.3).
+- Not verified in game.
+
+## 2.1.0-dev.23c (2026-11-02): smooth drifts
+User (610-612): the drifts very low quality, the pattern too visible and pixelated.
+- Cause: WetNoise is value noise on a float hash (frac(p x 123.34)...) that breaks up at the city's coordinates (thousands of m), and the drifts' slope was taken by differences 0.15 m apart of it: blocky lighting.
+- SnGNoise: gradient (Perlin) noise on an integer hash, quintic, exact derivative. SnDriftH: 4 octaves (2.9 / 1.25 / 0.53 / 0.23 m, amplitudes 1 / 0.45 / 0.2 / 0.08), each turned by 1.7 rad, the first two stretched x 2.2 along the wind (the drift's way); each octave fades out under ~6 px (no aliasing far). Normal tilt = slope x 0.25 x deep. The snow amount's variation and the edge noise from SnGNoise too (the fine one faded far).
+- Shader only besides the version: copied while the game ran (Shift+P reload); the .asi when it closes.
+
+## 2.1.0-dev.23d (2026-11-02): the drifts stand still, smooth ruts
+User (613): the drifts' noise moves every second; the ruts still in steps.
+- Drifts: stretched along the drift's velocity (SDr[24].xy), which turns every 0.5 s step: the pattern crawled. Now a fixed direction (0.8, 0.6).
+- Ruts: the swept map (0.25 m texels) stamped inside / outside: steps along a diagonal. Winter's stamp now the rut's cover of the texel (its edge over one texel), stored as an older time x = now - 120 (1 - cover), kept if newer: SnBack's bilinear makes the edges smooth, then they come back over 120 s as before. The season's clock starts at + 200 (was + 10) so these times stay > 0.
+- The shader part copied while the game ran (Shift+P); the ruts need the .asi.
+
+## 2.1.0-dev.23e (2026-11-02): no ghosts on roads, the paving by texture, leaf detail distance
+User (614-616): in winter the road markings and the car tripled on asphalt; the brick paving's dark bricks bare (Shift+X 001: the 3-layer terrain shader f0aaf6ee2b3884dc, tiling 36bf258e016c1209 / 4c79e30366d529d9, both brick); autumn leaves turn into flat colour too close.
+- Ghosts: the dev.23b road test averaged 5 albedo taps (the point and +-off px, up to 24 px): the markings' and the car's edges changed the snow off px away: copies. Now the pixel's own road test.
+- Paving: in winter, a draw with one of kSnPaveTex in PS slots 0..7 (SeasonTexPave) writes minus its depth into the leaves' mask (g_psSnPave, entry "pave" of kSnLeafSrc); PS_Season: pave = the negative depth equal to the pixel's, road *= 1 - pave (full snow). The trees' splat ignores lz <= 0 already.
+- New AutumnDetail (324, "Autumn: leaf detail distance", 2, 0.5..6): SN7.w scales the detail fade (smoothstep(0.12 k, 0.4 k, fw)); 1 = the old distance.
+- Built; the .asi installs when the game closes (cb layout same, new param).
+
+## 2.1.0-dev.24 (2026-11-02): DroneCam in the menu
+User: DroneCam's settings in NewLook's menu (P) when both are installed; the drone leaves the drift pose too slowly; more freedom for the drone.
+- New group DRONE CAM after the sections (only when version.dll exports DroneCam_GetParam / DroneCam_SetParam, DroneCam 0.22): params 325..343 (keys "DC_" + DroneCam's ini key): on, drift in / out / handbrake memory / follow, the drone's spring (freq, damping, velocity match, max sway, vertical freq / up / down), aim lag, bank, wobble, min distance, crash scene. Simple view: on, drift out, max sway, catch-up.
+- Not saved in NewLook.ini: read from DroneCam at load and MenuInit (DcPull), a change pushed at once (DcPush -> DroneCam writes its ini, reloads its config on the game thread at the next camera update).
+- g_order 320 -> 400 rows; the group index past kSecN guarded (no section switch, no bench cost).
+- DroneCam 0.22: SmoothDriftOut 0.45 -> 0.25, HandbrakeMemory 1.2 -> 0.6 (ConfigVersion 21, the old defaults replaced). DroneCam 0.21 before: the fixed 60 Hz step (the jitter with FPS Unlock).
+
+## 2.1.0-dev.24b (2026-11-02): the whole DRONE CAM group reachable; a livelier drone
+User (619): the cursor stopped at "Drone: max sway"; more dynamics for the drone, a feel of being alive.
+- MenuInit still capped the order at 320 rows (the array was raised to 400 in dev.24, the loop not): 308 + 3 + the first 9 of DroneCam's = 320. Now 400.
+- DroneCam 0.23 (ConfigVersion 22, the old defaults replaced): DroneFreq 1.0 -> 0.8, DroneDamping 0.9 -> 0.65 (a little overshoot), DroneVelMatch 0.985 -> 0.97, DroneMaxLag 2.5 -> 4, DroneVertFreq 0.55 -> 0.5, DroneVertUp 0.6 -> 1.0, DroneVertDown 0.15 -> 0.3, DroneAimSmooth 0.08 -> 0.12, DroneBank 0.12 -> 0.25, DroneBankMax 3 -> 6, DroneTurbulence 0.025 -> 0.04, DroneTurbulenceRot 0.12 -> 0.2. The menu's defaults (J) the same.
+
+## 2.1.0-dev.24c (2026-11-02): drone presets, RealDrone with a pilot
+User: presets Classic (the old values), Dynamic (the current), RealDrone (full freedom, hesitating on turns, as if a person flies it).
+- DroneCam 0.24 (ConfigVersion 23): DronePreset (1 Classic, 2 Dynamic, 3 RealDrone, 0 custom). DroneCam_SetParam("DronePreset") writes the preset's 19 values into the ini; any of those keys changed by hand sets the preset to 0. NewLook pulls the values back after each change (DcPull), so the menu shows them at once.
+- The pilot (DronePilot 0..1, RealDrone 1): the spot the drone flies to is the wanted spot (relative to the car) from PilotDelay (0.3 s) ago, taken in steps every PilotHold (0.4 s, x0.6..1.4 random) and held between: on a turn the car swings away first, then the drone goes after it. The aim turned by hand toward the look point: AimStep with PilotTurnRate 110 deg/s, PilotTurnAccel 300 deg/s2, PilotAimLag 0.12 s (pitch at 0.6 x); the car never more than PilotMaxOff (12 deg, pitch 0.7 x) off the aim.
+- RealDrone's drone: freq 0.6, damping 0.55, velocity match 0.95, max sway 7 m, vertical 0.4 Hz, up 1.8 / down 0.5 m, aim lag 0.15, bank 0.45 (max 12 deg), wobble 0.07 m / 0.35 deg.
+- Menu: params 344 (Drone preset, a choice) .. 351 (the pilot's); P_DC_N 27; the preset second in the group; simple view: on, preset, drift out, max sway.
+
+## 2.1.0-dev.24d (2026-11-02): RealDrone redone: a free drone, a smooth hand on the camera
+User: RealDrone too torn and awkward, still tied hard to the car, shaken sharply on turns, as if corrected several times a second.
+- Causes: 0.24's pilot decided in steps (PilotHold, the target jumping every ~0.4 s), the spot taken relative to the car (tied to it), the aim by AimStep (rate / accel limited: chatters near the target) with a hard clamp at PilotMaxOff.
+- DroneCam 0.25 (ConfigVersion 24): the pilot flies the drone in the world (pPos, pVel; the fixed 60 Hz step makes that steady now). Its spot: the wanted distance and height round the car at an angle that follows the wanted angle by a critically damped spring (PilotOrbitLag 0.7 s). The pilot asks for the car's speed + the gap / PilotCatchUp (0.8 s), eases away inside 1.6 x MinCarDistance; the drone takes that speed over PilotResponse (0.3 s), at most PilotMaxAccel (12 m/s2). Its swerves feed the bank. The aim: yaw / pitch by critically damped springs (1 / PilotAimLag 0.25 s), stiffer smoothly past PilotMaxOff (10 deg), speed capped at PilotTurnRate (150 deg/s). No steps, no hard clamps.
+- Menu: the pilot's rows 345..352 (orbit lag, catch-up, max accel, response, aim lag, turn rate, max off); presets write 20 values.
+
+## DroneCam 0.25b (2026-11-02): the hang at loading
+User: the game hangs at loading (twice). DroneCam.log stops right after the first gameplay camera (the camera ~1000 m from the car then). Cause: 0.25's aim spring was integrated explicitly with w up to ~2300 rad/s when the car was far off the aim (w * dt >> 2): it blew up, the yaw went huge and WrapPi (while loops) never ended.
+- Crit now implicit (stable at any w * dt), w capped at 30; WrapPi returns 0 for NaN / |a| > 1e6 and fmods big angles first.
+
+## 2.1.0-dev.24e / DroneCam 0.26 (2026-11-02): RealDrone keeps closer
+User: RealDrone smoother now, but the drone flies off very far; it should try to catch the car closer.
+- Causes: on a long pull the drone's response lag (0.3 s) and the catch-up (0.8 s) added up to metres of gap, and PilotMaxAccel 12 m/s2 is below a fast car's.
+- The car's acceleration fed forward (x response); PilotCatchUp 0.8 -> 0.5 s, PilotMaxAccel 12 -> 25; new PilotLeash (3 m): past it the pilot pushes harder by up to x3 (the catch-up gain, the acceleration limit, and the response quicker by as much, so the damping stays ~0.65 and it does not swing). ConfigVersion 25, the old 0.8 / 12 replaced. Menu row 353 "Pilot: pushes harder past, m". (A variable named far broke the build: the FAR macro of windows.h.)
+
+## DroneCam 0.27 (2026-11-02): RealDrone goes behind the car
+User: closer now, much better, but it does not try to be behind the car: on a turn it feels like a free camera.
+- The orbit angle followed the game camera's behind (late itself) through a critically damped spring of w = 1 / PilotOrbitLag (1.4 rad/s: ~3 s to settle). Now the angle aimed at is behind the car's travel (s.vel) plus the pose's own offset from the game camera's behind (drift poses keep their side), blended in from 2 to 6 m/s, not when reversing; w = 3 / PilotOrbitLag (~80% in PilotOrbitLag).
+
+## 2.1.0-dev.25 / DroneCam 0.28-0.29 (2026-11-02): the cop scene
+User: when a pursuit starts (you pass a cop, he is triggered), time slows down smoothly, the camera shows the cop who was near and triggered, then everything goes back.
+- Research (the decrypted image, dumpbin on a section-fixed copy): world [0x1177868]; DrivingFactsManager world+0x24F70 (+0x694 the closest cop's race-car index, +0x698 behind, +0x6A0..0x6AC bearing / distances, +0x6C0 race cars: +0xA5D0 24 vehicle pointers); the player's pursuit [world+0x2F410]+0x89C (HasChaseStarted; 1 chase, 3 cooldown seen); the sim clock [[0x10EDACC]+4]+0x38: step f+0x10 (1/60) x f+0x14 (1.0: the scale).
+- 0.28 probe log (user's drive): CHANGED 0 -> 1 with the cop idx 12 at 6.7 m (the one who saw him). The position call 0x6B9EA0 returned zeros: 0x573420 stores with movaps into the caller's buffer, ours unaligned: faulted, caught. 0.29 reads it directly: handle [veh+0xA0] + word [[0x10EDAE4]+4]+0x293C -> object [0x10EDB68+i*4] -> place +0x110.
+- 0.29 the scene: on 0 -> chase with the closest cop under CopMaxDist (60 m), not in the crash scene, the clock scale ~1: CopSceneTime 2.8 s, in 0.55 s / out 0.8 s (smoothstep); the clock scale written every update to 1 - (1 - CopSlowMo 0.3) w; the eye up 1.2 m and back 1.5 m, the aim turned by yaw / pitch toward the point 0.8 of the way from the car to the cop; FOV + CopFov (-8) w. Cut off (an update without us: menu, cutscene, off) or finished: the scale restored. Once per 30 s. Menu rows 354..357.
+
+## dev.26 / DroneCam 0.31-0.33 (2026-11-02)
+- Cop scene slow motion works (0.32): the scale is written to the game speed [[0x10EDAD0]+8]+0x1531C (1.0, set once at 0x6AB032). Each frame 0x476647 copies it (via 0x69FF30) into the sim clock's requested scale (+0x50 of [[0x10EDACC]+4]); 0xAC8540 copies that into the scale in use (+0x4C). Writing either clock field was overwritten before the next step (0.29, 0.31).
+- 0.33 / dev.26: new settings CopSlowIn, CopSlowOut, CopAim, CopRise, CopBack, CopMaxDist, CopCooldown (NewLook DC_ 358..364, P_DC_N 40). ConfigVersion 27.
+
+## dev.27 / DroneCam 0.34 (2026-11-02): the nitro look
+- DroneCam builds up s.nitroFx while nitro is held (NitroFxIn / NitroFxOut, tau = time/3). It exports fxBlue / fxDesat / fxTick at the end of DroneCamState (DroneCam_GetState).
+- NewLook grade.inc NitroFx() reads it and fades it out if fxTick stops for 300 ms. The GradeCB grows to 112 bytes (Gr6). PS_Grade drains the colour and tints cold blue (less in highlights) before bloom.
+- With the Look off, the grade pass still runs (neutral values) while the nitro look is on.
+- Settings: DC_NitroFx 365..369 (P_DC_N 45). PS_Grade verified with fxc (CloudCommon + NewLook.hlsl).
+
+## dev.28 / DroneCam 0.35: the nitro look: more contrast, darker edges
+- NitroFxContrast 0.25 / NitroFxVignette 0.4 (DC_ 370, 371). They are appended after fxTick in DroneCamState.
+- NewLook reads them only if DroneCam_GetParam("NitroFxVignette") exists (newer DroneCam).
+- Gr6.z: contrast in stops around 0.18, with a soft cap at 0.8. Gr6.w: a vignette x0.85 with smoothstep(0.04, 0.6).
+
+## dev.29 / DroneCam 0.36: the nitro dolly zoom
+- s.dolly (NitroDollyIn / NitroDollyOut). At the end of the camera update: f1 = fov + NitroDollyFov x w; the eye moves toward T (the car, obj+0x150) by k = tan(f0/2) / tan(f1/2), so the car keeps its size.
+- The look direction is kept. Skipped during the crash and cop scenes and in edit mode.
+- Settings: DC_NitroDolly 372..375 (P_DC_N 51).
+
+## dev.30 / DroneCam 0.37: nitro read from the game, the instant kind
+- Nitrous manager: world [[0x10EDAD0]+8] + 0x264E0, per player stride 0xC8.
+  - +0x20: amount, 0..100.
+  - +0x7C: state; 0 = off, nonzero = UsingNitrous, 2 = InOverdrive ("nitrous punch").
+  - Source: the HUD NitrousViewModel, filled at 0x6634F0; fields registered at 0x658EE0.
+- Effects follow the game state; the keys are only a fallback. State 2: the look, the zoom and the camera nitro reach NitroPunchPower (1.35) in NitroPunchIn (0.3 s).
+- To verify: "nitro: state" log lines, and which value each nitro kind gives.
+
+## dev.31 / DroneCam 0.38: nitro curve and instant delay
+- The look and the zoom now follow a linear progress over the In/Out time, raised to NitroCurve (1.4). Before, they used an exponential smooth.
+- The instant kind (state 2) waits NitroPunchDelay (0.4 s), then starts.
+- Settings: DC_ 378 (delay) and 379 (curve).
+
+## dev.32-33 / DroneCam 0.39-0.40 (2026-11-03): shakes, hit flash, idle camera, the new menu
+- DroneCam 0.39: shakes added on the final camera, before the dolly zoom. Each one moves the eye and turns the aim with a few sines.
+  - Speed: SpeedShake* settings, from 150 to 300 km/h.
+  - Nitro buzz: NitroBuzz* settings, 17-26 Hz.
+  - Hit: ImpactShake* settings. A hit is detected when g_speedDrop > ImpactMinDrop and > 0.2 x peak (latched); it decays over ImpactTime.
+  - DroneCamState gets a new field, fxFlash, after fxVignette. NewLook draws it via Gr7.x (cb 128 bytes); g_dcFx3 is set if the "ImpactFlash" key exists.
+- DroneCam 0.40: idle camera.
+  - Input = GetLastInputInfo + pad state change + speed > 1.5. After IdleCamAfter (30 s) it starts, but only from the gameplay camera.
+  - The game's own idle scene (~60 s: gameplay flag off) is kept away with obj[-0x4C] |= 8, as the free camera does it.
+  - 5 shots relative to carYaw, hard cuts every IdleShotTime, faded in over 1.5 s. Not verified yet whether the renderer follows the forced flag.
+- NewLook dev.33: menu reworked.
+  - Build flag /utf-8; text drawn with TextOutW (UTF-8 -> UTF-16).
+  - Segoe UI Symbol font for icons and sliders; such segments take whole Consolas cells, so columns stay aligned.
+  - The selected row gets a background bar. Groups get icons and ▾/▸ arrows; numeric settings get 10-cell sliders.
+  - A help panel under the list shows the selected setting's words, range, step and default, or the section's hint.
+  - Language setting P_LANG = 392 (English / Russian), in group 0.
+  - lang.inc: kUi (menu words by their English text), and kLang in lang_p1/p2.inc (key, RU label, EN help, RU help) for every setting.
+  - DroneCam rows are now in sub-headings H_DC* (-41..-50). Idle-camera settings DC_ 389..391 (P_DC_N 67).
+- Checked: Segoe UI Symbol has every icon used; Consolas has Cyrillic.
+
+## dev.34 / DroneCam 0.41 (2026-11-03): fixes from play
+- Hit flash/shake fired on hard braking (handbrake) and on reverse-then-full-gas: those lose ~10 m/s in 0.5 s too.
+  - Now it needs the game's damage "yes" (0x9B2530 hook, g_hitTick, any car) within 450 ms, plus a speed drop > ImpactMinDrop (default now 5).
+- Idle camera never started: the pad state was compared by memcmp, and stick noise changed it every frame. Now dead zones are used (sticks 6000, triggers 30, buttons).
+  - The game's own idle scene is kept away when the gameplay camera goes off after 40+ s without input (idleGameOff), even if IdleCamAfter is longer. A menu or cutscene comes after input, so it is not touched.
+- Shake sizes are now in cm: SpeedShakeCm=1.2, NitroBuzzCm=1, ImpactShakeCm=25 (ConfigVersion 35). The old m keys are dropped.
+- Menu changes:
+  - An open section's window (g_menuWin, at most 26 rows) shrinks in UpdateText until all lines fit in kTextH, so the help panel always fits.
+  - Labels are padded to 39 with a gap before the value.
+  - ValueText: as many decimals as the step needs, none for whole values.
+
+## dev.35 / DroneCam 0.42 (2026-11-03): two-column menu, the game's idle scene dropped
+- The game asks for its idle scene with camera message 21, data 00000015 00000000 00000000 19C2A838. The log showed it both times the idle scene began.
+  - OnCameraMsg21 now drops it (jumps to the director's default) when IdleCam is on and the car is standing, and sets g_gameIdleTick.
+  - Seeing that tick, the camera starts our idle camera at once and keeps the gameplay flag on (fallback). This works even when our input watch disagrees: the game counts idle its own way, so a touched mouse resets ours but not the game's.
+- Menu, Advanced view, now in two columns (MLine.col, g_mcol):
+  - left (col 1): the section list;
+  - right (col 2, x = 10 + 46 cells): the open section's title, its settings and the help (80 chars wide).
+  - Text texture is 1280 wide. Each column has its own y in UpdateText and MenuTextHeight; full-width lines continue below the taller column.
+  - The open-section window starts at 40 rows and shrinks to fit.
+
+## dev.36 / DroneCam 0.43 (2026-11-03): idle shots lower and adjustable, input only while in front, menu layout
+- Log check of 0.42: the 0x15 idle message was dropped (no gameplay-OFF after it). Our idle camera ended 14 ms later because GetLastInputInfo is system-wide: typing in another window counted as input.
+  - Fixed in 0.43: keys, mouse and pad count only while GameIsForeground().
+- Idle shots are lower (heights 0.45/0.8/1.6/0.3/2.8 m). New settings: IdleHeight (x), IdleDistance (x), IdleFov (deg), IdleLookHeight (m). ConfigVersion 36.
+- NewLook: the second DroneCam param range is P_DC2 = 393, P_DC2_N = 4 (after P_LANG). DcIdx and DcPull cover both ranges.
+- Menu (Advanced):
+  - Left column: the menu's own rows, then the sections, then the help (60 chars, up to 7 lines).
+  - Right column: starts at the top, with a bigger gap after its title.
+  - colX = 10 + 66 cells; kTextW = 1400.
+- Not done yet: a "keep-alive" input for the game (micro steering, so it never goes idle). The game takes input through DirectInput8/XInput loaded at run time; it would need export hooks. Postponed until we see whether dropping message 0x15 is enough.
+
+## DroneCam 0.44 (2026-11-03): looking back
+- Looking back at speed made the camera thrash. The game cuts its camera to the car's front in one frame. The drone spring (with slack and the car's acceleration fed in) then flew round through the car. With the nose not found, carYaw = camYaw also flipped, which looked like a 180-degree drift and brought in the drift poses.
+- Fix:
+  - A yaw jump > 100 deg in one frame (the car not teleported) toggles s.lookBack. Turning it on needs the camera ahead of the nose, or ahead of the motion.
+  - While looking back: no drone (direct), no drift/burnout/jump poses, no look-ahead; carYaw = camYaw + pi when the nose is unknown.
+  - Both changes are hard cuts (s.lookCut).
+  - Safety exit: if the camera is behind the nose again, look-back is turned off.
+- Not verified in game yet; the log says "look back: on/off".
+
+## DroneCam 0.45 (2026-11-03): look-back stuck on
+- In 0.44 a camera re-placement at 0 km/h (a load or restart) turned look-back on, and nothing turned it off, so the drone stayed off.
+- Now it turns on only above 5 m/s, with the camera ahead of the motion (and of the nose, if found).
+- It turns off when the camera is behind the motion or the nose again, or below 2 m/s.
+
+## dev.37 / DroneCam 0.46 (2026-11-03): tail-light trails
+- DroneCam stores the two tail lights in a ring of 256 points (TrailPt: left/right world positions, strength k, time). A point is added each frame once the car has moved 3 cm; a jump of more than 10 m clears the ring.
+  - Light positions: T (the camera's look-at point) - nose*TrailBack +/- right*TrailSide + up*TrailHeight.
+  - Nose direction: carYaw if found (or while looking back), else velYaw.
+  - Strength: SmoothStep(TrailMinAccel, 4*TrailMinAccel + 0.5, accel), at least 0.6*nitro, smoothed over 0.12 s.
+  - Export DroneCam_GetTrail(out, max) (version.def): a header (n, width, bright, -), then the left points, then the right, newest first, with w = k*(1 - age/TrailTime)^2.
+  - ConfigVersion 37.
+- NewLook trail.inc: TrailDraw in the air pass after the rain. Cbuffer b9 (8208 bytes), additive blend, 510 instances of VS_Trail/PS_Trail.
+  - Each segment is a quad facing the eye, via RfClip / RfPixAngle; at least 2 px wide (then fainter).
+  - Pixel shader: red with a hotter core; hidden behind the scene with 0.5 m of slack, so the car's own body does not hide it.
+  - Params 397..404 (P_DC2_N 12), sub-heading H_DCTRAIL -51.
+- fxc test compile: VS_Trail and PS_Trail OK. Not seen in game yet: the light positions (TrailBack/Side/Height relative to T) are a guess.
+
+## dev.38 / DroneCam 0.47 (2026-11-03): trails only on nitro, placed on the car
+- In 0.46 the streaks began ahead of the car. T (the camera's look-at point) sits ahead of the car, and the heading was not found ("heading cam").
+- 0.47 reads the player car's own matrix (PlayerCarFrame):
+  - path: [0x1177868] + 0x24F70 + 0x6C0 = rc; [rc + 0xA6B4] = player idx; [rc + 0xA5D0 + idx*4] = vehicle; then VehiclePos's handle path to the object;
+  - the 64 bytes at object + 0xE0 = rows right, up, forward, position (position = +0x110, as VehiclePos reads).
+  - Checked: unit axes, up.y > 0.3, within 8 m of T. If forward points against the velocity, forward and right are both flipped.
+  - Not verified yet; the log says "trails: the car's own matrix found / not found".
+- Light positions in car terms: TrailLightBack 2.15, TrailLightApart 0.68, TrailLightHeight 0.75. Fallback: T - fwd*(back + 2.2), height - 0.6.
+- Streaks are drawn only on nitro (s.nitro > 0.05), plus TrailAfter (0.6 s). TrailMinAccel is gone. ConfigVersion 38; the NewLook params are renamed.
+
+## dev.39 / DroneCam 0.48 (2026-11-03): trails in the tail light's shape
+- Log of 0.47: "trails: the car's own matrix found". The screenshot showed the streaks right across, but starting a little high and forward.
+  - Defaults moved: TrailLightRear 2.3, TrailLightUp 0.68 (keys renamed, so the new defaults apply).
+- Shape: each light is now two world-space ribbons along the path:
+  - one flat across (TrailLightWidth 0.3 m, along the car's right axis);
+  - one upright (TrailLightTall 0.07 m, along its up axis).
+  - Together they form the slit light's band drawn out.
+- Per point the export now gives 16 floats (left, right, half width vector, half height vector).
+  - NewLook cbuffer b9: TrP[1024]; 1020 instances.
+  - Edge-on segments are kept 2 px across the streak's screen direction, fainter. Soft edges, hot core.
+- ConfigVersion 39.
+
+## dev.40 / DroneCam 0.49 (2026-11-03): trail length, near cut, start jitter
+- TrailTime did nothing visible. The chase camera is ~6 m back, and 1.5 s at speed is tens of metres, so every streak ran past the eye whatever the time.
+  - It is now TrailLength in metres (default 6): fade along the path, f*sqrt(f).
+  - Points older than 4 s are cut. The newest 0.3 m fades in.
+- Streaks were cut before the eye: a segment with one end behind the near plane (w < 0.3) was dropped whole. Now it is cut at w = 0.35.
+- Jerky start: drawing runs up to a frame after the camera update. The newest point is now moved on by the car's velocity times the time since it was recorded (performance counter, at most 0.05 s).
+- ConfigVersion 40.
+
+## DroneCam 0.50 (2026-11-03): TrailAfter works
+- The trails were keyed on s.nitro, the nitro look's smoothed value. It fades out over SmoothNitroOut after release, so TrailAfter was hidden inside that tail.
+- Now they key on nitroIn: the game's own nitro state, from the frame before. They hold for TrailAfter, then fade in 0.25 s.
+
+## dev.41 / DroneCam 0.51 (2026-11-03): two tail lights a side
+- Cars with four round lights (Corvette) got one band per side.
+- New settings:
+  - TrailLightsPerSide (1/2): with 2, "lights apart" is the middle of each pair.
+  - TrailLightPairGap (0.24 m): between the middles of the two lights of a pair.
+  - TrailLightTall: also in the menu now; set it equal to the width for round lights.
+- Export header: [1] = lights a side, [3] = the gap. VS_Trail draws 8 ribbons; each light of a pair is offset by +/- gap/2 along the half-width vector.
+- NewLook params 405..407 (P_DC2_N 15).
+- Still to do: per-car profiles. The car's identity is not read yet.
+
+## dev.42 / DroneCam 0.52 (2026-11-03): diagnostics: "no streaks", which car
+- Report: no streaks with 0.51 / dev.41. The logs looked fine: matrix found, shaders compiled, nitro on twice but briefly (0.25 s and 1 s, amounts 4 and 11). No cause found in the code.
+  - Added log lines: DroneCam "trails: nitro on/off (points, strength)"; NewLook "trails: N points, strongest, brightness, lights a side, first at" every 2 s while drawing.
+- Per-car tail lights need the car's identity. CarIdProbe logs, once per vehicle:
+  - every dword of the vehicle and of its object (0x800 bytes each) that points at text, directly or one level deeper;
+  - plus the first 8 dwords.
+  - Compare two cars' logs to find the name / id field.
+
+## 2026-11-03: NewLook 2.1.0-dev.44 / DroneCam 0.54
+- Trails were sometimes not drawn at all although DroneCam sent the data (logs: points, strength up to 0.98, in front of the camera). Cause: TrailDraw left the game's rasterizer and depth-stencil states in place, so culling/depth test from the game's current state could drop the ribbons. Fix: own RS (cull none, no depth clip) and DSS (depth off; the shader reads scene depth), restored after.
+- DroneCam 0.53 dumped only one DroneCam_car*.bin: switching cars keeps the same vehicle and object. 0.54 also dumps 2 s after the car jumps more than 25 m (a car change moves it).
+
+## 2026-11-03: NewLook 2.1.0-dev.45..49 (trail bug found)
+- dev.45: GPU pipeline-statistics + occlusion query around the trail draw: 4080 triangles, ~150k pixels written, so geometry was fine.
+- dev.46/47: DXVK test. NewLook hooked only the system d3d11/dxgi; with DXVK in the game folder it now hooks DXVK (detected by the "DXVK" string), and Detour moves plain gcc prologues (sub esp / push ebp; mov ebp, esp). DXVK itself was slower than native DX11 with NewLook and was removed again.
+- dev.48: debug look (scripts/NewLook_debug.ini [Debug] Trail=1): solid magenta streaks + a green square. Magenta showed in the right place.
+- dev.49, the cause: TrailDraw set constant buffers b5/b9 only for the vertex shader; PS_Trail read TrH.z (brightness) and Size from whatever the game had in PS b5/b9, mostly zero, so the streaks were black (additive: invisible), sometimes visible by chance. Fix: PS b5/b9 bound too, saved and restored.
+
+## 2026-11-03: trails finished; tyre smoke v1 (NewLook 2.1.0-dev.50..54, DroneCam 0.56..0.61)
+- Trail preview while the menu is on a trail setting (DroneCam_TrailPreview); built live from PlayerCarFrame each draw (the idle camera stopped the update path); menu use counts as input (no idle camera).
+- Per-car trail layout: car id = dword at object+0x10 (Corvette ZR1 = 00060005, same over sessions); [Car_<id>] sections (Name= optional); GetParam/SetParam go to the car section for the 7 layout keys; NewLook shows the car at the trail heading and re-pulls on a change (DroneCam_GetCar).
+- Streak start in the car at speed: the game state (PlayerCarFrame) runs 1-4 m ahead of the drawn car at 200+ km/h. NewLook puts the start on the drawn car (g_playerMat, extrapolated when 1-3 frames old) using DroneCam_GetTrailLayout, and drops recorded points ahead of it.
+- TrailDelay / TrailFadeIn / TrailFadeOut (408..410): a global envelope g_trailEnv on all points; ring cleared when it reaches 0.
+- Tyre smoke v1 (411..414, smoke.inc, VS_Smoke/PS_Smoke): DroneCam_GetSmoke gives rear wheel contacts (axle 1.35 m back, +-0.78 m) and emission max(burn, drift x speed); CPU puffs (480 max), sorted, soft noisy lit billboards in the air pass. Shaders compile with fxc. Not yet seen in game.
+- Tyre smoke v2 (dev.55): 1000 puffs, spread low and sideways, relax to g_wind (not to rest), ground clamp, flatter billboards (SmH.z 0.6), SmokeLight 415. Clouds follow g_wind direction (g_cloudOff -> SK13.yz, CloudWind()).
+- Tyre smoke dev.56: user: still balls, still too bright by day. Cause of brightness: own sun term without P2.y/pi scale + scene colour (tRainBg mip5) as ambient. Now lit like PS_Leaf (PanoSky*P2.x + SunLc*P2.y/pi, our sun shadow maps b7/s15/t57..66 + RfTop), no scene term. Balls: density now mostly world-space noise (shared by neighbouring puffs) with squared fall-off; bigger spawn radius, 0.4 s fade-in. smoke.inc moved after season.inc (needs sunshadow.inc globals).
+- Tyre smoke dev.57: user: too dense, still a bit bright, hard to see at night, heavy (air 1.5 -> 2.5 ms at 5120x1440). Now drawn into its own half-size RGBA16F target (g_smRT), then VS_SmokeUp/PS_SmokeUp lay it over (premultiplied); split view keeps full size. Puff Q.w = pixel scale for RfSceneDist. Emission 90->65, alpha 0.12+0.2e -> 0.07+0.13e; under roofs/bridges (RfTop) sky light x0.4; + 0.3 x blurred scene (tRainBg mip5) for lamps at night.
+- dev.57b: smoke vanished in dev.57: the half-size pass used g_smBlend (alpha ZERO/ONE, write mask 7) so the target alpha stayed 0 and PS_SmokeUp discarded all; own g_smBlendHalf (alpha ONE/INV_SRC_ALPHA, mask 15). User confirmed smoke back.
+- dev.58 + DroneCam 0.62: nitro plate (416..420, plate.inc, VS_Plate/PS_Plate, b11). DroneCam_GetNitro(o18): amount (world+0x264E0+0x20), state, key, car frame, velocity. Plate at rear right corner roof high, spring K=40 zeta 0.35 pushed by smoothed car acceleration, clamp 0.6 m; 7-segment digits + 20 cells; air pass, no depth test. Not yet seen in game.
+- Crash 2026-11-03: address space 230-800 MB free from start: ReShade dlss5-feed addon + LumeniteFX Kernel; disabled (dlss5-feed.addon32.off, ReShadePreset Techniques= empty, backup .bak_lumenite). Removing dxgi.dll (ReShade) itself crashed in RTSSHooks at device creation: keep ReShade. After: 1.27 GB free.
+- Nitro plate dev.58b..d: mirrored (camera B points left: R = -B); now a solid bowed strip by the car (DroneCam R points to the car LEFT), 1 m x 7 cm, foot R*1.45 - F*1.55 + U*0.3, burning ragged front (SmNoise) with sparks, inward swing held to 10 cm, no leader line.
+
+## 2.1.0-dev.58e..58l (2026-11-03)
+- Nitro plate (plate.inc) refined to a thin single-colour neon tube; burning front: flare, streak, sparks (58k: ~3x faster, each column its own speed).
+- 58l: fallen leaves lay on traffic cars. Cause: by day the traffic capture (carlights.inc, dayOnly) is skipped, so the shaders' car boxes (OnCar) hold no traffic, and traffic paint is too dull for the specular test. Fix: PS_Season also takes the cars' paint mask (water.inc, t93; needs params 109 + SSR). Log line 'car boxes for the shaders' added (rain.inc).
+- 58l: TrafficPaths (423, 424): debug view of the followed traffic cars (trafficviz.inc, VS/PS_TrPath, t97): their past path (Car.hp ring, 64 points), velocity arrow (2 s), footprint; green driving, yellow->red standing after driving, grey parked. Forces the traffic capture by day. Not the game's AI routes.
+
+## 2.1.0-dev.58m..58p (2026-11-03)
+- 58m: leaves' cells hashed by an integer hash (WetHash on whole cells repeated every ~3 cells: rows/checks). Car boxes for the shaders within 300 m (was 80: drone views had none). Traffic paths also as view 42.
+- 58n: g_viewR (42 drawn as 0): views other than 0/1/24 skip the air pass and parts of lighting.
+- 58o: traffic paths drawn at Present on the back buffer (after tone map/bloom: they were blown out white).
+- 58p: the game's traffic lanes. HAWAII\\TRAFFIC.BNDL is BND2 (v5, platform 1, 0x48-byte entries: id u64, usz[4], dsz[4], off[4], importOffset, type, importCount u16), zlib per resource. TrafficData = type 0x701 (2.3 MB), header: u16 ver 3, u16 hulls (294), u32 size, +0xc hull ptr array. Hull: u8 sections, spans, junctions, stoplines, neighbours, static vehicles, u16 rungs; +0x10 ptrs sections (48 B each), rungs (32 B: left xyz w, right xyz w), cumulative lengths, ... Section: u32 first rung, u8 rung count, +7 lane index, +8 u16 fwdHull[3], +0xe u16 backHull[3], +0x14 u8 fwdSect[3], +0x17 u8 backSect[3], +0x20 float length. 6758 sections. NewLook finds the resource in game memory (scan, header test, full parse), draws lanes near the camera and each car's lane + every forward branch 70 m (TrafficPathsLanes 425). Which branch a car takes is not read (yet).
+
+## 2.1.0-dev.58q..58x (2026-11-03): looking for the car's chosen turn; sky highlights
+- 58q..58s: research passes (logged). Section pointers found in memory were the game's own lists of all sections (rows 0x30 apart), not cars'. Copies of each car's position (floats within 2 m) with lane numbers near them in 8 ways: no shared offset.
+- 58t..58u: our own stack copy excluded (a false "global section at -4"). More kinds (hull ptr, u16 section + u16 hull, u32 pair, rung ptr).
+- 58v: research 3, by numbers alone: the cars' u32 global sections (hullSec[h] + s) sit densely in a few places (7 cars within 0x200 B at ~3a68c378, 5 at ~0a703c98). Slow (15..32 s).
+- 58w: AeHighlights (426, 0.7): auto exposure keeps a bright part of the frame (> 2 EV over the mean, 5..20 % of it) at ~2^0.5 at most: meant to keep the sky over a dark street from going white (untested).
+- 58x: research 4 only (2 and 3 removed): the u32 section numbers (>= 200), the dense windows (0x400 B, 3+ cars), each match dumped -0x40..+0x7c with C (its section) / F (one of its next sections) / S (any section), and the F offsets counted over the cars.
+- 58x result: the dense places were the game's index lists (0, 1, 2, ...), not cars'. A dead end.
+- 58y: from the game's code (capstone over the local image dump). 0x7c5900 / 0x7c5970: next / back section by choice index (unreferenced). 0x43aa40: picks the next section at random (a PCG step, mult 0x5851f42d4c957f2d, state at [arg+0x20]), weights per choice from the hull data (+0x28 / +0x2c floats). 0x7ca0e0 forward / 0x7ca430 back: walk a lane cursor a distance, taking the next section by a choice index arg. The cursor: +0 vec4, +0x10 float, +0x14 float (place along the rungs), +0x18 u32 hull, +0x1c u8 section, +0x1d u8 rung, +0x1e u8. (Earlier searches missed it: u32 hull, then the section byte at +4.) Research 5 looks for such cursors at the cars.
+- 58y result: no such cursors at the cars (only junk matches): that cursor is not how traffic cars keep their lane.
+- 58z: the traffic manager, from the code: pointer at 0x10edae8; +0x697fc / +0x69800 its TrafficData handle; 256 vehicle slots of 0x80 at +0x1bf80 (+0 u16 hull, +2 u8 section, +0x54 flags, bit 0 in use; +0x21 flags), places 0x40 each at +0x23f80 (compared by distance in 0x6029xx), another 0x10-byte array at +0x27f80; a slot index table at +0x2ae00 (u8 per hull?) into 0x498-byte records at +0x37f08. Research 6 reads the slots directly and marks (u16 hull, u8 section) pairs that are a next section.
+- 58z result: 0x10edae8 is another object (handle 7fffffff, slots at 0,0,0).
+- 58z2: the manager found by its TrafficData handle ([+0x697fc] + 0x28 deref + [+0x69800] = the TrafficData address): 2 candidates, one (0a31e780 that run) with 10 slots at seen cars, 7 on our lane. Slot layout confirmed: +0 u16 hull, +2 u8 section, +3 u8 (rung?), +4 float; +8..+0x1b up to 5 route entries u32 (u8 ?, u8 section, u16 hull), 0x7fffffff ends: the sections it will take, turns chosen (e.g. 237/32 > 215/81 > 215/82 > 215/84, at 82 it had 84 or 65). +0x54 flags (bit 0 in use).
+- 58z3: each car's chosen route drawn from its slot (cyan, 150 m along the listed sections); the old every-way drawing only for cars without a slot.
+- 58z3 result: routes right (the user), but blinking; the log: standing cars matched, driving ones mostly not (the slot place at +0x23f80 lags a moving car past 5 m).
+- 58z4: per car the slot kept (in use, within 30 m); a new one: within 30 m with our lane among its sections, else the nearest within 6 m.
+- 58z4 result: no blinking (the user: all fine).
+- 58z5: the aimed car (nearest the screen centre, 200 m): white footprint + mast, its route yellow 7 px, the alternative (first junction with 2+ ways: the next way after its choice, then first ways on) magenta; the other cars dimmed. Velocity arrows removed. N writes the alternative into its slot's route entries (byte 0 kept), a second later logged kept/changed. Whether the game obeys: to test.
+- 58z5 result: N works (the car takes the written turn; "changed" in the log = the entry list moved on as it drove).
+- 58z6: G (aimed car, then aimed road point): Dijkstra over the sections' next links by length; the slot's 5 route entries refilled from the path each frame, re-planned when off it, let go at the target; Ctrl+G lets all go. M (aimed lane end, then aimed lane start): a link written into a free next way of the game's section (VirtualProtect + SEH) and ours, kept in NewLook_traffic_links.txt and put in each start; Ctrl+M drops the pick or takes the last link off. Whether random traffic uses a new link (the choice weights at 0x43aa40 come from elsewhere): to see. Only while the traffic paths are on.
+- 58z6 result: G and M work; random traffic takes a new link too; but a link is a straight jump (no rungs between).
+- 58z7: links as curved lanes of their own. Hull struct is 0x40 bytes (+0 u8 sections, spans, junctions, stoplines, neighbours, static vehicles; +6 u16 rungs; +8..+0xf u16 counts (unknown, 0 in ours); +0x10 8 pointers: sections, rungs, running lengths per rung, ?, neighbours (12 B: 2 floats, u16 hull, u8 section), spans, ?, ?; +0x30 u8 list). 164 hulls are empty (one shared zero struct): the highest empty one takes our connectors (a block of ours, the hull pointer in the list at [TrafficData+0xc] swapped; the old block kept). Each connector: A's 48-byte section copied, rungs a Bezier from A's end along its way to B's start along its (2.5 m apart, 4..32), the width from A's to B's; next = B, back = A; A's free next way = the connector. Ours parsed again from a copy of TrafficData with the block appended. Taken off: A's way back to none, the connector kept till restart. Traffic editor Ctrl+T (traffic paths on, effects stay on: the overlay needs the mod's camera record): LMB = M, RMB / Del = the aimed link off (red), Ctrl+Z = the last off.
+
+## 2.1.0-dev.58z8 (2026-11-03)
+- Links: connectors now live in A's own hull (appended sections + rungs after the game's originals), not in empty hull 289 (cars despawned there: no spans/junctions). Original hull pointer read once per hull and restored when it has no links.
+- Taken-off links: their connector is dropped by a rebuild every ~2 s once no slot is on it or routes into it (TlConnBusy); before, it stayed as a dead trajectory till restart.
+- Blue crosshair at the screen centre (8 m out) in the editor (Ctrl+T) and while picking (M / G).
+- Ctrl+T editor: all mod look sections saved and set off on open (SecEnforce), restored on close; the pipeline stays on so paths still draw.
+- Not done: spawning a car on a chosen lane (needs RE of the manager's slot allocation).
+
+## 2.1.0-dev.58z9 (2026-11-03)
+- Cars took no link by themselves in 58z8: the turn choice (0x43aa40: r = PCG & 0xff; way 1 if r < w1*256, way 2 if r < w2*256, else way 0; w from the weight table via section +0x24) reads the game's ORIGINAL section, not the one in our swapped hull block. Now A's way z is written into the original section too (TlOrigWay), reset when the link goes.
+- Taken-off links never dropped: TlConnBusy looked at the whole hull (always some car on a live connector). Now per connector section; only a hull's last connectors are dropped (others' numbers stay under cars); the rest hidden from our lane drawing (g_tlHide) till restart.
+- Editor: S_TIME kept on, SecSunPass forced on while g_teOn (all sections off had stopped the pass the paths draw in).
+- The cross: the world editor's screen-space one (WeOverlay at Present), blue, in the editor and while picking (M / G); the world-space one removed.
+
+## 2.1.0-dev.58z10 (2026-11-03)
+- 58z9 test: 0 of ~20 cars took a link by themselves. The turn odds: section +0x24 indexes the table at [TrafficData + 0x10] (8 B entries: attrib collection, offset; data = [coll + 0x28] + off; +0x24 speed, +0x28 w1, +0x2c w2), read by 0x43aa40 / 0x43ccf0 / 0x43cd50 (no direct callers found by refs.py: virtual / indirect?). Guess: a lane with one way has w1 = 0.
+- TlOdds: the table copied (256 slots) with our entries appended (A's data copied, odds shared evenly), A's +0x24 pointed at it; restored when its links go. Logs each A's original w1/w2 (to confirm the guess).
+
+## 2.1.0-dev.58z11 (2026-11-03)
+- 58z10 log: the odds guess was wrong: A lanes' entries already have w1 0.5 (2 of 26 had 0). Kept (harmless). User: cars seem to drive A-to-B shortest; a lane-change link got used a lot, the old way then never.
+- RE note: 0x60afb0 = a section's time (length +0x20 / speed attrib +0x24); 0x60ce20 = a same-hull DFS over ways summing it (visited bitset), called from 0x60db90 (PCG % 100, hull +5 count, [hull+0x24] stride 0x50: the spawner?), not the route choice.
+- Logged now: per link, how many cars' routes go A -> link vs A -> another way ("traffic choice:" every 20 s).
+- Section starts drawn as bright posts (ends too where no way goes on).
+
+## 2.1.0-dev.58z12 (2026-11-03)
+- 58z11 stats (5 min, 25 links): only 196 96>215 36 (15 of 21) and 196 92>215 36 (2 of 8) taken by the game; all others 0 of up to 24. So the route is planned to a goal (shortest), the odds table is not what decides.
+- Now: a car with A in its route and the game's way after it: 1 in (A's ways) rerouted by us (connector, B, B's first ways). Checked 2 s later: kept / lost, logged in "traffic choice:". Runs only while the traffic paths are drawn (TcFrame).
+
+## 2.1.0-dev.58z13 (2026-11-03)
+- 58z12: 50/50 works (sent, kept, lost 0), but cars got stuck at one place then slid in zigzags, not physical. Cause (likely): a car with two link A's in its route flipped lastA between them and was re-rolled every 250 ms, its route written over while it drove; the "link" counts (100+ for 7 sent) showed the flipping.
+- Now: one decision per car per A (8 remembered per slot, cleared when the slot frees), and only with A ahead in the route (q >= 1), not the lane the car is on.
+- Seen: 215 74>215 47: sent 10, kept 0, lost 0 (all those cars gone within 2 s: despawned?). To look at.
+
+## 2.1.0-dev.58z14 (2026-11-03)
+- 58z13: cars sent on links froze at the connector's end, vanished, came back elsewhere and wandered off the roads; cars often not physical (through each other). User: maybe the turn's direction is needed.
+- Route entry byte 0 (kept from the old entry so far): guess = the way index (0..2) from the section before. Slot route accessors 0x5e90f0 / 0x5e9110 (slot*32 + q)*4 + 0x1bf88, only called indirectly; the writer not found.
+- Now measured from the game's own routes (cars we never touched): byte 0 vs the way taken, 200 pairs, histogram + samples logged ("traffic entries:"); if 90 %+ match, all our writes (links, G paths, N) put the way index there.
+
+## 2.1.0-dev.58z15 (2026-11-03)
+- 58z14 confirmed: route entry byte 0 = the way index from the section before (200 of 200: byte 0 -> way 0 x191, 1 -> 1 x6, 2 -> 2 x3). Now written by all our routes. The freeze at the connector's end stayed.
+- Next guess: B has no way back to the connector. Now a free back way of B (+0xe hull / +0x17 sect) = the connector, in the game's own section (the blocks copy it); freed when the link goes. Logged: how many set / with no free one.
+
+## 2.1.0-dev.58z16 (2026-11-03)
+- 58z15 (B's way back set for all 29): no change. Found: the manager's per-hull objects (160 x 0x498 at M+0x37f08; M+0x2ae00[hull] = which, 0xff none; set up by 0x5eafa0 when a hull streams in: +0x50 u16 per section = the car on it (0xffff none), +0x250 u8 x hull[3], +0x40 u8 per junction (hull +0x28 stride 0x150, +0x34), +0x490 u16 hull, +0x492 in use, +0x493 section count, +0x494 hull[3]). Ones set up before our rebuild keep the old count and junk at the connectors' indices: likely the freeze at a connector's end (a phantom car ahead), the teleport and cars going through each other.
+- TlHullObjFix: for active objects of our hulls, places from the stored count to the hull's now set to 0xffff, the count updated; at each rebuild and each second (logged when it changes something).
+
+## 2.1.0-dev.58z17 (2026-11-03)
+- 58z16: the hull objects were fixed (195 24->26, 196 99->109, 215 87->102, 216 58->60) but the freeze at the connector's end stayed.
+- Trace: the first 6 cars sent on links, 15 s each: slot section, +3, +4, flags +0x54/+0x55, place, the car-on-section entry and count, the first 3 route entries; every 0.5 s and at each section change; a dump of the slot (0x80) and place (0x40) when it stands 1.5 s.
+
+## 2.1.0-dev.58z18 (2026-11-03)
+- 58z17 traces: 5 of 6 sent cars drove A -> connector -> B fine; one stood 5 s on 215 42 (before A, others came and went on its section: a queue / a light), then its slot was freed and reused 600 m away (the "teleport": a respawn; our trail joins the two places = the zigzag). Slot +3 = int(+4), +4 = place along the section in rungs; +0x54 0x41 in use, 0x42/0x40 freeing.
+- User: our curves too smooth, cars slow on them. Now a rung each 6 m, 3..12 (was 2.5 m, 4..32).
+- Instead of the sent-car traces: any car standing 2 s on a link's A / connector / B or with a connector in its next 2 entries: logged (25 at most) with m left on its section, the car the manager has on it and on the next, that car's state, the slot dump.
+
+## 2.1.0-dev.58z19 (2026-11-03)
+- F (traffic paths on): the aimed car (white box) marked: its last 20 s logged from a per-slot history (every 250 ms: section + tag A / CONNECTOR / B, place along it, world place, the manager's car-on-section, 3 route entries, flags; one entry when the slot frees), the slot dump, then its next 20 s ("traffic mark:").
+
+## 2.1.0-dev.58z20 (2026-11-03)
+- F marks (58z19): slot 213 drove A 215 73 -> connector 215 101 to its end, then the route (written by our forced reroute: 3 entries at once) said 215 88 (another link's connector, 215 74>215 47) by way 1: the car jumped 25 m onto it = the teleport. So TlFirstFwd(connector 101) gave 88: its ways not B only (cause not found by reading).
+- Fixes: the forced route names B after the connector (not its first way); two links on one A (215 16, 196 2, 196 95 twice each) had picked the same free way (the plan saw the original before either was written), the second overwriting the first: now each its own.
+- TlLinkCheck at each rebuild: per link, the connector as in the game's block (ways on / back, rungs, the hull's count), A's way, ours; BAD marked.
+
+## 2.1.0-dev.58z21 (2026-11-03)
+- Traffic links: the forced reroute stops scanning the car's route after it writes one. Before, the loop went on with the stale old entry as "prev"; with chained links (A's next lane being another link's A, e.g. 215 73>10 then 215 74>47) the second link matched and wrote its connector right after ours (route 73 -> 101 -> 88), so the car froze at the connector's end, jumped ~25 m and zigzagged off-road. Found with the F mark (slot 213); TlLinkCheck showed the game data itself correct (29 links, 0 bad).
+
+## 2.1.0-dev.58z22 (2026-11-04)
+- Measured live (ReadProcessMemory sampler, 90 s, 389 sections): the game's own 90 deg junction turns (radius 6..13 m) are driven at 15..25 km/h; our connectors (70..80 deg, radius 20..28 m) at 19..28 km/h, i.e. the same, though twice as gentle. A 58 deg native turn: 44 km/h. So the AI's turn speed follows the angle more than the radius.
+- Test: odd links get dense rungs (each 1.5 m, up to 24), even links as before (6 m, up to 12), to see whether the speed follows the angle per rung.
+- Cars passing through each other: the marks (slots 154/222) show a car on connector 215 95 crossing native lane 215 84>83 4 m apart; our connectors are in no junction, so neither car yields. Slot +0x58/+0x5a look like the per-section car list links (prev/next slot).
+
+## Release 2.1.0 (2026-11-04): seasons, puddles, faster passes, DroneCam add-on support
+- NL_VERSION "2.1.0" (built from 2.1.0-dev.58z22: the traffic tools as they are; the odd/even connector rung test kept,
+  it only touches links a player makes in the experimental traffic editor).
+- The included NewLook.ini: 2.0.0's shipped values, every new setting at its code default (Season 0 = summer, the
+  tests and debug views 0), the DroneCam keys (DC_*) left out (DroneCam keeps them in its own ini).
+- New data file shipped: NewLook_puddles.txt. Not shipped: NewLook_traffic_links.txt, NewLook_world.txt (the author's).
+- Texts: publish/github/release_2.1.0.md, publish/nexus/update_2.1.0.txt (350 characters each).
+- Packaged: publish/release/NewLook_2.1.0(.zip); the repo copy, CHANGELOG, READMEs and the Nexus description refreshed.
