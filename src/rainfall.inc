@@ -5,9 +5,11 @@
 // the rain map (t51) there: no rain under roofs. Blended dest x (1 - a) + c (colour only).
 static ID3D11BlendState* g_rfBlend;
 static const UINT kRfStreaks = 48000, kRfSplashes = 6000;
+static void CarDripDraw(ID3D11DeviceContext* ctx, int cur, ID3D11ShaderResourceView* depth);   // (2.2.0-dev.303: carrain.inc)
 static void RainfallDraw(ID3D11DeviceContext* ctx, int cur, ID3D11ShaderResourceView* depth)
 {
-    float R = g_wxRain > 0 ? g_wxRain : 0.0f;
+    CarDripDraw(ctx, cur, depth);   // (2.2.0-dev.303: the drops falling off the player's car; also when it no longer rains)
+    float R = WxRainFall();   // (2.2.0-dev.375: none in winter: it snows)
     if (R < 0.01f || !g_vsRain || !g_psRain || !g_vsSplash || !g_psSplash || g_camFrame[cur] != g_frame + 1 || !g_rainCb) return;
     bool streaks = g_p[217].v > 0, splashes = g_p[220].v > 0;
     if (!streaks && !splashes) return;
@@ -44,10 +46,11 @@ static void RainfallDraw(ID3D11DeviceContext* ctx, int cur, ID3D11ShaderResource
     ctx->PSSetShaderResources(79, 1, &g_camRec[cur].srv);
     ctx->PSSetShaderResources(17, 1, &depth);
     ctx->PSSetShaderResources(80, 1, &g_hrt[6].srv);   // the scene with its mips (the light round a drop)
+    g_snapUsed = g_frame;   // (2.2.0-dev.22: keep it made)
     ID3D11ShaderResourceView* sky[2] = { g_panoSrv[g_panoLast], g_probeSrv };
     ctx->PSSetShaderResources(67, 2, sky);
     ID3D11SamplerState* smp[3] = { g_sPoint, g_sWrap, g_sText };
-    ctx->PSSetSamplers(11, 3, smp);
+    PsSmp(ctx, 11, 3, smp);
     ctx->IASetInputLayout(0);
     ctx->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLESTRIP);
     ctx->OMSetBlendState(g_rfBlend, 0, 0xffffffff);
@@ -93,7 +96,7 @@ static float LdRnd() { g_ldRnd ^= g_ldRnd << 13; g_ldRnd ^= g_ldRnd >> 17; g_ldR
 static void LensTick(float dt)
 {
     if (dt <= 0) return;
-    float amt = g_p[230].v > 0.5f ? g_p[228].v : 0.0f, R = g_wxRain > 0 ? g_wxRain : 0.0f, size = g_p[229].v;   // (1.86: LensDropsOn)
+    float amt = g_p[230].v > 0.5f ? g_p[228].v : 0.0f, R = WxRainFall(), size = g_p[229].v;   // (1.86: LensDropsOn)
     if (g_bbW && g_bbH) g_ldAspect = (float)g_bbW / g_bbH;
     if (!g_camKnown) return;
     // the camera's axes from its record (A + B u + C v: the view ray; B to the right, C down the screen)
@@ -198,7 +201,7 @@ static void LensDraw(ID3D11DeviceContext* ctx)
     if (!g_ldCb) {
         D3D11_BUFFER_DESC bd = {};
         bd.ByteWidth = sizeof(data); bd.Usage = D3D11_USAGE_DYNAMIC; bd.BindFlags = D3D11_BIND_CONSTANT_BUFFER; bd.CPUAccessFlags = D3D11_CPU_ACCESS_WRITE;
-        if (FAILED(g_dev->CreateBuffer(&bd, 0, &g_ldCb))) { g_ldCb = 0; return; }
+        if (FAILED(NlBuf(__FILE__, __LINE__, &bd, 0, &g_ldCb))) { g_ldCb = 0; return; }
     }
     D3D11_MAPPED_SUBRESOURCE m;
     if (FAILED(ctx->Map(g_ldCb, 0, D3D11_MAP_WRITE_DISCARD, 0, &m))) return;
@@ -216,10 +219,11 @@ static void LensDraw(ID3D11DeviceContext* ctx)
     // ours
     ctx->VSSetConstantBuffers(10, 1, &g_ldCb);
     ctx->PSSetShaderResources(80, 1, &g_hrt[6].srv);
+    g_snapUsed = g_frame;   // (2.2.0-dev.22: keep it made)
     ID3D11ShaderResourceView* sky[2] = { g_panoSrv[g_panoLast], g_probeSrv };
     ctx->PSSetShaderResources(67, 2, sky);
     ID3D11SamplerState* smp[3] = { g_sPoint, g_sWrap, g_sText };
-    ctx->PSSetSamplers(11, 3, smp);
+    PsSmp(ctx, 11, 3, smp);
     ctx->IASetInputLayout(0);
     ctx->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLESTRIP);
     ctx->OMSetBlendState(g_rfBlend, 0, 0xffffffff);
@@ -231,7 +235,7 @@ static void LensDraw(ID3D11DeviceContext* ctx)
     SplitEnd(ctx, ss);
     // back
     ctx->VSSetConstantBuffers(10, 1, &sVcb); ctx->VSSetShader(sVs, 0, 0); ctx->IASetInputLayout(sIl); ctx->IASetPrimitiveTopology(sTop);
-    ctx->PSSetShaderResources(67, 2, sPsrv); ctx->PSSetShaderResources(80, 1, &sBg); ctx->OMSetBlendState(sBl, sBf, sBm); ctx->PSSetSamplers(11, 3, sSmp);
+    ctx->PSSetShaderResources(67, 2, sPsrv); ctx->PSSetShaderResources(80, 1, &sBg); ctx->OMSetBlendState(sBl, sBf, sBm); PsSmp(ctx, 11, 3, sSmp);
     IUnknown* rel[] = { sVcb, sVs, sIl, sPsrv[0], sPsrv[1], sBg, sBl, sSmp[0], sSmp[1], sSmp[2] };
     for (int i = 0; i < (int)(sizeof(rel) / sizeof(rel[0])); ++i) if (rel[i]) rel[i]->Release();
 }

@@ -1857,7 +1857,7 @@ static ID3D11Texture2D* g_tvBb;
 static ID3D11RenderTargetView* g_tvBbRtv;
 static void TrPathPresent(IDXGISwapChain* sc, ID3D11DeviceContext* ctx)
 {
-    if (!TvOn() || !g_vsTrPath || !g_psTrPath || !g_tvDrawN || !g_tvFrame || g_frame + 1 - g_tvFrame > 2 || g_tvCur < 0) return;
+    if ((!TvOn() && !LampDbgOn() && !KnockDbgOn() && !LpTestOn()) || !g_vsTrPath || !g_psTrPath || !g_tvDrawN || !g_tvFrame || g_frame + 1 - g_tvFrame > 2 || g_tvCur < 0) return;
     if (!g_camRec[g_tvCur].srv || !g_tvDepth) return;
     ID3D11Texture2D* bb = 0;
     if (FAILED(sc->GetBuffer(0, __uuidof(ID3D11Texture2D), (void**)&bb)) || !bb) return;
@@ -1874,7 +1874,7 @@ static void TrPathPresent(IDXGISwapChain* sc, ID3D11DeviceContext* ctx)
         d.ByteWidth = sizeof(g_tvSeg) + 16; d.Usage = D3D11_USAGE_DYNAMIC; d.BindFlags = D3D11_BIND_SHADER_RESOURCE; d.CPUAccessFlags = D3D11_CPU_ACCESS_WRITE;
         D3D11_SHADER_RESOURCE_VIEW_DESC sv = {};
         sv.Format = DXGI_FORMAT_R32G32B32A32_FLOAT; sv.ViewDimension = D3D11_SRV_DIMENSION_BUFFER; sv.Buffer.NumElements = kTvSegs * 3 + 1;
-        if (FAILED(g_dev->CreateBuffer(&d, 0, &g_tvBuf)) || FAILED(g_dev->CreateShaderResourceView(g_tvBuf, &sv, &g_tvSrv))) {
+        if (FAILED(NlBuf(__FILE__, __LINE__, &d, 0, &g_tvBuf)) || FAILED(g_dev->CreateShaderResourceView(g_tvBuf, &sv, &g_tvSrv))) {
             if (g_tvBuf) g_tvBuf->Release();
             g_tvBuf = 0; g_tvSrv = 0;
             return;
@@ -1913,12 +1913,12 @@ static void TrPathPresent(IDXGISwapChain* sc, ID3D11DeviceContext* ctx)
     ID3D11RasterizerState* sRs = 0; ctx->RSGetState(&sRs);
     ID3D11DepthStencilState* sDs = 0; UINT sRef = 0; ctx->OMGetDepthStencilState(&sDs, &sRef);
     D3D11_VIEWPORT vp = { 0, 0, (float)bd.Width, (float)bd.Height, 0, 1 };
-    ctx->OMSetRenderTargets(1, &g_tvBbRtv, 0);
+    OmSet(ctx, 1, &g_tvBbRtv, 0);
     ctx->RSSetViewports(1, &vp);
     ctx->VSSetConstantBuffers(5, 1, &g_cb); ctx->PSSetConstantBuffers(5, 1, &g_cb);
     ctx->VSSetShaderResources(79, 1, &g_camRec[g_tvCur].srv); ctx->VSSetShaderResources(97, 1, &g_tvSrv);
     ctx->PSSetShaderResources(79, 1, &g_camRec[g_tvCur].srv); ctx->PSSetShaderResources(17, 1, &g_tvDepth); ctx->PSSetShaderResources(97, 1, &g_tvSrv);
-    ctx->PSSetSamplers(11, 1, &g_sPoint);
+    PsSmp(ctx, 11, 1, &g_sPoint);
     ctx->IASetInputLayout(0);
     ctx->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLESTRIP);
     ctx->OMSetBlendState(g_tvBlend, 0, 0xffffffff);
@@ -1927,15 +1927,111 @@ static void TrPathPresent(IDXGISwapChain* sc, ID3D11DeviceContext* ctx)
     ctx->VSSetShader(g_vsTrPath, 0, 0);
     oPSSetShader(ctx, g_psTrPath, 0, 0);
     oDrawInstanced(ctx, 4, g_tvDrawN, 0, 0);
-    ctx->OMSetRenderTargets(1, &sRtv, sDsv);
+    OmSet(ctx, 1, &sRtv, sDsv);
     ctx->RSSetViewports(nVp, sVp);
     ctx->RSSetState(sRs); ctx->OMSetDepthStencilState(sDs, sRef);
     ctx->VSSetConstantBuffers(5, 1, &sVcb); ctx->PSSetConstantBuffers(5, 1, &sPcb);
     ctx->VSSetShaderResources(79, 1, &sV[0]); ctx->VSSetShaderResources(97, 1, &sV[1]);
     ctx->PSSetShaderResources(79, 1, &sP[0]); ctx->PSSetShaderResources(17, 1, &sP[1]); ctx->PSSetShaderResources(97, 1, &sP[2]);
-    ctx->PSSetSamplers(11, 1, &sSm);
+    PsSmp(ctx, 11, 1, &sSm);
     ctx->OMSetBlendState(sBl, sBf, sBm);
     ctx->VSSetShader(sVs, 0, 0); oPSSetShader(ctx, sPs, 0, 0); ctx->IASetInputLayout(sIl); ctx->IASetPrimitiveTopology(sTop);
     IUnknown* rel[] = { sRtv, sDsv, sVcb, sPcb, sV[0], sV[1], sP[0], sP[1], sP[2], sSm, sBl, sVs, sPs, sIl, sRs, sDs };
     for (int i = 0; i < (int)(sizeof(rel) / sizeof(rel[0])); ++i) if (rel[i]) rel[i]->Release();
+}
+
+// 2.2.0-dev.177 (LampDebug 504): a dot on each map lamp LampsUpload looked at this frame (g_lampSt), drawn with the
+// traffic paths' lines on the back buffer (dimmed behind the scene, not hidden): green in the list (full light), yellow
+// the far lamps (cheap light), red cut (in reach and in view, no room in the list), grey out (knocked down, no post),
+// blue (dev.179) hidden behind the scene and given way (not in the list)
+// 2.2.0-dev.343 (LampKnockDebug 624): why a lamp goes out or stays lit, over the picture. The player's car: its "touch"
+// box (GlCarHitTick: + 0.6 m, yellow) and its "into the post" box (+ 0.05 sides / + 0.25 nose and tail, red). Each tied
+// or breakable lamp within 80 m: a line from its post to the lamp in the colour of what decides it, a ring on the post
+static void KnockRing(const float* c, float r, const float* col, float w)
+{
+    float a[3], b[3];
+    for (int k = 0; k < 12; ++k) {
+        float t0 = k * 0.5236f, t1 = (k + 1) * 0.5236f;
+        a[0] = c[0] + r * cosf(t0); a[1] = c[1]; a[2] = c[2] + r * sinf(t0);
+        b[0] = c[0] + r * cosf(t1); b[1] = c[1]; b[2] = c[2] + r * sinf(t1);
+        TvSeg(a, b, col, 1.0f, 1.0f, w);
+    }
+}
+static void KnockDbgFill()
+{
+    static const float cOut[3] = { 1.0f, 0.1f, 0.1f }, cNo[3] = { 0.5f, 0.5f, 0.5f }, cPost[3] = { 0.2f, 1.0f, 0.3f },
+                       cFlag[3] = { 1.0f, 0.55f, 0.0f }, cLost[3] = { 0.1f, 0.9f, 1.0f }, cGame[3] = { 0.3f, 0.45f, 1.0f },
+                       cTouch[3] = { 1.0f, 0.2f, 1.0f }, cYel[3] = { 1.0f, 0.9f, 0.1f }, cWhite[3] = { 1, 1, 1 };
+    int cnt[6] = {};
+    // the car's boxes (as GlCarHitTick: its matrix rows 0 / 2 the side / forward axes)
+    if (g_playerSeen && g_frame + 1 - g_playerSeen <= 2) {
+        const float* m = g_playerMat;
+        float ax[3][3];
+        for (int r = 0; r < 3; ++r) {
+            float l = sqrtf(m[r * 4] * m[r * 4] + m[r * 4 + 1] * m[r * 4 + 1] + m[r * 4 + 2] * m[r * 4 + 2]);
+            for (int j = 0; j < 3; ++j) ax[r][j] = l > 1e-5f ? m[r * 4 + j] / l : (r == j ? 1.0f : 0.0f);
+        }
+        const float mg[2] = { 0.6f, 0.05f };   // (2.2.0-dev.344: rain.inc InCarShape, rounded)
+        for (int b = 0; b < 2; ++b) {
+            float hx = kCarHX + mg[b], hz = kCarHZ + mg[b], r = kCarRound + mg[b], prev[3], first[3];
+            static const float sx[4] = { 1, -1, -1, 1 }, sz[4] = { 1, 1, -1, -1 };
+            for (int q = 0, n = 0; q < 4; ++q)
+                for (int s = 0; s <= 4; ++s, ++n) {
+                    float t = (q + s / 4.0f) * 1.5708f, cx = sx[q] * (hx - r) + r * cosf(t), cz = sz[q] * (hz - r) + r * sinf(t), pt[3];
+                    for (int j = 0; j < 3; ++j) pt[j] = m[12 + j] + (j == 1 ? 0.3f : 0) + ax[0][j] * cx + ax[2][j] * cz;
+                    if (n) TvSeg(prev, pt, b ? cOut : cYel, 0.9f, 0.9f, b ? 3.0f : 2.0f); else memcpy(first, pt, 12);
+                    memcpy(prev, pt, 12);
+                }
+            TvSeg(prev, first, b ? cOut : cYel, 0.9f, 0.9f, b ? 3.0f : 2.0f);
+        }
+    }
+    for (int i = 0; i < g_mapCount; ++i) {
+        MapLamp& L = g_map[i];
+        bool brk = LampShownBreakable(L) && L.breakable != 2;
+        if (!L.hasObj && !brk) continue;
+        if (Dist2(L.p, g_cam[3]) > 80.0f * 80.0f) continue;
+        bool deep = L.glCarDeep && g_frame + 1 - L.glCarDeep < 480;
+        bool out = L.glKnock > 0.5f || deep || L.propState == PS_KNOCKED || L.propState == PS_GONE;
+        const float* col; int k;
+        if (!brk) { col = cNo; k = 0; }                                   // "breakable: no": never out
+        else if (out) { col = cOut; k = 1; }                              // out now
+        else if (L.hasObj && L.propAddr && L.propFlagAt) { col = cFlag; k = 2; }   // post found, flagged by the game, standing: lit
+        else if (L.hasObj && L.propAddr) { col = cPost; k = 3; }          // post found standing: the post decides
+        else if (L.hasObj) { col = cLost; k = 4; }                        // post not found: only the car into it
+        else { col = cGame; k = 5; }                                      // untied breakable: the game's lamp drawn or not
+        ++cnt[k];
+        float base[3] = { L.hasObj ? L.obj[0] : L.p[0], L.hasObj ? L.obj[1] : L.p[1] - 6.0f, L.hasObj ? L.obj[2] : L.p[2] };
+        TvSeg(base, L.p, col, 0.9f, 0.9f, out ? 4.0f : 2.5f);
+        bool touch = L.glCarHit && g_frame + 1 - L.glCarHit < 120;
+        float rb[3] = { base[0], base[1] + 0.3f, base[2] };
+        KnockRing(rb, 0.35f, touch ? cTouch : col, touch ? 4.0f : 2.0f);
+        if (out) KnockRing(rb, 0.8f, cOut, 3.0f);
+        // the game-lamp path counting up (0 .. 0.5 lit, out above): a white bar over the lamp, its length the count
+        // (2.2.0-dev.345: a post not found: its 120 frames in a row counted the same way, 0 .. 2 m)
+        float cntK = L.glKnock > (float)L.glMiss / 240.0f ? L.glKnock : (float)L.glMiss / 240.0f;
+        if (!out && cntK > 0.01f) { float t0[3] = { L.p[0], L.p[1] + 0.5f, L.p[2] }, t1[3] = { L.p[0], L.p[1] + 0.5f + 4.0f * cntK, L.p[2] }; TvSeg(t0, t1, cWhite, 1.0f, 1.0f, 4.0f); }
+        TvSeg(L.p, L.p, col, 1.0f, 1.0f, 7.0f);
+    }
+    { static DWORD said; if (GetTickCount() - said > 5000) { said = GetTickCount(); Log("lamp knock debug (80 m): never out %d, out %d, post flagged (lit) %d, post standing %d, post not found %d, untied by the game's lamp %d", cnt[0], cnt[1], cnt[2], cnt[3], cnt[4], cnt[5]); } }
+}
+static void LampDbgFill(int cur, ID3D11ShaderResourceView* depth)
+{
+    if ((!LampDbgOn() && !KnockDbgOn() && !LpTestOn()) || !g_vsTrPath || !g_psTrPath || !depth || g_camFrame[cur] != g_frame + 1) return;
+    if (!TvOn()) g_tvN = 0;
+    if (KnockDbgOn()) KnockDbgFill();   // (2.2.0-dev.343)
+    if (LpTestOn()) LpTestFill();   // (2.2.0-dev.448: lamps by sample, the test's boxes)
+    if (!LampDbgOn()) { g_tvDrawN = g_tvN; g_tvCur = cur; g_tvDepth = depth; g_tvFrame = g_frame + 1; return; }
+    // (2.2.0-dev.431: 3 yellow = in the list past the green reach (the yellow tier); 7 = cut, no light at all: dim brown)
+    static const float kCol[8][3] = { { 0, 0, 0 }, { 0.2f, 1.0f, 0.3f }, { 1.0f, 0.15f, 0.1f }, { 1.0f, 0.85f, 0.1f },   /* (dev.183: 2 red, 3 yellow: swapped, the user read red as worse) */ { 0.55f, 0.55f, 0.55f }, { 0.25f, 0.5f, 1.0f }, { 0, 0, 0 }, { 0.45f, 0.3f, 0.12f } };
+    int cnt[8] = {};   // (dev.179: 5 blue: hidden behind the scene, given way, not in the list)
+    for (int i = 0; i < g_mapCount; ++i) {
+        int st = g_lampSt[i];
+        if (!st || st > 7 || st == 6) continue;
+        ++cnt[st];
+        const float* p = g_map[i].p;
+        TvSeg(p, p, kCol[st], 1.0f, 1.0f, st == 1 ? 9.0f : 7.0f);
+    }
+    g_lampCutN = cnt[3];
+    { static DWORD said; if (GetTickCount() - said > 5000) { said = GetTickCount(); Log("lamp debug: in the list %d (+ %d car lights; %d hidden, %d out of the view), far (cheap) %d, yellow tier %d, cut (no light) %d, out %d, hidden (gave way) %d, far skipped (nothing to light / hidden) %d; lighting nothing seen (LampSeenCull) %d, looked at %d, came back %d; CPU near loop %.2f ms, far loop %.2f ms", cnt[1], g_carLit, g_carHid, g_carOut, cnt[2], cnt[3], cnt[7], cnt[4], cnt[5], g_farNothing, g_snCut, g_snN, g_snBack, g_lcpuNear, g_lcpuFar); g_snBack = 0; } }
+    g_tvDrawN = g_tvN; g_tvCur = cur; g_tvDepth = depth; g_tvFrame = g_frame + 1;
 }

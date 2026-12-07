@@ -169,6 +169,7 @@ static HRESULT STDMETHODCALLTYPE HkCreateVS(ID3D11Device* dev, const void* code,
     HT_CALL(ht, hr = oCreateVS(dev, code, size, cl, out));
     if (SUCCEEDED(hr) && out && *out && code) {
         VsExamine(code, size, *out);
+        VsGliNote(code, size, *out);   // 2.2.0-dev.39 (skyrefl.inc)
         CoronaNote(code, size, *out);   // the game's sun corona (sunshadow.inc)
         FlareNote(code, size, *out, true);   // its flare
         LONG k = InterlockedIncrement(&g_vsCodeN) - 1;
@@ -230,7 +231,7 @@ static bool ReadVsConst(ID3D11DeviceContext* ctx, int slot, int off, float* out)
         D3D11_BUFFER_DESC sd = {};
         sd.ByteWidth = bd.ByteWidth; sd.Usage = D3D11_USAGE_STAGING; sd.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
         ID3D11Buffer* st = 0;
-        if (SUCCEEDED(g_dev->CreateBuffer(&sd, 0, &st))) {
+        if (SUCCEEDED(NlBuf(__FILE__, __LINE__, &sd, 0, &st))) {
             ctx->CopyResource(st, cb);
             D3D11_MAPPED_SUBRESOURCE m;
             if (SUCCEEDED(ctx->Map(st, 0, D3D11_MAP_READ, 0, &m))) { memcpy(out, (char*)m.pData + off, 64); ctx->Unmap(st, 0); ok = true; }
@@ -286,7 +287,7 @@ static void ReconDraw(ID3D11DeviceContext* ctx, const DrawCall& d)
             D3D11_BUFFER_DESC bd; cb->GetDesc(&bd);
             D3D11_BUFFER_DESC sd = {}; sd.ByteWidth = bd.ByteWidth; sd.Usage = D3D11_USAGE_STAGING; sd.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
             ID3D11Buffer* st = 0;
-            if (SUCCEEDED(g_dev->CreateBuffer(&sd, 0, &st))) {
+            if (SUCCEEDED(NlBuf(__FILE__, __LINE__, &sd, 0, &st))) {
                 ctx->CopyResource(st, cb);
                 D3D11_MAPPED_SUBRESOURCE m;
                 if (SUCCEEDED(ctx->Map(st, 0, D3D11_MAP_READ, 0, &m))) {

@@ -154,7 +154,7 @@ static void TrailDraw(ID3D11DeviceContext* ctx, int cur, ID3D11ShaderResourceVie
     if (!g_trCb) {
         D3D11_BUFFER_DESC d = {};
         d.ByteWidth = sizeof(g_trData); d.Usage = D3D11_USAGE_DYNAMIC; d.BindFlags = D3D11_BIND_CONSTANT_BUFFER; d.CPUAccessFlags = D3D11_CPU_ACCESS_WRITE;
-        if (FAILED(g_dev->CreateBuffer(&d, 0, &g_trCb))) { g_trCb = 0; return; }
+        if (FAILED(NlBuf(__FILE__, __LINE__, &d, 0, &g_trCb))) { g_trCb = 0; return; }
     }
     if (!g_trBlend) {
         D3D11_BLEND_DESC bd = {};
@@ -202,7 +202,7 @@ static void TrailDraw(ID3D11DeviceContext* ctx, int cur, ID3D11ShaderResourceVie
     ctx->VSSetShaderResources(17, 1, &depth);
     ctx->PSSetShaderResources(79, 1, &g_camRec[cur].srv);
     ctx->PSSetShaderResources(17, 1, &depth);
-    ctx->PSSetSamplers(11, 1, &g_sPoint);
+    PsSmp(ctx, 11, 1, &g_sPoint);
     ctx->IASetInputLayout(0);
     ctx->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLESTRIP);
     ctx->OMSetBlendState(g_trBlend, 0, 0xffffffff);
@@ -242,7 +242,7 @@ static void TrailDraw(ID3D11DeviceContext* ctx, int cur, ID3D11ShaderResourceVie
     ctx->PSSetConstantBuffers(5, 1, &sPcb[0]); ctx->PSSetConstantBuffers(9, 1, &sPcb[1]);
     ctx->VSSetShaderResources(79, 1, &sVsrv[0]); ctx->VSSetShaderResources(17, 1, &sVsrv[1]);
     ctx->PSSetShaderResources(79, 1, &sPsrv[0]); ctx->PSSetShaderResources(17, 1, &sPsrv[1]);
-    ctx->PSSetSamplers(11, 1, &sSm);
+    PsSmp(ctx, 11, 1, &sSm);
     ctx->OMSetBlendState(sBl, sBf, sBm);
     ctx->VSSetShader(sVs, 0, 0); ctx->IASetInputLayout(sIl); ctx->IASetPrimitiveTopology(sTop);
     IUnknown* rel[] = { sVcb[0], sVcb[1], sPcb[0], sPcb[1], sVsrv[0], sVsrv[1], sPsrv[0], sPsrv[1], sSm, sBl, sVs, sIl, sRs, sDs };

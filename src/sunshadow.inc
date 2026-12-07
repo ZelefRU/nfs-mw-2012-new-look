@@ -70,7 +70,7 @@ static ID3D11ShaderResourceView* g_ssC1Srv;
 static ID3D11Texture2D* g_ssC2Tex;               // 2: the same
 static ID3D11DepthStencilView* g_ssC2Dsv;
 static ID3D11ShaderResourceView* g_ssC2Srv;
-static const int kSsPacks = 7;                   // views to draw with: 0; kept f (cascade f+1): 1 + 2f in use, 2 + 2f being built
+static const int kSsPacks = 10;                   // views to draw with: 0; kept f (cascade f+1): 1 + 2f in use, 2 + 2f being built; 7 / 8: kept 0 in use / being built (dev.322)
 static int g_ssRes;
 static ID3D11RasterizerState* g_ssRs;
 static ID3D11DepthStencilState* g_ssDs;
@@ -91,7 +91,7 @@ static bool g_ssLive;                            // the near maps are being draw
 static unsigned g_ssDrawnFrame;                  // frame + 1 of the near maps in the texture
 static unsigned g_ssMaskFrame[2];                // frame + 1 each smoothed mask was made
 static ID3D11Query* g_ssSubQ[3];                // (test harness only: timestamps after the mask, its smoothing, the frame-size pass)
-static float g_ssCbData[4 * 28];                 // what the constants hold (SunShadowCB)
+static float g_ssCbData[4 * 33];   // (dev.328: + SX2; dev.331: + CR[3], CS)                 // what the constants hold (SunShadowCB)
 static const float kSsShiftReach = 200.0f;       // casters up to this far (m) are found when the sun has moved since a map was drawn
 static unsigned g_ssGameSkipped;                 // the game's own shadow draws left out (SkipGameShadows)
 static float g_ssSunStepFixed;                  // (test harness: one fixed sun step, deg, for all kept maps; 0 = by the sun's height)
@@ -102,9 +102,41 @@ static bool g_ssFailed;
 // kept cascades 1, 2, 3 (index 0, 1, 2): placement, kept, drawn again in shares
 struct SsFar { bool valid, building, budgetHit; int cur; float C[3], sun[3], bC[3], bSun[3], bRows[12], bSc[4]; unsigned built, buildFrames, added; };
 static SsFar g_ssFar[3];
+// 2.2.0-dev.322 (the user: saw teeth by shadow edges, yellow in view 18; lit cuts between shadows now and then): map 0 was
+// still filled only from the game's own draws of the frame. Where it lacked a caster (culled to the game's view), the
+// far check found it in a coarse kept map (its 40 cm staircase past the real edge: the teeth), or did not look (another
+// caster near: a cut). Now cascade 0 is kept too, as 1-3 (the still casters, from the game's draws and the caster list;
+// drawn again into a spare when the camera has gone 10 m or the sun has moved), and map 0 starts every frame as a copy of
+// it (a depth pass: CopyResource between depth textures gives zeros on the user's driver) with the moving things drawn
+// on; map 0's placement is the kept one's. With it (and the list) the far check leaves out casters inside the finer map.
+static SsFar g_ssK0;
+static float g_k0Rows[12], g_k0Sc[4];
+static ID3D11Texture2D* g_k0Tex[2];
+static ID3D11DepthStencilView* g_k0Dsv[2];
+static ID3D11ShaderResourceView* g_k0Srv[2];
+static ID3D11VertexShader* g_k0Vs;
+static ID3D11PixelShader* g_k0Ps;
+static ID3D11DepthStencilState* g_k0Ds;
+static ID3D11RasterizerState* g_k0Rs;
+static bool g_k0Tried, g_k0CopyPending;
+static unsigned g_k0Rebuilds;
+// 2.2.0-dev.331 (the user: now the car is found well, give it its own shadows of high quality): the player's car's own
+// map: 2048^2 along the sun over 7.2 m round it (3.5 mm texels; along the sun it holds what lies 100 m either side), drawn
+// every frame from the game's shadow draws of the car's parts near where it is. Being along the sun it holds the car's
+// whole shadow wherever it falls (on itself, the ground, a wall). The parts are left out of map 0 then; the mask takes the
+// least of the cascades' and this map's (CarMapVis, NewLook.hlsl). ShadowCarMap (623) off: as before.
+static const int kCsRes = 2048;
+static const float kCsHalf = 3.6f, kCsDepthR = 100.0f;
+static ID3D11Texture2D* g_cmTex;
+static ID3D11DepthStencilView* g_cmDsv;
+static ID3D11ShaderResourceView* g_cmSrv;
+static bool g_cmOn;
+static float g_cmC[3];
+static unsigned g_cmDraws, g_cmFrames;
 // the instances in each kept map (in use / being built)
 struct SsKeySet { unsigned long long k[32768]; int n; };
 static SsKeySet g_ssKeys[3][2];
+static SsKeySet g_k0Keys[2];                     // (dev.322: kept 0's)
 static bool SsKeyHas(const SsKeySet& s, unsigned long long key)
 {
     unsigned h = (unsigned)(key ^ (key >> 32)) * 2654435761u;
@@ -119,7 +151,7 @@ static void SsKeyAdd(SsKeySet& s, unsigned long long key)
 }
 static void SsKeyClear(SsKeySet& s) { memset(s.k, 0, sizeof(s.k)); s.n = 0; }
 // every instance seen: when last, how many frames running, still or not; the frame it went into each moving map
-struct SsInst { unsigned long long key; unsigned last, run, dyn[2], nearF; bool still, noted; };   // noted: looked at as a mover once still; nearF: drawn into our nearest (frame + 1)
+struct SsInst { unsigned long long key; unsigned last, run, dyn[2], nearF; bool still, noted, scFail; };   // scFail: could not go into the caster list (dev.318)   // noted: looked at as a mover once still; nearF: drawn into our nearest (frame + 1)
 static SsInst g_ssInst[65536];
 static unsigned long long g_ssNew[2][256];       // instances first seen in the last two frames (moving things show as never seen again)
 static int g_ssNewN[2];
@@ -183,7 +215,7 @@ static void SsMeshRequest(ID3D11DeviceContext* ctx, SsMeshR& m, const DrawCall& 
         sd.ByteWidth = d.a * m.ifmt;
         ib->GetDesc(&bd);
         UINT from = ibOff + d.b * m.ifmt;
-        if (from + sd.ByteWidth > bd.ByteWidth || FAILED(g_dev->CreateBuffer(&sd, 0, &m.stage))) { m.stage = 0; ib->Release(); vb->Release(); m.ib = m.vb = 0; return; }
+        if (from + sd.ByteWidth > bd.ByteWidth || FAILED(NlBuf(__FILE__, __LINE__, &sd, 0, &m.stage))) { m.stage = 0; ib->Release(); vb->Release(); m.ib = m.vb = 0; return; }
         D3D11_BOX box = { from, 0, 0, from + sd.ByteWidth, 1, 1 };
         ctx->CopySubresourceRegion(m.stage, 0, 0, 0, 0, ib, 0, &box);
         m.state = 1;
@@ -192,7 +224,7 @@ static void SsMeshRequest(ID3D11DeviceContext* ctx, SsMeshR& m, const DrawCall& 
         sd.ByteWidth = d.a * stride;
         vb->GetDesc(&bd);
         UINT from = vbOff + d.b * stride;
-        if (sd.ByteWidth > (16u << 20) || from + sd.ByteWidth > bd.ByteWidth || FAILED(g_dev->CreateBuffer(&sd, 0, &m.stage))) { m.stage = 0; vb->Release(); m.vb = 0; return; }
+        if (sd.ByteWidth > (16u << 20) || from + sd.ByteWidth > bd.ByteWidth || FAILED(NlBuf(__FILE__, __LINE__, &sd, 0, &m.stage))) { m.stage = 0; vb->Release(); m.vb = 0; return; }
         D3D11_BOX box = { from, 0, 0, from + sd.ByteWidth, 1, 1 };
         ctx->CopySubresourceRegion(m.stage, 0, 0, 0, 0, vb, 0, &box);
         m.state = 2;
@@ -233,7 +265,7 @@ static void SsMeshWork(ID3D11DeviceContext* ctx)
             m.vb->GetDesc(&vbd);
             UINT from = m.vbOff + (UINT)first * m.stride, bytes = (mx - mn + 1) * m.stride;
             sd.ByteWidth = bytes; sd.Usage = D3D11_USAGE_STAGING; sd.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
-            if (mn > mx || first < 0 || bytes > (16u << 20) || from + bytes > vbd.ByteWidth || FAILED(g_dev->CreateBuffer(&sd, 0, &m.stage))) { m.stage = 0; SsMeshDone(m, 4); continue; }
+            if (mn > mx || first < 0 || bytes > (16u << 20) || from + bytes > vbd.ByteWidth || FAILED(NlBuf(__FILE__, __LINE__, &sd, 0, &m.stage))) { m.stage = 0; SsMeshDone(m, 4); continue; }
             D3D11_BOX box = { from, 0, 0, from + bytes, 1, 1 };
             ctx->CopySubresourceRegion(m.stage, 0, 0, 0, 0, m.vb, 0, &box);
             m.vmin = mn; m.vmax = mx; m.state = 2; m.sent = g_frame;
@@ -367,7 +399,7 @@ static ID3D11Buffer* g_ssGameVp[3];              // the game's cascades' views, 
 static unsigned g_ssGameVpFrame[3];
 static float g_ssGameHalf[3];                    // their half sizes (m; 0 = not known yet)
 
-// ---- 1.29 - 1.31: our sun's path (SunPath), its rise and set (SunRiseDeg), our moon (MoonShadows)
+// ---- 1.29 - 1.31: our sun's path (SunPath), its rise and set (SunEdgeDeg), our moon (MoonShadows)
 // The game's key light (hourly keyframes made by hand) is not a sun's path. 1.29 took its height for the time of day,
 // 1.30 its azimuth by day: both stood still where the game's light turns. The log of 1.30 (17:44-17:54: four game days
 // of 144.5 s at the user's day speed) shows what it is: the light swings to and fro on one line of the sky, its azimuth
@@ -387,7 +419,7 @@ static float g_ssGameHalf[3];                    // their half sizes (m; 0 = not
 // (rises at c + 90 deg on the side the game's day starts, noon at c, height M, sets opposite):
 //   theta = 180 u; towards it = cos(theta) E + sin(theta) (sin M up + cos M H); u 0..1 through its day.
 // The moon (MoonShadows on): the same arc through the night (rises as the sun sets, sets as it rises). Both: the game's
-// key light's colour (the sun's, the moon's), times smoothstep(0, SunRiseDeg, height); the game's key light out all
+// key light's colour (the sun's, the moon's), times smoothstep(0, SunEdgeDeg, height); the game's key light out all
 // the time (its direction is the game's line). MoonShadows off: at night the game's moon with its own shadows (1.30).
 // Learned values come in eased (no jump). The sun pass: our light x w + the game's x g (P18-P20); the sky's glow, the
 // air, the bounce light, the cloud shadows, the game's sun corona and flare follow ours.
@@ -795,11 +827,23 @@ static void SunPathStep(const float* dir, const float* col)
         // the air's colour only as a tint (orange low)
         float d0 = air(oel) - air(noon), tr[3];
         for (int j = 0; j < 3; ++j) tr[j] = expf(-k[j] * (d0 > 0 ? d0 : 0));
-        float sn = sinf((oel > 0 ? oel : 0) / D) / sinf(noon / D), I = powf(sn > 1 ? 1 : sn, g_p[P_SUN_LOW].v);
+        // 2.2.0-dev.394: under 15 deg its strength held at 15 deg's, dimmed there only by the air (air mass, softer than
+        // its tint): sin(height) here and the shader's N.L took the low sun twice (2.3 deg up: 2 % of noon, walls facing it dark)
+        const float E1 = 15;
+        float sn = sinf((oel > E1 ? oel : E1) / D) / sinf(noon / D), I = powf(sn > 1 ? 1 : sn, g_p[P_SUN_LOW].v);
+        if (oel < E1) I *= expf(-0.06f * (air(oel) - air(E1)));
         for (int j = 0; j < 3; ++j) lc[j] = (g_sp.dayColHave ? g_sp.dayCol[j] : 6.5f * (j == 0 ? 1.06f : j == 1 ? 1.0f : 0.88f)) * tr[j] / tr[0] * I;
     } else memcpy(lc, g_sp.col, 12);
     for (int j = 0; j < 3; ++j) { g_sunOurs[j] = -Tu[j] / l; g_sunCol[j] = lc[j]; }
     g_sp.hour = (float)hour;
+    {   // 2.2.0-dev.199: the night sky's pole: the axis of our sun's circle (E -> up over the noon side: E x U), and the
+        // hour angle (15 deg an hour, 0 at midnight; the same way round as the sun)
+        float U[3] = { cosf(m) * H[0], sinf(m), cosf(m) * H[2] };
+        float N[3] = { E[1] * U[2] - E[2] * U[1], E[2] * U[0] - E[0] * U[2], E[0] * U[1] - E[1] * U[0] };
+        float nl = sqrtf(N[0] * N[0] + N[1] * N[1] + N[2] * N[2]);
+        if (nl > 1e-4f) for (int j = 0; j < 3; ++j) g_starPole[j] = N[j] / nl;
+        g_starAng = (float)(hour / 24.0 * 6.283185307179586);
+    }
     {   // 1.33: the sun for the sky's glow, the clouds' light, the corona and the flare: ours, at night on under the horizon
         // (with the moon's direction the sky drew the game's twilight sun at the moon); the night's share by its depth
         double fs = sunUp ? hu / dayLen : 1 + (hu - dayLen) / (24 - dayLen);
@@ -858,6 +902,14 @@ static void SunPathStep(const float* dir, const float* col)
     g_sunG = g_sp.g;
     g_sunActive = g_enabled && g_p[P_SUN_PATH].v > 0.5f && g_p[P_SS].v > 0.5f;
     if (!g_sunActive) { g_nightF = 1 - g_ssDay; g_hazeMul = 1; }   // (the game's day / night; its haze as set)
+    {   // 2.2.0-dev.213: when the map lamps go on: by our sun's height (LampOnBy 1, LampOnSun: fully on below it, off 5 deg
+        // above it; the user: our sun sets at another time than the game's clock), else by the game's key light as before
+        g_lampSunEl = g_sp.skyEl;
+        g_lampDayOurs = g_sunActive && g_p[546].v > 0.5f;
+        float t = (g_sp.skyEl - g_p[547].v) / 5;
+        t = t < 0 ? 0 : t > 1 ? 1 : t;
+        g_lampDayF = g_lampDayOurs ? t * t * (3 - 2 * t) : (g_ssDay >= 0 ? g_ssDay : 1.0f);
+    }
     DWORD now = GetTickCount();
     if (g_sunActive && (LONG)(now - g_sp.nextLog) >= 0) {
         g_sp.nextLog = now + 10000;
@@ -938,7 +990,7 @@ static ID3D11Buffer* CoronaCopy(ID3D11DeviceContext* ctx, ID3D11Buffer* b, int o
         g_coronaPool[k] = 0;
         D3D11_BUFFER_DESC bd = {};
         bd.ByteWidth = need; bd.Usage = D3D11_USAGE_DYNAMIC; bd.BindFlags = D3D11_BIND_CONSTANT_BUFFER; bd.CPUAccessFlags = D3D11_CPU_ACCESS_WRITE;
-        if (FAILED(g_dev->CreateBuffer(&bd, 0, &g_coronaPool[k]))) { g_coronaPool[k] = 0; return 0; }
+        if (FAILED(NlBuf(__FILE__, __LINE__, &bd, 0, &g_coronaPool[k]))) { g_coronaPool[k] = 0; return 0; }
         g_coronaPoolSize[k] = need;
     }
     D3D11_MAPPED_SUBRESOURCE m;
@@ -1206,7 +1258,7 @@ static bool FlareEnsure()
     }
     D3D11_BUFFER_DESC bd = {};
     bd.ByteWidth = 96; bd.Usage = D3D11_USAGE_DYNAMIC; bd.BindFlags = D3D11_BIND_CONSTANT_BUFFER; bd.CPUAccessFlags = D3D11_CPU_ACCESS_WRITE;
-    if (!made || FAILED(g_dev->CreateBuffer(&bd, 0, &g_flareCb))) { g_flareCb = 0; Log("sun flare: ours not made"); return false; }
+    if (!made || FAILED(NlBuf(__FILE__, __LINE__, &bd, 0, &g_flareCb))) { g_flareCb = 0; Log("sun flare: ours not made"); return false; }
     Log("sun flare: ours made (%d of 4 shaders)", made);
     return true;
 }
@@ -1255,6 +1307,13 @@ static void FlareBefore(ID3D11DeviceContext* ctx)
         c[16] = g_csOrigin[0]; c[17] = g_csOrigin[2]; c[18] = g_csOrigin[1];
         c[19] = skyOn && cover > 0 && g_p[P_SKY + 8].v > 0 && g_csSrv && g_csOk ? kCsTexel : 0.0f;
         c[20] = 1 + (sk * sk - 1) * deck; c[21] = c[22] = c[23] = 0;
+        {   // 2.2.0-dev.315 (SkyHighlight 615): the game's sun glare (a veil over the whole frame round the sun, after the
+            // bloom) x lerp(1, 0.35, it): facing a hazy sun the sky and the far things went milky white (the capture
+            // before the post chain clean), the puddles under it not
+            float hl = skyOn ? g_p[615].v : 0.0f;
+            hl = hl < 0 ? 0 : hl > 1 ? 1 : hl;
+            c[20] *= 1 - 0.65f * hl;
+        }
         ctx->Unmap(g_flareCb, 0);
         g_flareCbFrame = g_frame + 1;
     }
@@ -1383,11 +1442,11 @@ static void SunDbgDraw(ID3D11DeviceContext* ctx, float aspect)
         if (err) err->Release();
         D3D11_BUFFER_DESC bd = {};
         bd.ByteWidth = 360 * 16; bd.Usage = D3D11_USAGE_DYNAMIC; bd.BindFlags = D3D11_BIND_CONSTANT_BUFFER; bd.CPUAccessFlags = D3D11_CPU_ACCESS_WRITE;
-        g_dev->CreateBuffer(&bd, 0, &g_sdCb);
+        NlBuf(__FILE__, __LINE__, &bd, 0, &g_sdCb);
         float rect[4] = { -1, 1, 2, 2 };
         D3D11_SUBRESOURCE_DATA sd = { rect };
         bd.ByteWidth = 16; bd.Usage = D3D11_USAGE_IMMUTABLE; bd.CPUAccessFlags = 0;
-        g_dev->CreateBuffer(&bd, &sd, &g_sdRect);
+        NlBuf(__FILE__, __LINE__, &bd, &sd, &g_sdRect);
     }
     int cur = g_frame & 1, last = cur ^ 1;
     ID3D11ShaderResourceView* cam = g_camFrame[cur] == g_frame + 1 ? g_camRec[cur].srv : g_camFrame[last] == g_frame || g_camFrame[last] == g_frame + 1 ? g_camRec[last].srv : 0;
@@ -1467,6 +1526,13 @@ static void SsFreeMaps()
         }
         g_ssFar[f].valid = g_ssFar[f].building = false;
     }
+    for (int b = 0; b < 2; ++b) {   // (dev.322: kept 0)
+        IUnknown* q[] = { g_k0Srv[b], g_k0Dsv[b], g_k0Tex[b] };
+        for (int k = 0; k < 3; ++k) if (q[k]) q[k]->Release();
+        g_k0Srv[b] = 0; g_k0Dsv[b] = 0; g_k0Tex[b] = 0;
+    }
+    g_ssK0.valid = g_ssK0.building = false;
+    { IUnknown* q[] = { g_cmSrv, g_cmDsv, g_cmTex }; for (int k = 0; k < 3; ++k) if (q[k]) q[k]->Release(); g_cmSrv = 0; g_cmDsv = 0; g_cmTex = 0; g_cmOn = false; }   // (dev.331)
     IUnknown* c1[] = { g_ssC1Srv, g_ssC1Dsv, g_ssC1Tex, g_ssC2Srv, g_ssC2Dsv, g_ssC2Tex };
     for (int k = 0; k < 6; ++k) if (c1[k]) c1[k]->Release();
     g_ssC1Srv = 0; g_ssC1Dsv = 0; g_ssC1Tex = 0; g_ssC2Srv = 0; g_ssC2Dsv = 0; g_ssC2Tex = 0;
@@ -1485,7 +1551,7 @@ static bool SsDepthTex(UINT w, UINT h, ID3D11Texture2D** t, ID3D11DepthStencilVi
     dv.Format = DXGI_FORMAT_D32_FLOAT; dv.ViewDimension = D3D11_DSV_DIMENSION_TEXTURE2D;
     D3D11_SHADER_RESOURCE_VIEW_DESC sv = {};
     sv.Format = DXGI_FORMAT_R32_FLOAT; sv.ViewDimension = D3D11_SRV_DIMENSION_TEXTURE2D; sv.Texture2D.MipLevels = 1;
-    return SUCCEEDED(g_dev->CreateTexture2D(&d, 0, t)) && SUCCEEDED(g_dev->CreateDepthStencilView(*t, &dv, dsv)) &&
+    return SUCCEEDED(NlTex2D(__FILE__, __LINE__, &d, 0, t)) && SUCCEEDED(g_dev->CreateDepthStencilView(*t, &dv, dsv)) &&
            SUCCEEDED(g_dev->CreateShaderResourceView(*t, &sv, srv));
 }
 
@@ -1498,6 +1564,8 @@ static bool SsEnsure()
         bool ok = SsDepthTex(res, res, &g_ssNearTex, &g_ssNearDsv, &g_ssNearSrv) && SsDepthTex(res, res, &g_ssC1Tex, &g_ssC1Dsv, &g_ssC1Srv) &&
                   SsDepthTex(res, res, &g_ssC2Tex, &g_ssC2Dsv, &g_ssC2Srv);
         for (int f = 0; f < 6 && ok; ++f) ok = SsDepthTex(res, res, &g_ssFarTex[f >> 1][f & 1], &g_ssFarDsv[f >> 1][f & 1], &g_ssFarSrv[f >> 1][f & 1]);
+        for (int b = 0; b < 2 && ok; ++b) ok = SsDepthTex(res, res, &g_k0Tex[b], &g_k0Dsv[b], &g_k0Srv[b]);   // (dev.322: kept 0)
+        if (ok && !SsDepthTex(kCsRes, kCsRes, &g_cmTex, &g_cmDsv, &g_cmSrv)) Log("sun shadows: the car's own map failed");   // (dev.331; not needed)
         if (!ok) {
             Log("sun shadows: %d^2 x %d maps failed", res, kSsCasc);
             SsFreeMaps();
@@ -1506,7 +1574,7 @@ static bool SsEnsure()
             return false;
         }
         g_ssRes = res;
-        Log("sun shadows: maps %d^2: 0, moving things 1 2, kept 1 2 3 twice (%.0f MB)", res, res * (double)res * 4 * 9 / 1048576.0);
+        Log("sun shadows: maps %d^2: 0, moving things 1 2, kept 0 1 2 3 twice (%.0f MB)", res, res * (double)res * 4 * 11 / 1048576.0);
     }
     if (!g_ssRs) {
         D3D11_RASTERIZER_DESC rd = {};
@@ -1519,7 +1587,7 @@ static bool SsEnsure()
         g_dev->CreateDepthStencilState(&dd, &g_ssDs);
         D3D11_BUFFER_DESC bd = {};
         bd.ByteWidth = sizeof(g_ssCbData); bd.Usage = D3D11_USAGE_DYNAMIC; bd.BindFlags = D3D11_BIND_CONSTANT_BUFFER; bd.CPUAccessFlags = D3D11_CPU_ACCESS_WRITE;
-        g_dev->CreateBuffer(&bd, 0, &g_ssCb);
+        NlBuf(__FILE__, __LINE__, &bd, 0, &g_ssCb);
         D3D11_SAMPLER_DESC sd = {};
         sd.Filter = D3D11_FILTER_COMPARISON_MIN_MAG_LINEAR_MIP_POINT; sd.ComparisonFunc = D3D11_COMPARISON_LESS_EQUAL;
         sd.AddressU = sd.AddressV = sd.AddressW = D3D11_TEXTURE_ADDRESS_CLAMP; sd.MaxLOD = D3D11_FLOAT32_MAX;
@@ -1544,7 +1612,7 @@ static ID3D11Buffer* SsVpCbFor(ID3D11DeviceContext* ctx, int off, int k)
     if (!c->b[k]) {
         D3D11_BUFFER_DESC bd = {};
         bd.ByteWidth = 1024; bd.Usage = D3D11_USAGE_DEFAULT; bd.BindFlags = D3D11_BIND_CONSTANT_BUFFER;
-        if (FAILED(g_dev->CreateBuffer(&bd, 0, &c->b[k]))) return 0;
+        if (FAILED(NlBuf(__FILE__, __LINE__, &bd, 0, &c->b[k]))) return 0;
         c->ver[k] = 0;
     }
     if (c->ver[k] != g_ssVer[k]) {
@@ -1574,10 +1642,10 @@ static void SsNote(ID3D11DeviceContext* ctx, ID3D11Texture2D* camRec, int oKeyDi
         D3D11_TEXTURE2D_DESC d;
         camRec->GetDesc(&d);
         d.BindFlags = 0; d.Usage = D3D11_USAGE_STAGING; d.CPUAccessFlags = D3D11_CPU_ACCESS_READ; d.MiscFlags = 0;
-        if (FAILED(g_dev->CreateTexture2D(&d, 0, &s.cam))) return;
+        if (FAILED(NlTex2D(__FILE__, __LINE__, &d, 0, &s.cam))) return;
         D3D11_BUFFER_DESC bd = {};
         bd.ByteWidth = 32; bd.Usage = D3D11_USAGE_STAGING; bd.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
-        if (FAILED(g_dev->CreateBuffer(&bd, 0, &s.sun))) return;
+        if (FAILED(NlBuf(__FILE__, __LINE__, &bd, 0, &s.sun))) return;
     }
     ctx->CopyResource(s.cam, camRec);
     s.hasSun = false;
@@ -1755,8 +1823,8 @@ static void SsGlobals()
     // the sun now), along that map's right and up; length in w. 0 for the nearest (drawn every frame with the sun now).
     float* sd = g_ssCbData + 92;
     memset(sd, 0, 16 * sizeof(float));
-    for (int f = 0; f < 3; ++f) {
-        const SsFar& F = g_ssFar[f];
+    for (int f = -1; f < 3; ++f) {   // (dev.322: -1: map 0 = kept 0, drawn with its sun)
+        const SsFar& F = f < 0 ? g_ssK0 : g_ssFar[f];
         if (!F.valid) continue;
         float Rk[3], Uk[3], D[3];
         SsBasis(F.sun, Rk, Uk);
@@ -1776,6 +1844,14 @@ static void SsUpload(ID3D11DeviceContext* ctx)
 
 // the first draw into the game's shadow map this frame: 0 cleared and placed; the kept ones: swapped when built, a new
 // build started when due; 1 as used = its kept map (the cars are drawn on it)
+static bool ScOn();   // (dev.318: the caster list, below)
+static void K0Frame(ID3D11DeviceContext* ctx, const float* cam, const float* fwd);   // (dev.322)
+static void CsFrame(ID3D11DeviceContext* ctx);   // (dev.331)
+static void ScTick(const float* cam);
+static void ScFill(ID3D11DeviceContext* ctx, int f, int& budget);
+static bool ScListDone(int f);
+static void ScListStart(int f);
+static void ScLog();
 static void SsFrameStart(ID3D11DeviceContext* ctx)
 {
     SsFlush(ctx);   // (anything still recorded: drawn into the maps as they are now)
@@ -1789,14 +1865,18 @@ static void SsFrameStart(ID3D11DeviceContext* ctx)
     float cam[3], fwd[3] = { 0, 0, 0 };
     for (int j = 0; j < 3; ++j) cam[j] = g_ssCamP[j] + g_ssCamV[j] * lag;
     if (g_ssFwdKnown) memcpy(fwd, g_ssFwd, 12);
-    {
+    K0Frame(ctx, cam, fwd);   // (dev.322: kept 0; map 0 placed as it, copied from it at the flush)
+    g_k0CopyPending = g_ssK0.valid;
+    if (!g_ssK0.valid) {
         float C[3];
         for (int j = 0; j < 3; ++j) C[j] = cam[j] + fwd[j] * SsHalf(0) * 0.3f;   // a little ahead
         SsRows(0, C, g_ssSun, g_ssCbData, g_ssCbData + 48);
         SsSetPack(0, g_ssCbData);
+        ctx->ClearDepthStencilView(g_ssNearDsv, D3D11_CLEAR_DEPTH, 1.0f, 0);
     }
-    ctx->ClearDepthStencilView(g_ssNearDsv, D3D11_CLEAR_DEPTH, 1.0f, 0);
+    CsFrame(ctx);      // (dev.331: the car's own map placed and cleared)
     SsMeshWork(ctx);   // meshes' radii read back (caster culling)
+    ScTick(cam);       // (dev.318: the caster list kept up)
     // instances first seen two frames ago and not seen since: moving things (their kept-map image, if any, must go)
     {
         int b = g_frame & 1;   // (the ring of two frames ago: reused from now on)
@@ -1832,7 +1912,8 @@ static void SsFrameStart(ID3D11DeviceContext* ctx)
         if (F.building) {
             ++F.buildFrames;
             // done when a whole frame added nothing (every still instance seen is in), or after 45 frames anyway
-            if ((F.buildFrames >= 3 && !F.added && !F.budgetHit) || F.buildFrames >= 45) {
+            // (dev.318: and the caster list looked through; 90 frames with it)
+            if ((F.buildFrames >= 3 && !F.added && !F.budgetHit && ScListDone(f)) || F.buildFrames >= (ScOn() ? 90u : 45u)) {
                 memcpy(g_ssCbData + k * 12, F.bRows, 48);
                 memcpy(g_ssCbData + 48 + k * 4, F.bSc, 16);
                 memcpy(F.C, F.bC, 12); memcpy(F.sun, F.bSun, 12);
@@ -1865,6 +1946,7 @@ static void SsFrameStart(ID3D11DeviceContext* ctx)
         ctx->ClearDepthStencilView(g_ssFarDsv[f][F.cur ^ 1], D3D11_CLEAR_DEPTH, 1.0f, 0);
         SsKeyClear(g_ssKeys[f][F.cur ^ 1]);
         F.building = true; F.buildFrames = 0;
+        ScListStart(f);
     }
     // the moving things of this frame
     ctx->ClearDepthStencilView(g_ssC1Dsv, D3D11_CLEAR_DEPTH, 1.0f, 0);
@@ -1873,6 +1955,12 @@ static void SsFrameStart(ID3D11DeviceContext* ctx)
     SsUpload(ctx);
     g_ssLive = true;
     g_ssDrawnFrame = g_frame + 1;
+    if (g_k0CopyPending) SsFlush(ctx);   // (dev.322: map 0 = kept 0, before anything is drawn into either)
+    if (ScOn()) {   // (dev.318: kept maps being drawn again: from the caster list too)
+        int sb = (int)g_p[617].v;
+        if (g_ssK0.building) ScFill(ctx, 3, sb);   // (dev.322: kept 0 first)
+        for (int f = 0; f < 3; ++f) if (g_ssFar[f].building) ScFill(ctx, f, sb);
+    }
     static bool told;
     if (!told) {
         told = true;
@@ -1912,6 +2000,7 @@ static void SsStatTick()
             g_ssStat.cut / 900, g_ssStat.depthOnly / 900, g_ssStat.rebuilds, g_ssStat.noVs / 900, g_ssStat.topo / 900, g_ssCulled / 900,
             g_ssMeshKnown, g_ssCpuAcc / 900, g_ssGameSkipped / 900, g_ssRecStat[0] / 900, g_ssRecStat[1] / 900, g_ssRecStat[2] / 900, g_ssRecStat[3] / 900,
             g_ssStat.why[0], g_ssStat.why[1], g_ssStat.why[2], g_ssStat.why[3], g_ssStat.why[4], g_ssMoverN);
+        ScLog();   // (dev.318)
         g_ssCulled = 0; g_ssGameSkipped = 0; memset(g_ssRecStat, 0, sizeof(g_ssRecStat));
         memset(&g_ssStat, 0, sizeof(g_ssStat));
         g_ssCpuAcc = 0;
@@ -1932,7 +2021,7 @@ static bool PsIsCut(ID3D11PixelShader* ps);
 // once, as before.
 static const int kSsRecMax = 1024;
 struct SsRec {
-    DrawCall d; VsInfo* e; unsigned short tgts;   // bit: 0 nearest, 1 / 2 moving things (1, 2), 3 + f kept f, 6 + f kept f being drawn again
+    DrawCall d; VsInfo* e; unsigned tgts;   // bit: 0 nearest, 1 / 2 moving things (1, 2), 3 + f kept f, 6 + f kept f being drawn again; (dev.322) 16 / 17 kept 0 / being drawn again
     ID3D11InputLayout* il; ID3D11Buffer* vb[8]; UINT vbS[8], vbO[8]; ID3D11Buffer* ib; DXGI_FORMAT ibF; UINT ibO; D3D11_PRIMITIVE_TOPOLOGY top;
     ID3D11VertexShader* vs; ID3D11Buffer* vcb[14]; ID3D11ShaderResourceView* vsrv[16];
     ID3D11PixelShader* ps; ID3D11ShaderResourceView* psrv[8]; ID3D11SamplerState* psmp[8]; ID3D11Buffer* pcb[4];
@@ -1969,7 +2058,7 @@ static ID3D11Buffer* SsCbKeep(ID3D11DeviceContext* ctx, ID3D11Buffer* b)
     if (!pb) {
         D3D11_BUFFER_DESC bd = {};
         bd.ByteWidth = kSsPoolSize[c]; bd.Usage = D3D11_USAGE_DYNAMIC; bd.BindFlags = D3D11_BIND_CONSTANT_BUFFER; bd.CPUAccessFlags = D3D11_CPU_ACCESS_WRITE;
-        if (FAILED(g_dev->CreateBuffer(&bd, 0, &pb))) { pb = 0; return 0; }
+        if (FAILED(NlBuf(__FILE__, __LINE__, &bd, 0, &pb))) { pb = 0; return 0; }
     }
     D3D11_MAPPED_SUBRESOURCE m;
     if (FAILED(ctx->Map(pb, 0, D3D11_MAP_WRITE_DISCARD, 0, &m))) return 0;
@@ -1982,7 +2071,7 @@ static ID3D11Buffer* SsCbKeep(ID3D11DeviceContext* ctx, ID3D11Buffer* b)
 
 static void SsFlush(ID3D11DeviceContext* ctx);
 // the game's draw recorded for maps tgts (false: its state cannot be kept)
-static bool SsRecord(ID3D11DeviceContext* ctx, VsInfo* e, const DrawCall& d, unsigned short tgts, ID3D11PixelShader* ps)
+static bool SsRecord(ID3D11DeviceContext* ctx, VsInfo* e, const DrawCall& d, unsigned tgts, ID3D11PixelShader* ps)
 {
     if (!g_cbsCopy || e->vpSlot < 0 || e->vpSlot >= 14 || !((e->cbMask >> e->vpSlot) & 1) || (e->cbMask >> 14)) return false;
     if (g_ssRecN >= kSsRecMax) SsFlush(ctx);
@@ -2029,10 +2118,425 @@ static bool SsRecord(ID3D11DeviceContext* ctx, VsInfo* e, const DrawCall& d, uns
     return true;
 }
 
+// ---- 2.2.0-dev.318 (ShadowCasterCache 616, ShadowCacheBudget 617): our own list of the still casters
+// The user (dev.317, a low morning sun): shadows broken, missing, changing as the camera turned. Our maps were filled only
+// from what the game draws for its own shadows in that frame (culled to its view). The kept maps (1-3) were drawn again
+// from nothing at every sun step (0.1-0.35 deg: ~2 a second in the morning; log: 38-49 rebuilds / 900 frames, all "the
+// sun") and got only what the game drew in the next frames: a caster off to the side or behind (a long low-sun shadow
+// into the view) was lost, and the mask fell to a coarser map (blocks: SsFarCheck) or had nothing.
+// Now every still caster the game draws for its shadows (placed, its radius known, not a car, not a mover) is kept with
+// its draw state (an SsRec; its constants in immutable buffers of ours, shared by content). A kept map drawn again is
+// filled from this list by our own reach test (ShadowCacheBudget draws a frame), the game's draws as before on top.
+// An entry leaves when out of reach of our widest map (+50 m), when a mover is seen at its spot, or when the game no
+// longer draws it while it stands close in front of the camera (knocked down, removed).
+static const int kScMax = 12288, kScIdx = 32768, kScCbMax = 16384, kScListMax = 4096;
+struct ScEnt { unsigned long long key, mesh; float T[3], R; unsigned seen, born; bool used; SsRec r; };
+static ScEnt g_sc[kScMax];
+static int g_scHi;                               // entries [0, hi) may be in use
+static int g_scFree[kScMax], g_scFreeN, g_scUsed;
+static short g_scIdx[kScIdx];                    // slot + 1 by the key's hash (linear probe); rebuilt after removals
+static bool g_scIdxDirty;
+struct ScCb { unsigned long long h; UINT size; ID3D11Buffer* b; };
+static ScCb g_scCb[kScCbMax];
+static int g_scCbN;
+static unsigned long long g_scDrop[256]; static int g_scDropN;              // 2.2.0-dev.492: phantoms to leave the list at the next ScTick
+static int g_scCursor[3];                        // a kept map being drawn again: the next entry to look at
+static unsigned g_scStat[7];                     // added; left: far, gone, mover; drawn; could not be kept; left: its buffer rewritten (dev.319)
+static int g_scAddedFrame, g_scScan;
+static unsigned g_scAddFrame;
+struct ScItem { short slot; unsigned tgts; };
+static ScItem g_scList[kScListMax];              // entries to draw at the next flush
+static int g_scListN;
+static unsigned char g_scTmp[65536 + 16];
+// 2.2.0-dev.319 (the user, dev.318: now and then the whole world in shadow, as if something over the map blocked the sun):
+// the game rewrites some of its vertex / index buffers (streaming pools, per-frame instance data): a kept entry then drew
+// whatever is there now with its old offsets and constants (a giant caster). The writes into vertex / index buffers are
+// noted here (UpdateSubresource, Map, CopyResource / CopySubresourceRegion hooks: ScBufWritten); an entry whose buffer
+// was written after it was kept leaves; a buffer written in the last 600 frames is not kept at all.
+struct ScW { void* p; unsigned f; };
+static ScW g_scW[8192];
+static unsigned g_scWN;
+static void ScBufWritten(ID3D11Resource* r)
+{
+    if (!g_scHi || !r) return;
+    // (2.2.0-dev.437: resources known not to be vertex / index buffers (the constant buffers, ~every draw): not asked again)
+    static ID3D11Resource* notVb[1024];
+    unsigned nh = (unsigned)(((size_t)r >> 4) * 2654435761u) >> 22;
+    if (notVb[nh] == r) return;
+    D3D11_RESOURCE_DIMENSION t;
+    r->GetType(&t);
+    if (t != D3D11_RESOURCE_DIMENSION_BUFFER) { notVb[nh] = r; return; }
+    D3D11_BUFFER_DESC bd;
+    ((ID3D11Buffer*)r)->GetDesc(&bd);
+    if (!(bd.BindFlags & (D3D11_BIND_VERTEX_BUFFER | D3D11_BIND_INDEX_BUFFER))) { notVb[nh] = r; return; }
+    unsigned h = (unsigned)(size_t)r * 2654435761u >> 19, old = h & 8191;
+    for (int i = 0; i < 8; ++i) {
+        ScW& w = g_scW[(h + i) & 8191];
+        if (w.p == r || !w.p) { if (!w.p) ++g_scWN; w.p = r; w.f = g_frame + 1; return; }
+        if (w.f < g_scW[old].f) old = (h + i) & 8191;
+    }
+    g_scW[old].p = r; g_scW[old].f = g_frame + 1;
+}
+static unsigned ScBufWriteFrame(const void* p)   // frame + 1 of its last noted write, 0 none
+{
+    if (!p) return 0;
+    unsigned h = (unsigned)(size_t)p * 2654435761u >> 19;
+    for (int i = 0; i < 8; ++i) { const ScW& w = g_scW[(h + i) & 8191]; if (w.p == p) return w.f; if (!w.p) return 0; }
+    return 0;
+}
+static bool ScBufsWrittenSince(const SsRec& r, unsigned since)   // since: frame + 1
+{
+    for (int i = 0; i < 9; ++i) {
+        unsigned f = ScBufWriteFrame(i < 8 ? (void*)r.vb[i] : (void*)r.ib);
+        if (f && f >= since) return true;
+    }
+    return false;
+}
+
+static bool ScOn() { return g_p[616].v > 0.5f; }
+static unsigned ScHash(unsigned long long key) { return (unsigned)(key ^ (key >> 29)) * 2654435761u; }
+static int ScFind(unsigned long long key)
+{
+    unsigned h = ScHash(key);
+    for (int i = 0; i < kScIdx; ++i) {
+        int s = g_scIdx[(h + i) & (kScIdx - 1)];
+        if (!s) return -1;
+        if (g_sc[s - 1].used && g_sc[s - 1].key == key) return s - 1;
+    }
+    return -1;
+}
+static void ScIdxPut(int slot)
+{
+    unsigned h = ScHash(g_sc[slot].key);
+    for (int i = 0; i < kScIdx; ++i) { short& s = g_scIdx[(h + i) & (kScIdx - 1)]; if (!s) { s = (short)(slot + 1); return; } }
+}
+static void ScIdxRebuild()
+{
+    memset(g_scIdx, 0, sizeof(g_scIdx));
+    for (int s = 0; s < g_scHi; ++s) if (g_sc[s].used) ScIdxPut(s);
+    g_scIdxDirty = false;
+}
+// a buffer of ours holding what constant buffer b holds now (shared by content; one reference for the caller), or 0
+static ID3D11Buffer* ScCbKeep(ID3D11Buffer* b)
+{
+    const unsigned char* data = 0;
+    UINT size = 0;
+    int st = WeCbNow(b, &data, &size);
+    if (st == 2) {   // (dev.319: only a truly immutable one is kept as the game's: others may be rewritten later)
+        D3D11_BUFFER_DESC cd;
+        b->GetDesc(&cd);
+        if (cd.Usage != D3D11_USAGE_IMMUTABLE) return 0;
+        b->AddRef();
+        return b;
+    }
+    if (st != 1 || !size || size > 65536) return 0;
+    unsigned long long h = 1469598103934665603ull ^ size;
+    UINT n8 = size / 8;
+    for (UINT i = 0; i < n8; ++i) { unsigned long long v; memcpy(&v, data + i * 8, 8); h = (h ^ v) * 1099511628211ull; }
+    for (UINT i = n8 * 8; i < size; ++i) h = (h ^ data[i]) * 1099511628211ull;
+    unsigned p = (unsigned)(h ^ (h >> 32));
+    for (int i = 0; i < kScCbMax; ++i) {
+        ScCb& c = g_scCb[(p + i) & (kScCbMax - 1)];
+        if (!c.b) {
+            if (g_scCbN >= kScCbMax * 3 / 4) return 0;
+            UINT bw = (size + 15) & ~15u;
+            memset(g_scTmp, 0, bw);
+            memcpy(g_scTmp, data, size);
+            D3D11_BUFFER_DESC bd = {};
+            bd.ByteWidth = bw; bd.Usage = D3D11_USAGE_IMMUTABLE; bd.BindFlags = D3D11_BIND_CONSTANT_BUFFER;
+            D3D11_SUBRESOURCE_DATA sd = { g_scTmp, 0, 0 };
+            if (FAILED(NlBuf(__FILE__, __LINE__, &bd, &sd, &c.b))) { c.b = 0; return 0; }
+            c.h = h; c.size = size; ++g_scCbN;
+        } else if (c.h != h || c.size != size) continue;
+        c.b->AddRef();
+        return c.b;
+    }
+    return 0;
+}
+// our constant buffers no entry uses any more: let go (the table rebuilt)
+static void ScCbSweep()
+{
+    static ScCb keep[kScCbMax];
+    int n = 0;
+    for (int i = 0; i < kScCbMax; ++i) {
+        ScCb& c = g_scCb[i];
+        if (!c.b) continue;
+        c.b->AddRef();
+        if (c.b->Release() == 1) c.b->Release(); else keep[n++] = c;
+        c.b = 0;
+    }
+    g_scCbN = 0;
+    for (int k = 0; k < n; ++k) {
+        unsigned p = (unsigned)(keep[k].h ^ (keep[k].h >> 32));
+        for (int i = 0; i < kScCbMax; ++i) { ScCb& c = g_scCb[(p + i) & (kScCbMax - 1)]; if (!c.b) { c = keep[k]; ++g_scCbN; break; } }
+    }
+}
+static void ScRemove(int s)
+{
+    ScEnt& E = g_sc[s];
+    if (!E.used) return;
+    SsRecFree(E.r);
+    E.used = false;
+    g_scFree[g_scFreeN++] = s;
+    --g_scUsed;
+    g_scIdxDirty = true;
+}
+static void ScClear()
+{
+    for (int s = 0; s < g_scHi; ++s) ScRemove(s);
+    g_scHi = 0; g_scFreeN = 0; g_scUsed = 0;
+    for (int f = 0; f < 3; ++f) g_scCursor[f] = 0;
+    ScIdxRebuild();
+    ScCbSweep();
+}
+// the game's still caster (its draw now) into the list; false: it cannot be kept (do not ask again)
+static bool ScAdd(ID3D11DeviceContext* ctx, VsInfo* e, const DrawCall& d, unsigned long long key, unsigned long long mesh, const float* T, float R)
+{
+    if (g_scAddFrame != g_frame) { g_scAddFrame = g_frame; g_scAddedFrame = 0; }
+    if (g_scAddedFrame >= 32) return true;   // (later)
+    if (!g_cbsCopy || e->vpSlot < 0 || e->vpSlot >= 14 || !((e->cbMask >> e->vpSlot) & 1) || (e->cbMask >> 14)) return false;
+    int slot = g_scFreeN ? g_scFree[--g_scFreeN] : g_scHi < kScMax ? g_scHi++ : -1;
+    if (slot < 0) return true;
+    ++g_scAddedFrame;
+    ScEnt& E = g_sc[slot];
+    SsRec& r = E.r;
+    memset(&r, 0, sizeof(r));
+    bool ok = true;
+    ID3D11GeometryShader* gs = 0;
+    ctx->GSGetShader(&gs, 0, 0);
+    if (gs) { gs->Release(); ok = false; }
+    if (ok) {
+        ctx->IAGetVertexBuffers(0, 8, r.vb, r.vbS, r.vbO);
+        ctx->IAGetIndexBuffer(&r.ib, &r.ibF, &r.ibO);
+        for (int i = 0; i < 9 && ok; ++i) {
+            ID3D11Buffer* b = i < 8 ? r.vb[i] : r.ib;
+            if (!b) continue;
+            D3D11_BUFFER_DESC bd;
+            b->GetDesc(&bd);
+            if (bd.Usage == D3D11_USAGE_DYNAMIC) ok = false;
+        }
+        if (ok && ScBufsWrittenSince(r, g_frame > 600 ? g_frame - 599 : 1)) ok = false;   // (dev.319: rewritten lately)
+    }
+    if (ok) {
+        ID3D11Buffer* cbs[14] = {};
+        ctx->VSGetConstantBuffers(0, 14, cbs);
+        for (int i = 0; i < 14; ++i) {
+            if (ok && cbs[i] && i != e->vpSlot && ((e->cbMask >> i) & 1)) { r.vcb[i] = ScCbKeep(cbs[i]); if (!r.vcb[i]) ok = false; }
+            if (cbs[i]) cbs[i]->Release();
+        }
+    }
+    ID3D11PixelShader* ps = 0;
+    if (ok) {
+        ctx->PSGetShader(&ps, 0, 0);
+        if (ps && !PsIsCut(ps)) { ps->Release(); ps = 0; }   // nothing cut out: depth only
+    }
+    if (ok && ps) {
+        ID3D11Buffer* cbs[4] = {};
+        ctx->PSGetConstantBuffers(0, 4, cbs);
+        for (int i = 0; i < 4; ++i) {
+            if (ok && cbs[i]) { r.pcb[i] = ScCbKeep(cbs[i]); if (!r.pcb[i]) ok = false; }
+            if (cbs[i]) cbs[i]->Release();
+        }
+    }
+    if (!ok) {
+        if (ps) ps->Release();
+        SsRecFree(r);
+        g_scFree[g_scFreeN++] = slot;
+        ++g_scStat[5];
+        return false;
+    }
+    r.d = d; r.e = e; r.tgts = 0;
+    ctx->IAGetInputLayout(&r.il);
+    ctx->IAGetPrimitiveTopology(&r.top);
+    ctx->VSGetShader(&r.vs, 0, 0);
+    if (e->srvMask) ctx->VSGetShaderResources(0, 16, r.vsrv);
+    if (ps) { r.ps = ps; ctx->PSGetShaderResources(0, 8, r.psrv); ctx->PSGetSamplers(0, 8, r.psmp); }
+    E.key = key; E.mesh = mesh; memcpy(E.T, T, 12); E.R = R; E.seen = g_frame; E.born = g_frame + 1; E.used = true;
+    ++g_scUsed;
+    ScIdxPut(slot);
+    ++g_scStat[0];
+    return true;
+}
+// a share of the list looked at each frame: entries out of reach, at a mover's spot, or gone
+static void ScTick(const float* cam)
+{
+    if (!ScOn()) { if (g_scHi) ScClear(); return; }
+    for (int k = 0; k < g_scDropN; ++k) { int cs = ScFind(g_scDrop[k]); if (cs >= 0) { ScRemove(cs); ++g_scStat[2]; } }   // dev.492: phantoms (BigShadowCheck)
+    g_scDropN = 0;
+    int n = g_scHi < 512 ? g_scHi : 512;
+    for (int k = 0; k < n; ++k) {
+        if (g_scScan >= g_scHi) g_scScan = 0;
+        int s = g_scScan++;
+        ScEnt& E = g_sc[s];
+        if (!E.used) continue;
+        int why = 0;
+        const SsFar& F3 = g_ssFar[2];
+        if (F3.valid && !SsReaches(g_ssCbData + 36, E.T, E.R * 1.2f + 50) && !(F3.building && SsReaches(F3.bRows, E.T, E.R * 1.2f + 50))) why = 1;
+        else if (g_ssMoverN && SsIsMover(E.mesh, E.T)) why = 3;
+        else if (g_frame - E.seen > 60 && g_ssFwdKnown) {
+            float dv[3] = { E.T[0] - cam[0], E.T[1] - cam[1], E.T[2] - cam[2] };
+            float l = sqrtf(dv[0] * dv[0] + dv[1] * dv[1] + dv[2] * dv[2]);
+            float fw = dv[0] * g_ssFwd[0] + dv[1] * g_ssFwd[1] + dv[2] * g_ssFwd[2];
+            if (l < 40 && l > E.R + 2 && fw > 0.85f * l) why = 2;   // close in front, the game draws it no more: gone
+            // dev.490: a big caster (a far LOD piece of terrain, 7A_C2_8A_10) the game swapped for its near mesh: the
+            // camera inside its sphere, or the sphere in front and near; the test above never held for it (l > R + 2)
+            else if (E.R > 20 && g_frame - E.seen > 120 && l < E.R + 100 && (l < E.R || fw > 0.7f * l - E.R)) why = 2;
+        }
+        if (!why && ScBufsWrittenSince(E.r, E.born)) why = 6;   // (dev.319)
+        if (why) { ScRemove(s); ++g_scStat[why]; }
+    }
+    if (g_scIdxDirty && g_frame % 30 == 0) ScIdxRebuild();
+    if (g_frame % 600 == 300) ScCbSweep();
+}
+static void SsFlush(ID3D11DeviceContext* ctx);
+static void ScPush(ID3D11DeviceContext* ctx, int slot, unsigned tgts)
+{
+    if (g_scListN >= kScListMax) SsFlush(ctx);
+    g_scList[g_scListN].slot = (short)slot;
+    g_scList[g_scListN].tgts = tgts;
+    ++g_scListN;
+}
+static void ScLog()
+{
+    Log("sun shadows: caster list %d (of %d), added %u, left: out of reach %u, gone %u, at a mover %u, buffer rewritten %u; drawn %u a frame; could not keep %u; "
+        "our constant buffers %d; vertex / index buffers written %u; kept 0: %s, drawn again %u times; the car's own map: %u frames, %.1f of its draws a frame",
+        g_scUsed, kScMax, g_scStat[0], g_scStat[1], g_scStat[2], g_scStat[3], g_scStat[6], g_scStat[4] / 900,
+        g_scStat[5], g_scCbN, g_scWN, g_ssK0.valid ? "on" : "off", g_k0Rebuilds, g_cmFrames, g_cmFrames ? (double)g_cmDraws / g_cmFrames : 0.0);   // (dev.318; dev.319: rewritten; dev.322: kept 0; dev.331: the car's map)
+    g_k0Rebuilds = 0; g_cmFrames = 0; g_cmDraws = 0;
+    memset(g_scStat, 0, sizeof(g_scStat));
+}
+static bool ScListDone(int f) { return !ScOn() || g_scCursor[f] >= g_scHi; }   // (f 3: kept 0, dev.322)
+static void ScListStart(int f) { g_scCursor[f] = 0; }
+// kept map f being drawn again: its share of the list this frame (by our reach test, not yet in it)
+static void ScFill(ID3D11DeviceContext* ctx, int f, int& budget)
+{
+    SsFar& F = f == 3 ? g_ssK0 : g_ssFar[f];   // (dev.322: 3: kept 0)
+    SsKeySet& ks = f == 3 ? g_k0Keys[F.cur ^ 1] : g_ssKeys[f][F.cur ^ 1];
+    unsigned bit = f == 3 ? 1u << 17 : 1u << (6 + f);
+    while (g_scCursor[f] < g_scHi && budget > 0) {
+        int s = g_scCursor[f]++;
+        ScEnt& E = g_sc[s];
+        if (!E.used || !SsReaches(F.bRows, E.T, E.R) || SsKeyHas(ks, E.key)) continue;
+        if (ScBufsWrittenSince(E.r, E.born)) { ScRemove(s); ++g_scStat[6]; continue; }   // (dev.319)
+        SsKeyAdd(ks, E.key);
+        ScPush(ctx, s, bit);
+        --budget;
+        ++F.added;
+    }
+}
+
+// ---- 2.2.0-dev.322: kept 0 (see g_ssK0)
+static const char* kK0Src =
+    "Texture2D<float> t : register(t0);\n"
+    "float4 vs(uint i : SV_VertexID) : SV_Position { float2 p = float2(i == 2 ? 3.0 : -1.0, i == 1 ? 3.0 : -1.0); return float4(p, 0.5, 1); }\n"
+    "float ps(float4 pos : SV_Position) : SV_Depth { return t.Load(int3(pos.xy, 0)); }\n";
+static void K0Shaders()
+{
+    if (!g_compile) return;
+    for (int e = 0; e < 2; ++e) {
+        ID3DBlob* code = 0; ID3DBlob* err = 0;
+        if (SUCCEEDED(g_compile(kK0Src, strlen(kK0Src), "k0copy", 0, 0, e ? "ps" : "vs", e ? "ps_4_0" : "vs_4_0", D3DCOMPILE_OPTIMIZATION_LEVEL3, 0, &code, &err))) {
+            if (e) g_dev->CreatePixelShader(code->GetBufferPointer(), code->GetBufferSize(), 0, &g_k0Ps);
+            else g_dev->CreateVertexShader(code->GetBufferPointer(), code->GetBufferSize(), 0, &g_k0Vs);
+        } else Log("sun shadows: kept 0's copy shader failed: %s", err ? (const char*)err->GetBufferPointer() : "?");
+        if (code) code->Release();
+        if (err) err->Release();
+    }
+    D3D11_DEPTH_STENCIL_DESC dd = {};
+    dd.DepthEnable = TRUE; dd.DepthWriteMask = D3D11_DEPTH_WRITE_MASK_ALL; dd.DepthFunc = D3D11_COMPARISON_ALWAYS;
+    g_dev->CreateDepthStencilState(&dd, &g_k0Ds);
+    D3D11_RASTERIZER_DESC rd = {};
+    rd.FillMode = D3D11_FILL_SOLID; rd.CullMode = D3D11_CULL_NONE; rd.DepthClipEnable = TRUE;
+    g_dev->CreateRasterizerState(&rd, &g_k0Rs);
+}
+// as the kept maps 1-3 (SsFrameStart): swapped when drawn again, a new drawing started when due
+static void K0Frame(ID3D11DeviceContext* ctx, const float* cam, const float* fwd)
+{
+    SsFar& F = g_ssK0;
+    g_ssCbData[111] = 0;   // (dev.326: SX.w: all of map 0 unless kept 0 is on)
+    if (!g_k0Tried) { g_k0Tried = true; K0Shaders(); }
+    if (g_p[620].v < 0.5f || !g_k0Tex[0] || !g_k0Tex[1] || !g_k0Vs || !g_k0Ps || !g_k0Ds || !g_k0Rs) { F.valid = F.building = false; return; }
+    if (F.building) {
+        ++F.buildFrames;
+        if ((F.buildFrames >= 3 && !F.added && !F.budgetHit && ScListDone(3)) || F.buildFrames >= (ScOn() ? 90u : 45u)) {
+            memcpy(g_k0Rows, F.bRows, 48); memcpy(g_k0Sc, F.bSc, 16);
+            memcpy(F.C, F.bC, 12); memcpy(F.sun, F.bSun, 12);
+            F.cur ^= 1; F.valid = true; F.building = false; F.built = g_frame;
+            SsSetPack(0, g_k0Rows);   // map 0 (moving things) and kept 0 in use: its placement
+            SsSetPack(7, g_k0Rows);
+            ++g_k0Rebuilds;
+        }
+    }
+    F.added = 0; F.budgetHit = false;
+    if (F.valid) { memcpy(g_ssCbData, g_k0Rows, 48); memcpy(g_ssCbData + 48, g_k0Sc, 16); }
+    float h = SsHalf(0), C[3];
+    for (int j = 0; j < 3; ++j) C[j] = cam[j] + fwd[j] * h * 0.3f;   // a little ahead
+    // dev.326: the part of map 0 chosen (SX.yzw): a square of 0.78 around C now, moving smoothly (redrawn every 0.2 x half)
+    g_ssCbData[109] = g_ssCbData[110] = g_ssCbData[111] = 0;
+    if (F.valid) {
+        const float* r = g_k0Rows;
+        float ox = r[0] * C[0] + r[1] * C[1] + r[2] * C[2] + r[3], oy = r[4] * C[0] + r[5] * C[1] + r[6] * C[2] + r[7];
+        const float s = 0.78f, m = 1 - s;
+        g_ssCbData[109] = ox < -m ? -m : ox > m ? m : ox;
+        g_ssCbData[110] = oy < -m ? -m : oy > m ? m : oy;
+        g_ssCbData[111] = s;
+    }
+    bool due = !F.valid;
+    if (F.valid) {
+        float dx = C[0] - F.C[0], dy = C[1] - F.C[1], dz = C[2] - F.C[2], q = 0.2f * h;   // (dev.326: 0.2, was 0.25)
+        if (dx * dx + dz * dz > q * q || fabsf(dy) > q) due = true;
+        float sinEl = -g_ssSun[1] > 0 ? -g_ssSun[1] : 0, s = 2.9f * sinEl * 0.75f;
+        float step = g_ssSunStepFixed > 0 ? g_ssSunStepFixed : (s < 0.1f ? 0.1f : s > 0.3f ? 0.3f : s) * g_p[185].v;   // (dev.323: at most 0.3 deg: SD[0] small)
+        float cs = F.sun[0] * g_ssSun[0] + F.sun[1] * g_ssSun[1] + F.sun[2] * g_ssSun[2];
+        unsigned age = g_frame - F.built;
+        if (cs < cosf(step * 0.0174533f)) due = true;
+        if (g_ssMovingFrame > F.built && age > 60) due = true;   // a moving thing seen since: its old image goes
+        if (age > 1800) due = true;
+    }
+    if (F.building || !due) return;
+    memcpy(F.bC, C, 12);
+    memcpy(F.bSun, g_ssSun, 12);
+    SsRows(0, F.bC, F.bSun, F.bRows, F.bSc);
+    SsSetPack(8, F.bRows);
+    ctx->ClearDepthStencilView(g_k0Dsv[F.cur ^ 1], D3D11_CLEAR_DEPTH, 1.0f, 0);
+    SsKeyClear(g_k0Keys[F.cur ^ 1]);
+    F.building = true; F.buildFrames = 0;
+    ScListStart(3);
+}
+
+// ---- 2.2.0-dev.331: the car's own map (see g_cmTex): round where the player's part is (this frame's, or the last one
+// seen moved on by the car's speed), the texels fixed along the sun; SunShadowCB CR[3] (its rows) and CS (on, texel,
+// depth per metre, 1 / half) = g_ssCbData[116 .. 131]
+static void CsFrame(ID3D11DeviceContext* ctx)
+{
+    g_cmOn = false;
+    memset(g_ssCbData + 116, 0, 16 * sizeof(float));
+    if (g_p[623].v < 0.5f || !g_cmDsv || !g_playerNowTag) return;
+    unsigned age = g_frame + 1 - g_playerNowTag;
+    if (age > 30) return;
+    float C[3], R[3], U[3];
+    for (int j = 0; j < 3; ++j) C[j] = g_playerNowT[j] + g_crVel[j] * 0.0167f * (float)age;
+    const float* L = g_ssSun;
+    SsBasis(L, R, U);
+    float h = kCsHalf, tex = 2 * h / kCsRes, Rd = kCsDepthR;
+    float cr = floorf((C[0] * R[0] + C[1] * R[1] + C[2] * R[2]) / tex) * tex;
+    float cu = floorf((C[0] * U[0] + C[1] * U[1] + C[2] * U[2]) / tex) * tex;
+    float cl = C[0] * L[0] + C[1] * L[1] + C[2] * L[2];
+    float* r = g_ssCbData + 116;
+    for (int j = 0; j < 3; ++j) { r[j] = R[j] / h; r[4 + j] = U[j] / h; r[8 + j] = L[j] / (2 * Rd); }
+    r[3] = -cr / h; r[7] = -cu / h; r[11] = (Rd - cl) / (2 * Rd);
+    r[12] = 1; r[13] = tex; r[14] = 1 / (2 * Rd); r[15] = 1 / h;
+    SsSetPack(9, r);
+    ctx->ClearDepthStencilView(g_cmDsv, D3D11_CLEAR_DEPTH, 1.0f, 0);
+    memcpy(g_cmC, C, 12);
+    g_cmOn = true;
+    ++g_cmFrames;
+}
+
 // the recorded replays drawn, map after map; the game's state as it was
 static void SsFlush(ID3D11DeviceContext* ctx)
 {
-    if (!g_ssRecN) return;
+    if (!g_ssRecN && !g_scListN && !g_k0CopyPending) return;
     ++g_ssRecStat[2];
     ID3D11InputLayout* sIl = 0; ID3D11Buffer* sVb[8] = {}; UINT sVbS[8] = {}, sVbO[8] = {}; ID3D11Buffer* sIb = 0; DXGI_FORMAT sIbF = DXGI_FORMAT_UNKNOWN; UINT sIbO = 0;
     D3D11_PRIMITIVE_TOPOLOGY sTop; ID3D11VertexShader* sVs = 0; ID3D11Buffer* sVcb[14] = {}; ID3D11ShaderResourceView* sVsrv[16] = {};
@@ -2043,32 +2547,59 @@ static void SsFlush(ID3D11DeviceContext* ctx)
     ctx->VSGetShader(&sVs, 0, 0); ctx->VSGetConstantBuffers(0, 14, sVcb); ctx->VSGetShaderResources(0, 16, sVsrv);
     ctx->PSGetShader(&sPs, 0, 0); ctx->PSGetShaderResources(0, 8, sPsrv); ctx->PSGetSamplers(0, 8, sPsmp); ctx->PSGetConstantBuffers(0, 4, sPcb);
     ctx->RSGetState(&sRs); ctx->RSGetViewports(&nVp, sVp); ctx->OMGetDepthStencilState(&sDs, &sRef); ctx->OMGetRenderTargets(8, sRtv, &sDsv);
+    if (g_k0CopyPending) {   // (dev.322: map 0 = kept 0 in use, by a depth pass)
+        g_k0CopyPending = false;
+        if (g_ssK0.valid) {
+            OmSet(ctx, 0, 0, g_ssNearDsv);
+            D3D11_VIEWPORT q = { 0, 0, (float)g_ssRes, (float)g_ssRes, 0, 1 };
+            ctx->RSSetViewports(1, &q);
+            ctx->RSSetState(g_k0Rs);
+            ctx->OMSetDepthStencilState(g_k0Ds, 0);
+            ctx->IASetInputLayout(0);
+            ctx->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+            ctx->VSSetShader(g_k0Vs, 0, 0);
+            oPSSetShader(ctx, g_k0Ps, 0, 0);
+            ctx->PSSetShaderResources(0, 1, &g_k0Srv[g_ssK0.cur]);
+            oDraw(ctx, 3, 0);
+            ID3D11ShaderResourceView* n0 = 0;
+            ctx->PSSetShaderResources(0, 1, &n0);
+        } else ctx->ClearDepthStencilView(g_ssNearDsv, D3D11_CLEAR_DEPTH, 1.0f, 0);
+    }
     ctx->OMSetDepthStencilState(g_ssDs, 0);
     // 1.65: + the rain map (9) and this frame's lamp shadow face (10): their replays were drawn one by one in the game's
     // pass, each switching the depth target twice (~9 us of GPU each: 40-900 rain + 100 lamp draws a frame)
     // 1.80: + the player's car's shape (11 .. 15: from above, the right, the left, the front, the back; carrain.inc)
-    ID3D11DepthStencilView* dsvOf[16] = { g_ssNearDsv, g_ssC1Dsv, g_ssC2Dsv, g_ssFarDsv[0][g_ssFar[0].cur], g_ssFarDsv[1][g_ssFar[1].cur],
+    ID3D11DepthStencilView* dsvOf[19] = { g_ssNearDsv, g_ssC1Dsv, g_ssC2Dsv, g_ssFarDsv[0][g_ssFar[0].cur], g_ssFarDsv[1][g_ssFar[1].cur],
                                           g_ssFarDsv[2][g_ssFar[2].cur], g_ssFarDsv[0][g_ssFar[0].cur ^ 1], g_ssFarDsv[1][g_ssFar[1].cur ^ 1],
                                           g_ssFarDsv[2][g_ssFar[2].cur ^ 1], g_rainCur >= 0 ? g_rainDsv[g_rainCur] : 0,
-                                          g_lsFace >= 0 && g_lsFaceSlot >= 0 ? g_lsDsv[g_lsFaceSlot * kLsFaces + g_lsFace] : 0 };
+                                          g_lsFace >= 0 && g_lsFaceSlot >= 0 && g_lsDrawLayer >= 0 ? g_lsDsv[g_lsDrawLayer] : 0 };   // (2.2.0-dev.20: the layer not read)
     D3D11_VIEWPORT carVp[5];
     for (int v = 0; v < 5; ++v) dsvOf[11 + v] = CarMapTarget(v, &carVp[v]);
+    dsvOf[16] = g_ssK0.valid ? g_k0Dsv[g_ssK0.cur] : 0;            // (dev.322: kept 0 in use, being drawn again)
+    dsvOf[17] = g_ssK0.building ? g_k0Dsv[g_ssK0.cur ^ 1] : 0;
+    dsvOf[18] = g_cmOn ? g_cmDsv : 0;                               // (dev.331: the car's own map)
     static const int kPackOf[9] = { 0, 1, 3, 1, 3, 5, 2, 4, 6 };
     unsigned all = 0;
     for (int i = 0; i < g_ssRecN; ++i) all |= g_ssRec[i].tgts;
+    for (int i = 0; i < g_scListN; ++i) all |= g_scList[i].tgts;   // (dev.318: the caster list's)
     bool lampCut = g_p[P_LAMP_SHADOW_CUT].v > 0.5f;
-    for (int t = 0; t < 16; ++t) {
+    for (int t = 0; t < 19; ++t) {
         if (!((all >> t) & 1) || !dsvOf[t]) continue;
-        ctx->OMSetRenderTargets(0, 0, dsvOf[t]);
-        float res = t == 9 ? (float)kRainRes : t == 10 ? (float)kLsRes : (float)g_ssRes;
+        OmSet(ctx, 0, 0, dsvOf[t]);
+        bool carT = t >= 11 && t < 16;
+        int pack = t < 9 ? kPackOf[t] : t == 16 ? 7 : t == 17 ? 8 : 9;
+        float res = t == 9 ? (float)kRainRes : t == 10 ? (float)kLsRes : t == 18 ? (float)kCsRes : (float)g_ssRes;
         D3D11_VIEWPORT q = { 0, 0, res, res, 0, 1 };
-        ctx->RSSetViewports(1, t >= 11 ? &carVp[t - 11] : &q);
-        ctx->RSSetState(t >= 11 ? g_crRs : t == 9 ? g_rainRs : t == 10 ? g_lsRs : g_ssRs);
+        ctx->RSSetViewports(1, carT ? &carVp[t - 11] : &q);
+        ctx->RSSetState(carT ? g_crRs : t == 9 ? g_rainRs : t == 10 ? g_lsRs : g_ssRs);
         ID3D11InputLayout* curIl = (ID3D11InputLayout*)1; ID3D11VertexShader* curVs = (ID3D11VertexShader*)1; ID3D11PixelShader* curPs = (ID3D11PixelShader*)1;
-        for (int i = 0; i < g_ssRecN; ++i) {
-            SsRec& r = g_ssRec[i];
-            if (!((r.tgts >> t) & 1)) continue;
-            ID3D11Buffer* vp = t >= 11 ? CarMapCbFor(ctx, r.e->vpOff, t - 11) : t == 9 ? RainCbFor(ctx, r.e->vpOff, false) : t == 10 ? LsCbFor(ctx, r.e->vpOff) : SsVpCbFor(ctx, r.e->vpOff, kPackOf[t]);
+        for (int i = 0; i < g_ssRecN + g_scListN; ++i) {
+            bool fromSc = i >= g_ssRecN;   // (dev.318: the caster list's entries after the recorded ones)
+            SsRec& r = fromSc ? g_sc[g_scList[i - g_ssRecN].slot].r : g_ssRec[i];
+            unsigned rt = fromSc ? g_scList[i - g_ssRecN].tgts : r.tgts;
+            if (!((rt >> t) & 1)) continue;
+            if (fromSc) ++g_scStat[4];
+            ID3D11Buffer* vp = carT ? CarMapCbFor(ctx, r.e->vpOff, t - 11) : t == 9 ? RainCbFor(ctx, r.e->vpOff, false) : t == 10 ? LsCbFor(ctx, r.e->vpOff) : SsVpCbFor(ctx, r.e->vpOff, pack);
             if (!vp) continue;
             if (r.il != curIl) { ctx->IASetInputLayout(r.il); curIl = r.il; }
             ctx->IASetVertexBuffers(0, 8, r.vb, r.vbS, r.vbO);
@@ -2082,19 +2613,19 @@ static void SsFlush(ID3D11DeviceContext* ctx)
             if (r.e->srvMask) ctx->VSSetShaderResources(0, 16, r.vsrv);
             ID3D11PixelShader* ps = t == 10 && !lampCut ? 0 : r.ps;   // (lamp faces: cut-outs only if LampShadowCutouts)
             if (ps != curPs) { oPSSetShader(ctx, ps, 0, 0); curPs = ps; }
-            if (ps) { ctx->PSSetShaderResources(0, 8, r.psrv); ctx->PSSetSamplers(0, 8, r.psmp); ctx->PSSetConstantBuffers(0, 4, r.pcb); }
+            if (ps) { ctx->PSSetShaderResources(0, 8, r.psrv); PsSmp(ctx, 0, 8, r.psmp); ctx->PSSetConstantBuffers(0, 4, r.pcb); }
             Replay(ctx, r.d);
-            if (t >= 11) ++g_crBakeDrawn; else if (t >= 9) ++g_ssRecStat[3]; else if (t >= 3) ++g_ssStat.drawsFar; else ++g_ssStat.drawsNear;
+            if (carT) ++g_crBakeDrawn; else if (t >= 9 && t < 11) ++g_ssRecStat[3]; else if (t >= 3) ++g_ssStat.drawsFar; else ++g_ssStat.drawsNear;
         }
     }
     // the game's state again
     ctx->IASetInputLayout(sIl); ctx->IASetVertexBuffers(0, 8, sVb, sVbS, sVbO); ctx->IASetIndexBuffer(sIb, sIbF, sIbO); ctx->IASetPrimitiveTopology(sTop);
     ctx->VSSetShader(sVs, 0, 0); ctx->VSSetConstantBuffers(0, 14, sVcb); ctx->VSSetShaderResources(0, 16, sVsrv);
-    oPSSetShader(ctx, sPs, 0, 0); ctx->PSSetShaderResources(0, 8, sPsrv); ctx->PSSetSamplers(0, 8, sPsmp); ctx->PSSetConstantBuffers(0, 4, sPcb);
+    oPSSetShader(ctx, sPs, 0, 0); ctx->PSSetShaderResources(0, 8, sPsrv); PsSmp(ctx, 0, 8, sPsmp); ctx->PSSetConstantBuffers(0, 4, sPcb);
     ctx->RSSetState(sRs); ctx->RSSetViewports(nVp, sVp); ctx->OMSetDepthStencilState(sDs, sRef);
     UINT nRtv = 0;
     for (UINT i = 0; i < 8; ++i) if (sRtv[i]) nRtv = i + 1;
-    ctx->OMSetRenderTargets(nRtv, sRtv, sDsv);
+    OmSet(ctx, nRtv, sRtv, sDsv);
     IUnknown* one[] = { sIl, sIb, sVs, sPs, sRs, sDs, sDsv };
     for (int i = 0; i < 7; ++i) if (one[i]) one[i]->Release();
     for (int i = 0; i < 8; ++i) { if (sVb[i]) sVb[i]->Release(); if (sPsrv[i]) sPsrv[i]->Release(); if (sPsmp[i]) sPsmp[i]->Release(); if (sRtv[i]) sRtv[i]->Release(); }
@@ -2103,7 +2634,112 @@ static void SsFlush(ID3D11DeviceContext* ctx)
     for (int i = 0; i < 4; ++i) if (sPcb[i]) sPcb[i]->Release();
     for (int i = 0; i < g_ssRecN; ++i) SsRecFree(g_ssRec[i]);
     g_ssRecN = 0;
+    g_scListN = 0;
     for (int c = 0; c < 5; ++c) g_ssPool[c].used = 0;
+}
+
+// ---- 2.2.0-dev.491: phantom casters. The game's widest shadow cascade keeps drawing far LOD pieces (7A_C2_8A_10: a
+// hillside's far mesh over the near terrain, the spillway's "shadows out of thin air" of dev.381-383) after the picture
+// has swapped them for the near meshes. A big caster (placed, R > 20 m) the G-buffer drew before but not for 60 frames,
+// while its sphere holds the camera or lies in front of it, is left out of our sun maps, the caster list and the lamp
+// faces. One the G-buffer never drew (a shadow-only mesh) is kept.
+struct BigC { unsigned long long key; float T[3], R; unsigned gb, touch, born; bool logged, logged0; };
+static const int kBigMax = 16384;         // (dev.493: a hash, 8 probes; dev.491-492's 512 in a row thrashed: 41k "new" in 30 s)
+static BigC g_big[kBigMax];
+static int g_bigN;                         // entries in use
+static unsigned g_bigCnt[2048];          // the index counts of the big casters (65536 bits)
+static unsigned g_bigStat[4];
+static unsigned g_bigBorn[1];            // the frame the table got its first entry            // registered, phantom draws left out, G-buffer sightings, table full
+static bool BigCntHas(UINT a) { unsigned h = a & 65535; return (g_bigCnt[h >> 5] >> (h & 31)) & 1; }
+static unsigned BigHash(unsigned long long key) { return ((unsigned)(key ^ (key >> 31)) * 2654435761u) >> 18; }   // 14 bits
+static int BigFind(unsigned long long key)
+{
+    unsigned h = BigHash(key);
+    for (int k = 0; k < 8; ++k) { const BigC& B = g_big[(h + k) & (kBigMax - 1)]; if (B.key == key) return (int)((h + k) & (kBigMax - 1)); if (!B.key) return -1; }
+    return -1;
+}
+static int BigNote(unsigned long long key, const float* T, float R, UINT cnt)
+{
+    unsigned h = BigHash(key);
+    int i = -1, freeI = -1, oldI = -1;
+    for (int k = 0; k < 8; ++k) {
+        int j = (int)((h + k) & (kBigMax - 1));
+        if (g_big[j].key == key) { i = j; break; }
+        if (!g_big[j].key) { if (freeI < 0) freeI = j; break; }
+        if (g_frame - g_big[j].touch > 1800 && (oldI < 0 || g_big[j].touch < g_big[oldI].touch)) oldI = j;
+    }
+    if (i < 0) {
+        i = freeI >= 0 ? freeI : oldI;
+        if (i < 0) { ++g_bigStat[3]; return -1; }
+        if (freeI >= 0) { if (!g_bigN) g_bigBorn[0] = g_frame; ++g_bigN; }
+        g_big[i].key = key; memcpy(g_big[i].T, T, 12); g_big[i].R = R; g_big[i].gb = 0; g_big[i].born = g_frame; g_big[i].logged = g_big[i].logged0 = false;
+        unsigned c = cnt & 65535; g_bigCnt[c >> 5] |= 1u << (c & 31);
+        ++g_bigStat[0];
+    }
+    g_big[i].touch = g_frame;
+    return i;
+}
+// dev.494: dev.491-493's rule (drawn in the picture before, not now) left out 100+ draws a frame and missed the phantom:
+// the log's suspects around the spillway (28 45 4547 R 366, -254 17 4668 R 361 / 641) are never drawn in the picture
+// at all: shadow-only far meshes the game keeps for its widest cascade. Now: a big caster known for 300 frames, never
+// drawn in the picture, the camera within R + 100 m of its centre, is left out; one the picture draws is kept.
+static bool BigPhantom(const BigC& B)
+{
+    if (B.gb || g_frame - B.born < 300 || !g_camKnown) return false;
+    float l = 0;
+    for (int j = 0; j < 3; ++j) l += (B.T[j] - g_cam[3][j]) * (B.T[j] - g_cam[3][j]);
+    return l < (B.R + 100) * (B.R + 100);
+}
+// a shadow draw: true = a phantom, left out (key / T / R known: the sun's intake)
+static bool BigShadowCheck(unsigned long long key, const float* T, float R, UINT cnt)
+{
+    if (R <= 20) return false;
+    int i = BigNote(key, T, R, cnt);
+    if (i < 0) return false;
+    static unsigned s_log;
+    if (g_frame - s_log >= 1800) { s_log = g_frame; Log("phantom casters: %d big casters known (%u new, %u not kept: full), %u shadow draws left out, %u picture sightings (1800 frames)", g_bigN, g_bigStat[0], g_bigStat[3], g_bigStat[1], g_bigStat[2]); memset(g_bigStat, 0, sizeof(g_bigStat)); }
+    if (!g_big[i].gb && !g_big[i].logged0 && g_camKnown && g_frame - g_bigBorn[0] > 600) {   // (dev.493) a shadow-only big caster around the camera: kept (a suspect)
+        float l2 = 0; for (int j = 0; j < 3; ++j) l2 += (T[j] - g_cam[3][j]) * (T[j] - g_cam[3][j]);
+        static int s_n0; if (l2 < R * R && s_n0 < 300) { ++s_n0; g_big[i].logged0 = true; Log("big caster around the camera, not drawn in the picture yet: at %.1f %.1f %.1f, radius %.0f m, %u indices", T[0], T[1], T[2], R, cnt); }
+    }
+    if (!BigPhantom(g_big[i])) return false;
+    ++g_bigStat[1];
+    static int s_n1; if (!g_big[i].logged && s_n1 < 600) { ++s_n1; g_big[i].logged = true; Log("phantom caster left out: at %.1f %.1f %.1f, radius %.0f m, %u indices; known %u frames, never drawn in the picture", T[0], T[1], T[2], R, cnt, g_frame - g_big[i].born); }
+    return true;
+}
+// a shadow draw from the lamp faces: its key and reach worked out here
+static bool BigPhantomDraw(ID3D11DeviceContext* ctx, VsInfo* e, const DrawCall& d)
+{
+    unsigned long long mesh = 0; float T[3] = { 0, 0, 0 }, scale = 1; bool placed = false;
+    unsigned long long key = WeInstKey(ctx, e, d, &mesh, T, &placed, &scale);
+    if (!placed) return false;
+    SsMeshR* mr = SsMeshFind(mesh, true);
+    if (!mr) return false;
+    if (mr->state == 0) {
+        if (g_ssMeshJobFrame != g_frame) { g_ssMeshJobFrame = g_frame; g_ssMeshJobs = 0; }
+        if (g_ssMeshJobs < 4) { ++g_ssMeshJobs; SsMeshRequest(ctx, *mr, d); }
+        return false;
+    }
+    if (mr->state != 3) return false;
+    return BigShadowCheck(key, T, mr->r * scale, d.a);
+}
+// a draw in the picture (WeBefore, its index count one of a big caster's): the G-buffer's sighting
+static void BigMainSeen(ID3D11DeviceContext* ctx, VsInfo* e, const DrawCall& d)
+{
+    ID3D11RenderTargetView* rtv[4] = {}; ID3D11DepthStencilView* dsv = 0;
+    ctx->OMGetRenderTargets(4, rtv, &dsv);
+    ID3D11Resource* nres = 0;
+    if (g_air.normal) { g_air.normal->GetResource(&nres); if (nres) nres->Release(); }
+    int nrt = 0; bool gb = false;
+    for (int k = 0; k < 4; ++k) if (rtv[k]) { ++nrt; if (nres) { ID3D11Resource* r = 0; rtv[k]->GetResource(&r); if (r == nres) gb = true; if (r) r->Release(); } rtv[k]->Release(); }
+    if (dsv) dsv->Release();
+    if (!gb && !(nrt >= 3 && !nres)) return;
+    unsigned long long mesh = 0; float T[3], scale = 1; bool placed = false;
+    unsigned long long key = WeInstKey(ctx, e, d, &mesh, T, &placed, &scale);
+    int i = placed ? BigFind(key) : -1;
+    if (i < 0) return;
+    g_big[i].gb = g_frame;
+    ++g_bigStat[2];
 }
 
 // 1.26: called before the game's draw (the state is the same; ours restored after). True: the game's own draw is left
@@ -2134,7 +2770,7 @@ static bool SsAfterDraw(ID3D11DeviceContext* ctx, const DrawCall& d)
     VsInfo* e = DrawVs(ctx);   // (1.65: asked once a draw)
     if (!e || e->vpSlot < 0 || e->vpSlot == e->wSlot || e->vpOff + 64 > 1024) { ++g_ssStat.noVs; return false; }
     if (!g_ssGameVpFrame[gc] && (g_frame % 300 == 150 || !g_ssGameHalf[gc])) {   // the game's cascade's view: its size
-        if (!g_ssGameVp[gc]) { D3D11_BUFFER_DESC bd = {}; bd.ByteWidth = 64; bd.Usage = D3D11_USAGE_STAGING; bd.CPUAccessFlags = D3D11_CPU_ACCESS_READ; g_dev->CreateBuffer(&bd, 0, &g_ssGameVp[gc]); }
+        if (!g_ssGameVp[gc]) { D3D11_BUFFER_DESC bd = {}; bd.ByteWidth = 64; bd.Usage = D3D11_USAGE_STAGING; bd.CPUAccessFlags = D3D11_CPU_ACCESS_READ; NlBuf(__FILE__, __LINE__, &bd, 0, &g_ssGameVp[gc]); }
         ID3D11Buffer* cb = 0;
         ctx->VSGetConstantBuffers(e->vpSlot, 1, &cb);
         if (cb && g_ssGameVp[gc]) {
@@ -2170,10 +2806,19 @@ static bool SsAfterDraw(ID3D11DeviceContext* ctx, const DrawCall& d)
             }
         }
     }
+    if (placed && !e->car && R > 20 && BigShadowCheck(key, T, R, d.a)) {   // dev.491: a phantom (a far LOD the picture dropped)
+        if (ScOn() && g_scDropN < 256) g_scDrop[g_scDropN++] = key;   // (dev.492: removed at ScTick: the pass's list may hold it)
+        return false;
+    }
     bool still = !e->car && in && in->still;
     if (still && placed && mr) {   // a slow mover's spot: a moving thing (1.28)
         if (!in->noted) { in->noted = true; SsMoverCheck(*mr, key, T, R); }
         if (g_ssMoverN && SsIsMover(mesh, T)) still = false;
+    }
+    if (ScOn() && in && !e->car) {   // (dev.318: the caster list: seen now; a new still caster into it)
+        int cs = ScFind(key);
+        if (cs >= 0) g_sc[cs].seen = g_frame;
+        else if (still && placed && mr && R >= 0 && !in->scFail && !ScAdd(ctx, e, d, key, mesh, T, R)) in->scFail = true;
     }
     // the game's own draw left out when its shadow cannot reach where the game's map is read (both placements of our widest)
     bool skip = g_p[P_SS_SKIP].v > 0.5f && g_viewR != 1 && R >= 0 && g_ssFar[2].valid && SsInsideWidest(g_ssCbData + 36, T, R) &&
@@ -2181,13 +2826,36 @@ static bool SsAfterDraw(ID3D11DeviceContext* ctx, const DrawCall& d)
     if (skip) ++g_ssGameSkipped;
     // where it goes: up to 1 + 2 + 3 + 3 maps
     struct Tgt { ID3D11DepthStencilView* dsv; int pack; bool kept; int id; };   // id: SsRec::tgts
-    Tgt tg[9];
+    Tgt tg[12];
     int nt = 0;
     // 1.40: our nearest also gets the game's wider cascades' casters whose shadow reaches it (a building outside the game's
     // nearest, 18 m across against our 27, cast into ours: its shadow was missing near the camera), each once a frame
     bool near0 = e->car ? gc <= 1 : gc == 0 || (gc == 1 && g_ssGameHalf[0] < 2.5f * SsHalf(0)) || (in && R >= 0);
     if (near0 && R >= 0 && !SsReaches(g_ssCbData, T, R)) { near0 = false; ++g_ssCulled; }
     if (near0 && in && !e->car) { if (in->nearF == g_frame + 1) near0 = false; else in->nearF = g_frame + 1; }
+    // dev.322: a still caster (its reach known) goes into kept 0, and into map 0 only the frame it is new to kept 0 in use
+    // (map 0 is its copy); other things into map 0 every frame, as before
+    bool k0c = still && R >= 0 && in && (g_ssK0.valid || g_ssK0.building);
+    if (k0c) {
+        SsFar& K = g_ssK0;
+        if (K.valid) {
+            near0 = false;
+            if (SsReaches(g_ssCbData, T, R) && !SsKeyHas(g_k0Keys[K.cur], key) && g_ssBudget > 0) {
+                --g_ssBudget; SsKeyAdd(g_k0Keys[K.cur], key);
+                tg[nt++] = { g_k0Dsv[K.cur], 7, true, 16 };
+                tg[nt++] = { g_ssNearDsv, 0, false, 0 };
+            }
+        }
+        if (K.building && SsReaches(K.bRows, T, R) && !SsKeyHas(g_k0Keys[K.cur ^ 1], key)) {
+            if (g_ssBudget > 0) { --g_ssBudget; SsKeyAdd(g_k0Keys[K.cur ^ 1], key); ++K.added; tg[nt++] = { g_k0Dsv[K.cur ^ 1], 8, true, 17 }; }
+            else K.budgetHit = true;
+        }
+    }
+    // dev.331: the player's car's parts (near where it is): into its own map, not into map 0
+    if (g_cmOn && e->car && gc <= 1 && placed) {
+        float dx = T[0] - g_cmC[0], dy = T[1] - g_cmC[1], dz = T[2] - g_cmC[2];
+        if (dx * dx + dy * dy + dz * dz < 3.2f * 3.2f) { near0 = false; tg[nt++] = { g_cmDsv, 9, false, 18 }; ++g_cmDraws; }
+    }
     if (near0) tg[nt++] = { g_ssNearDsv, 0, false, 0 };
     // kept f gets: 1 <- the game's nearest and middle, 2 <- its middle and widest, 3 <- its widest
     bool elig[3] = { gc <= 1, gc >= 1, gc == 2 };
@@ -2216,8 +2884,8 @@ static bool SsAfterDraw(ID3D11DeviceContext* ctx, const DrawCall& d)
     bool dropPs = ps && !PsIsCut(ps);   // nothing cut out: depth only, no pixel shader (fast)
     if (dropPs) ++g_ssStat.depthOnly; else if (ps) ++g_ssStat.cut;
     {   // recorded: drawn after the pass with the others, by map (1.27)
-        unsigned short tgts = 0;
-        for (int t = 0; t < nt; ++t) tgts |= (unsigned short)(1u << tg[t].id);
+        unsigned tgts = 0;
+        for (int t = 0; t < nt; ++t) tgts |= 1u << tg[t].id;
         if (SsRecord(ctx, e, d, tgts, dropPs ? 0 : ps)) { if (ps) ps->Release(); return skip; }
     }
     // save
@@ -2236,7 +2904,7 @@ static bool SsAfterDraw(ID3D11DeviceContext* ctx, const DrawCall& d)
     for (int t = 0; t < nt; ++t) {
         ID3D11Buffer* cb = SsVpCbFor(ctx, e->vpOff, tg[t].pack);
         if (!cb) continue;
-        ctx->OMSetRenderTargets(0, 0, tg[t].dsv);
+        OmSet(ctx, 0, 0, tg[t].dsv);
         ctx->VSSetConstantBuffers(e->vpSlot, 1, &cb);
         Replay(ctx, d);
         if (tg[t].kept) ++g_ssStat.drawsFar; else ++g_ssStat.drawsNear;
@@ -2244,7 +2912,7 @@ static bool SsAfterDraw(ID3D11DeviceContext* ctx, const DrawCall& d)
     // restore
     if (dropPs) oPSSetShader(ctx, ps, 0, 0);
     ctx->VSSetConstantBuffers(e->vpSlot, 1, &sCb);
-    ctx->OMSetRenderTargets(sRtv ? 1 : 0, &sRtv, dsv);
+    OmSet(ctx, sRtv ? 1 : 0, &sRtv, dsv);
     ctx->RSSetViewports(1, &vp);
     ctx->RSSetState(sRs);
     ctx->OMSetDepthStencilState(sDs, sRef);
@@ -2254,10 +2922,16 @@ static bool SsAfterDraw(ID3D11DeviceContext* ctx, const DrawCall& d)
 }
 
 // ---- the mask (in the sun pass): this frame's, then smoothed over frames
+// 2.2.0-dev.191 (MoonMaskQuarter 513): at night, the moon on our maps: the mask at a quarter of the frame (with
+// hysteresis on the night's share: its targets are made anew when it switches, once at dusk / dawn)
+static bool g_ssNightQ;
 static bool SsMaskTargets(UINT w, UINT h)
 {
     bool half = g_p[P_SS_HALF].v > 0.5f;
-    UINT mw = half ? (w + 1) / 2 : w, mh = half ? (h + 1) / 2 : h;
+    if (g_p[513].v > 0.5f && g_sunMoonMaps) { if (g_nightF > 0.95f) g_ssNightQ = true; else if (g_nightF < 0.85f) g_ssNightQ = false; }
+    else g_ssNightQ = false;
+    UINT sc = g_ssNightQ ? 4 : half ? 2 : 1;
+    UINT mw = (w + sc - 1) / sc, mh = (h + sc - 1) / sc;
     if (g_ssHist[1].srv && g_ssUp.srv && g_ssMaskW == mw && g_ssMaskH == mh && g_ssFullW == w && g_ssFullH == h) return true;
     static bool failed;
     if (failed) return false;
@@ -2271,7 +2945,7 @@ static bool SsMaskTargets(UINT w, UINT h)
         return false;
     }
     g_ssMaskW = mw; g_ssMaskH = mh; g_ssFullW = w; g_ssFullH = h;
-    Log("sun shadows: mask %ux%u (%s resolution), at the frame's %ux%u (%.0f MB)", mw, mh, half ? "half" : "full", w, h,
+    Log("sun shadows: mask %ux%u (%s resolution), at the frame's %ux%u (%.0f MB)", mw, mh, sc == 4 ? "quarter: night, the moon" : half ? "half" : "full", w, h,
         (mw * mh * 8.0 * 3 + w * h * 4.0) / 1048576);
     return true;
 }
@@ -2308,35 +2982,43 @@ static bool SsMaskPass(ID3D11DeviceContext* ctx, const DrawCall& dc, ID3D11Shade
         bool city = g_p[186].v > 0.5f && g_psCity && g_cityRT.srv && g_rainCur >= 0;
         g_ssCbData[94] = city && g_p[187].v < 0.5f ? 1.0f : 0.0f;   // SD[0].z: the city's shadow there (1.54)
         g_ssCbData[98] = (float)(int)(g_p[187].v + 0.5f);   // SD[1].z: 1.63 (test): only that map (1..4)
+        g_ssCbData[102] = g_p[618].v;   // SD[2].z: 2.2.0-dev.320 ShadowNoiseInWorld
+        g_ssCbData[106] = g_p[619].v;   // SD[3].z: 2.2.0-dev.321 ShadowEdgeMinTexels
+        g_ssCbData[108] = g_ssK0.valid && ScOn() ? 1.0f : 0.0f;
+        g_ssCbData[112] = g_p[621].v;
+        g_ssCbData[113] = g_p[622].v;   // SX2.y (dev.329): ShadowCarSmooth
+          // SX2.x (dev.328): ShadowCarSunSize; SX.x above (dev.322): our maps hold every still caster
         SsUpload(ctx);
-        if (city && ((g_frame & 1) || g_frame - g_cityFrame > 2)) {   // every other frame
+        if (city && (g_ssNightQ ? ((g_frame & 3) == 1 || g_frame - g_cityFrame > 4) : ((g_frame & 1) || g_frame - g_cityFrame > 2))) {   // every other frame (dev.191: at night, the moon: every 4th)
             ctx->PSSetConstantBuffers(7, 1, &g_ssCb);
-            ctx->OMSetRenderTargets(1, &g_cityRT.rtv, 0);
+            OmSet(ctx, 1, &g_cityRT.rtv, 0);
             D3D11_VIEWPORT cv = { 0, 0, 1024, 1024, 0, 1 };
             ctx->RSSetViewports(1, &cv);
             oPSSetShader(ctx, g_psCity, 0, 0);
             Replay(ctx, dc);
             g_cityFrame = g_frame;
         }
-        { ID3D11RenderTargetView* nr0 = 0; ctx->OMSetRenderTargets(1, &nr0, 0); }
+        { ID3D11RenderTargetView* nr0 = 0; OmSet(ctx, 1, &nr0, 0); }
         { ID3D11ShaderResourceView* cs = city ? g_cityRT.srv : 0; ctx->PSSetShaderResources(72, 1, &cs); }
         D3D11_VIEWPORT mv = { 0, 0, (float)g_ssMaskW, (float)g_ssMaskH, 0, 1 };
         ctx->RSSetViewports(1, &mv);
         ctx->PSSetConstantBuffers(7, 1, &g_ssCb);
-        ctx->PSSetSamplers(15, 1, &g_ssCmp);
+        PsSmp(ctx, 15, 1, &g_ssCmp);
         ID3D11ShaderResourceView* none[6] = {};
         ctx->PSSetShaderResources(57, 6, none);
         ctx->PSSetShaderResources(57, 1, &g_ssNearSrv);
         ctx->PSSetShaderResources(61, 2, maps);
         ctx->PSSetShaderResources(64, 3, c1);
-        ctx->OMSetRenderTargets(1, &g_ssRaw.rtv, 0);
+        { ID3D11ShaderResourceView* cs = g_cmOn ? g_cmSrv : 0; ctx->PSSetShaderResources(48, 1, &cs); }   // (dev.331: the car's own map)
+        OmSet(ctx, 1, &g_ssRaw.rtv, 0);
+        { ID3D11ShaderResourceView* pm = g_paintSrv && g_paintFrame == g_frame + 1 ? g_paintSrv : 0; ctx->PSSetShaderResources(93, 1, &pm); }   // (2.2.0-dev.228: the cars' paint: their smooth normal)
         oPSSetShader(ctx, g_psSunMask, 0, 0);
         Replay(ctx, dc);
         if (g_ssSubQ[0]) ctx->End(g_ssSubQ[0]);
         ID3D11ShaderResourceView* tin[2] = { g_ssRaw.srv, hist ? g_ssHist[last].srv : 0 };
         ID3D11ShaderResourceView* sPrev = 0;
         ctx->PSGetShaderResources(28, 1, &sPrev);
-        ctx->OMSetRenderTargets(1, &g_ssHist[cur].rtv, 0);   // (the target first: the raw mask can be read only once unbound)
+        OmSet(ctx, 1, &g_ssHist[cur].rtv, 0);   // (the target first: the raw mask can be read only once unbound)
         ctx->PSSetShaderResources(28, 1, &prevCam);
         ctx->PSSetShaderResources(59, 2, tin);
         oPSSetShader(ctx, g_psSunTemporal, 0, 0);
@@ -2348,7 +3030,7 @@ static bool SsMaskPass(ID3D11DeviceContext* ctx, const DrawCall& dc, ID3D11Shade
         // at the frame's resolution: from the smoothed mask (t60), the maps still bound (pixels it cannot serve)
         D3D11_VIEWPORT fv = { 0, 0, (float)g_rtW, (float)g_rtH, 0, 1 };
         ctx->RSSetViewports(1, &fv);
-        ctx->OMSetRenderTargets(1, &g_ssUp.rtv, 0);
+        OmSet(ctx, 1, &g_ssUp.rtv, 0);
         ctx->PSSetShaderResources(60, 1, &g_ssHist[cur].srv);
         oPSSetShader(ctx, g_psSunUp, 0, 0);
         Replay(ctx, dc);
@@ -2358,13 +3040,14 @@ static bool SsMaskPass(ID3D11DeviceContext* ctx, const DrawCall& dc, ID3D11Shade
         ProfMark(ctx, PR_SSMASK, 1);
     }
     ID3D11RenderTargetView* nr = 0;
-    ctx->OMSetRenderTargets(1, &nr, 0);
+    OmSet(ctx, 1, &nr, 0);
     ctx->PSSetConstantBuffers(7, 1, &g_ssCb);
-    ctx->PSSetSamplers(15, 1, &g_ssCmp);
+    PsSmp(ctx, 15, 1, &g_ssCmp);
     ID3D11ShaderResourceView* use[3] = { g_ssNearSrv, g_ssUp.srv, g_ssRaw.srv };
     ctx->PSSetShaderResources(57, 3, use);
     ctx->PSSetShaderResources(61, 2, maps);
     ctx->PSSetShaderResources(64, 3, c1);
+    { ID3D11ShaderResourceView* cs = g_cmOn ? g_cmSrv : 0; ctx->PSSetShaderResources(48, 1, &cs); }   // (dev.331)
     return true;
 }
 
@@ -2373,4 +3056,5 @@ static void SsUnbind(ID3D11DeviceContext* ctx)
     ID3D11ShaderResourceView* none[6] = {};
     ctx->PSSetShaderResources(57, 6, none);
     ctx->PSSetShaderResources(64, 3, none);
+    ctx->PSSetShaderResources(48, 1, none);   // (dev.331)
 }

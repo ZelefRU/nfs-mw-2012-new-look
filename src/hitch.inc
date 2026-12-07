@@ -48,17 +48,21 @@ static inline void HtAdd(int c, unsigned long long dt)   // (the render thread)
     if ((LONGLONG)dt > g_ht[c].mx) g_ht[c].mx = (LONGLONG)dt;
 }
 // a hook's whole time: the original call(s) inside it (HT_CALL) to drv, the rest to ours
+// (2.2.0-dev.438: k = how many calls this one stands for: the draw hooks time every 16th draw (k 16) and none of the
+// others (k 0): the CPU profile, 4 rdtsc + 2 adds on each of ~12k draws a frame, for the log's statistics only)
 struct HtScope {
-    int ours, drv; bool mt; unsigned long long t0, in;
-    HtScope(int o, int d, bool m) : ours(o), drv(d), mt(m), t0(__rdtsc()), in(0) {}
+    int ours, drv; bool mt; unsigned k; unsigned long long t0, in;
+    HtScope(int o, int d, bool m, unsigned scale = 1) : ours(o), drv(d), mt(m), k(scale), t0(scale ? __rdtsc() : 0), in(0) {}
     ~HtScope()
     {
+        if (!k) return;
         unsigned long long all = __rdtsc() - t0, ou = all > in ? all - in : 0;
-        if (mt) { if (drv >= 0 && in) HtAddMt(drv, in); HtAddMt(ours, ou); }
-        else { if (drv >= 0 && in) HtAdd(drv, in); HtAdd(ours, ou); }
+        if (mt) { if (drv >= 0 && in) HtAddMt(drv, in * k); HtAddMt(ours, ou * k); }
+        else { if (drv >= 0 && in) HtAdd(drv, in * k); HtAdd(ours, ou * k); }
+        if (k > 1) { if (drv >= 0 && in) g_ht[drv].n += k - 1; g_ht[ours].n += k - 1; }
     }
 };
-#define HT_CALL(h, ...) do { unsigned long long ht0_ = __rdtsc(); __VA_ARGS__; (h).in += __rdtsc() - ht0_; } while (0)
+#define HT_CALL(h, ...) do { if ((h).k) { unsigned long long ht0_ = __rdtsc(); __VA_ARGS__; (h).in += __rdtsc() - ht0_; } else { __VA_ARGS__; } } while (0)
 
 // Present (its start): the frame that ended, logged if long; all counts from 0
 static void HtFrameEnd(bool effectsOn)

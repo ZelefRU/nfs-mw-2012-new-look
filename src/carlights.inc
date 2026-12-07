@@ -15,6 +15,8 @@
 // the input layouts: where a vertex's position is
 typedef HRESULT(STDMETHODCALLTYPE* CreateILFn)(ID3D11Device*, const D3D11_INPUT_ELEMENT_DESC*, UINT, const void*, SIZE_T, ID3D11InputLayout**);
 static CreateILFn oCreateIL;
+static bool CarOnPlayer(const float* w);   // (rain.inc; 2.2.0-dev.300)
+static unsigned g_clPlSkip, g_clPlChecked, g_clPlUnknown;   // (2.2.0-dev.300: the log) draws on the player's car skipped, checked, not checkable
 struct IlPos { ID3D11InputLayout* il; int fmt, off, slot; };
 static IlPos g_ilPos[2048];
 static volatile LONG g_ilPosN;
@@ -50,9 +52,17 @@ static HRESULT STDMETHODCALLTYPE HkCreateIL(ID3D11Device* dev, const D3D11_INPUT
 }
 static const IlPos* IlFind(ID3D11InputLayout* il)
 {
+    // (2.2.0-dev.437: cached by the layout (the CPU profile: the scan back over up to 2048, 2 % of the drawing thread);
+    // all forgotten when one is added: the newest of an address wins, as the scan)
+    static ID3D11InputLayout* cIl[512]; static short cI[512]; static LONG cN = -1;
     LONG n = g_ilPosN;
-    for (LONG i = n - 1; i >= 0; --i) if (g_ilPos[i].il == il) return &g_ilPos[i];
-    return 0;
+    if (cN != n) { memset(cIl, 0, sizeof(cIl)); cN = n; }
+    unsigned h = (unsigned)(((size_t)il >> 4) * 2654435761u) >> 23;
+    if (il && cIl[h] == il) return cI[h] >= 0 ? &g_ilPos[cI[h]] : 0;
+    LONG f = -1;
+    for (LONG i = n - 1; i >= 0; --i) if (g_ilPos[i].il == il) { f = i; break; }
+    if (il) { cIl[h] = il; cI[h] = (short)f; }
+    return f >= 0 ? &g_ilPos[f] : 0;
 }
 
 static int CarCount(int what);
@@ -132,7 +142,7 @@ static int MeshOf(ID3D11DeviceContext* ctx, const DrawCall& d)
             D3D11_BUFFER_DESC ibd;
             ib->GetDesc(&ibd);
             UINT from = ibOff + start * m.ifmt;
-            if (from + sd.ByteWidth > ibd.ByteWidth || FAILED(g_dev->CreateBuffer(&sd, 0, &m.stage))) { m.stage = 0; ++g_meshWhy[3]; break; }
+            if (from + sd.ByteWidth > ibd.ByteWidth || FAILED(NlBuf(__FILE__, __LINE__, &sd, 0, &m.stage))) { m.stage = 0; ++g_meshWhy[3]; break; }
             D3D11_BOX box = { from, 0, 0, from + sd.ByteWidth, 1, 1 };
             ctx->CopySubresourceRegion(m.stage, 0, 0, 0, 0, ib, 0, &box);
             ib->AddRef(); vb->AddRef();
@@ -181,7 +191,7 @@ static void MeshWork(ID3D11DeviceContext* ctx)
             UINT from = m.vbOff + (UINT)first * m.stride, bytes = (mx - mn + 1) * m.stride;
             D3D11_BUFFER_DESC sd = {};
             sd.ByteWidth = bytes; sd.Usage = D3D11_USAGE_STAGING; sd.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
-            if (first < 0 || bytes > (16u << 20) || from + bytes > vbd.ByteWidth || FAILED(g_dev->CreateBuffer(&sd, 0, &m.stage))) {
+            if (first < 0 || bytes > (16u << 20) || from + bytes > vbd.ByteWidth || FAILED(NlBuf(__FILE__, __LINE__, &sd, 0, &m.stage))) {
                 if (g_meshWhy[4] < 4) Log("car mesh: vertex range %d + %u x %u, offset %u, buffer %u", first, mx - mn + 1, m.stride, m.vbOff, vbd.ByteWidth);
                 m.stage = 0; ++g_meshWhy[4]; MeshDone(m, 4); continue;
             }
@@ -216,8 +226,10 @@ static void MeshWork(ID3D11DeviceContext* ctx)
     static unsigned last;
     if (g_frame - last > 1800) {
         last = g_frame;
-        Log("car meshes: done %d | no layout %d, not indexed %d, position format %d, index range %d, vertex range %d, map %d | cars %d (lit %d, with bounds %d)",
-            g_meshWhy[6], g_meshWhy[0], g_meshWhy[1], g_meshWhy[2], g_meshWhy[3], g_meshWhy[4], g_meshWhy[5], g_carN, CarCount(0), CarCount(1));
+        Log("car meshes: done %d | no layout %d, not indexed %d, position format %d, index range %d, vertex range %d, map %d | cars %d (lit %d, with bounds %d) | "
+            "traffic draws on the player's car skipped %u of %u checked (%u not checkable)",
+            g_meshWhy[6], g_meshWhy[0], g_meshWhy[1], g_meshWhy[2], g_meshWhy[3], g_meshWhy[4], g_meshWhy[5], g_carN, CarCount(0), CarCount(1),
+            g_clPlSkip, g_clPlChecked, g_clPlUnknown);
     }
 }
 
@@ -233,7 +245,7 @@ static ID3D11Buffer* g_carMatBuf;
 // still: seconds seen standing; parked once long enough (then it needs a long drive to be lit: a knocked car rolls)
 // dev.58l: hp, ht: its records for the traffic's paths (trafficviz.inc: a ring, hh the next, hn how many)
 static const int kTvHist = 64;
-struct Car { float p[3], x[3], z[3], v[3]; unsigned seen, age; double t; float drive, sp, still; bool lit, hasB, parked; float bmin[3], bmax[3];
+struct Car { float p[3], x[3], z[3], v[3]; unsigned seen, age; double t, litT; float drive, sp, still; bool lit, hasB, parked; float bmin[3], bmax[3];   // (2.2.0-dev.462: litT: when lit, for the fade in)
              float hp[kTvHist][3]; double ht[kTvHist]; unsigned char hh, hn; };
 static void TvRecord(Car& C, double tw);   // (trafficviz.inc)
 static bool TvOn() { return g_p[423].v > 0.5f || g_view == 42 || g_teOn; }   // (dev.58z7: and the traffic editor)   // (dev.58m: or its view, 42)
@@ -245,13 +257,13 @@ static Car g_car[kCars];
 
 static void CarAfterDraw(ID3D11DeviceContext* ctx, const DrawCall& dc)
 {
-    if (g_p[P_TRAFFIC].v <= 0 && !TvOn()) return;   // (dev.58l: or the traffic's paths)
+    if (g_p[P_TRAFFIC].v <= 0 && !TvOn() && !g_sprayCars) return;   // (dev.58l: or the traffic's paths; 2.2.0-dev.202: or the spray)
     // 1.98j: the two copies a car draw (~580 draws a frame with traffic) cost ~1 ms of GPU (the frame map: the main
     // G-buffer +1.0 ms with traffic, +0.13 with the mod off): none in full day (the lamps are off then, the cars' too)
     // 1.98c: by day the CPU's capture kept (the cars' places: the shader's OnCar, without them the sky light under a
     // full deck was taken off the cars' paint too: colours inverted), the GPU list (the lamps) not
     bool dayOnly = g_ssFullDay && g_p[P_LAMP_DAY].v <= 0 && g_viewR != 24 && !g_weOn;
-    if (dayOnly && ((g_frame & 1) || (g_p[271].v < 0.5f && g_viewR != 39 && !TvOn()))) return;   // (dev.58l: or the traffic's paths)   // (by day only for CarCare / view 39)
+    if (dayOnly && ((g_frame & 1) || (g_p[271].v < 0.5f && g_viewR != 39 && !TvOn() && !g_sprayCars))) return;   // (2.2.0-dev.202: + the spray)   // (dev.58l: or the traffic's paths)   // (by day only for CarCare / view 39)
     VsInfo* e = DrawVs(ctx);   // (1.65: asked once a draw)
     if (!e || !(e->carBits & 2) || (e->carBits & 5) || e->wSlot < 0 || !MainTarget(ctx)) return;
     if (!g_carMatBuf) {
@@ -259,7 +271,7 @@ static void CarAfterDraw(ID3D11DeviceContext* ctx, const DrawCall& dc)
         d.ByteWidth = kCarDraws * 64; d.Usage = D3D11_USAGE_DEFAULT; d.BindFlags = D3D11_BIND_SHADER_RESOURCE;
         D3D11_SHADER_RESOURCE_VIEW_DESC sv = {};
         sv.Format = DXGI_FORMAT_R32G32B32A32_FLOAT; sv.ViewDimension = D3D11_SRV_DIMENSION_BUFFER; sv.Buffer.NumElements = kCarDraws * 4;
-        if (FAILED(g_dev->CreateBuffer(&d, 0, &g_carMatBuf)) || FAILED(g_dev->CreateShaderResourceView(g_carMatBuf, &sv, &g_carMatSrv))) {
+        if (FAILED(NlBuf(__FILE__, __LINE__, &d, 0, &g_carMatBuf)) || FAILED(g_dev->CreateShaderResourceView(g_carMatBuf, &sv, &g_carMatSrv))) {
             if (g_carMatBuf) g_carMatBuf->Release();
             g_carMatBuf = 0; g_carMatSrv = 0;
             return;
@@ -272,6 +284,18 @@ static void CarAfterDraw(ID3D11DeviceContext* ctx, const DrawCall& dc)
     D3D11_BUFFER_DESC bd;
     cb->GetDesc(&bd);
     if ((UINT)e->wOff + 64 > bd.ByteWidth) { cb->Release(); return; }
+    {   // 2.2.0-dev.300: a draw on the player's own car is not traffic (a modded car's parts drawn with the traffic's shader)
+        const unsigned char* wd = 0;
+        UINT ws = 0;
+        if (WeCbNow(cb, &wd, &ws) == 1 && (UINT)e->wOff + 64 <= ws) {
+            ++g_clPlChecked;
+            if (CarOnPlayer((const float*)(wd + e->wOff))) {
+                if (!g_clPlSkip++) Log("traffic lights: a traffic-shader draw on the player's own car (a modded car?): left out (%u indices)", dc.a);
+                cb->Release();
+                return;
+            }
+        } else ++g_clPlUnknown;
+    }
     D3D11_BOX box = { (UINT)e->wOff, 0, 0, (UINT)e->wOff + 64, 1, 1 };
     // to the GPU list of this frame. 1.98k: a car's big parts only (its lamps snap to the nearest: one matrix a car
     // does; ~40 parts a car, a copy each cost ~1 ms at night with traffic); a part not read back yet: copied
@@ -291,7 +315,7 @@ static void CarAfterDraw(ID3D11DeviceContext* ctx, const DrawCall& dc)
         if (g_carStageCur >= 0 && !g_carStage[g_carStageCur]) {
             D3D11_BUFFER_DESC d = {};
             d.ByteWidth = kCarDraws * 64; d.Usage = D3D11_USAGE_STAGING; d.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
-            if (FAILED(g_dev->CreateBuffer(&d, 0, &g_carStage[g_carStageCur]))) g_carStageCur = -1;
+            if (FAILED(NlBuf(__FILE__, __LINE__, &d, 0, &g_carStage[g_carStageCur]))) g_carStageCur = -1;
         }
         if (g_carStageCur >= 0) { g_carStageFrame[g_carStageCur] = g_frame + 1; g_carStageN[g_carStageCur] = 0; g_carStageTime[g_carStageCur] = NowS(); }
     }
@@ -421,7 +445,8 @@ static void CarsReadOne(ID3D11DeviceContext* ctx, int k)
             if (sp > 2.0f && along > 0.9f && !jolt) C.drive += dt;
             else if (!C.lit && (jolt || (sp > 2.0f && along < 0.7f))) C.drive = 0;
             if (sp < 0.5f) { C.still += dt; if (C.still > 1.0f && !C.lit) C.parked = true; } else C.still = 0;
-            if (C.drive > (C.parked ? 2.5f : 0.25f)) C.lit = true;
+            // (2.2.0-dev.462: clearly driving (over 6 m/s, steady): 0.1 s; the user: a car out from behind the camera lit late)
+            if (!C.lit && C.drive > (C.parked ? 2.5f : C.sp > 6.0f ? 0.1f : 0.25f)) { C.lit = true; C.litT = NowS(); }
         }
         if (cbs[c] == 1) {
             float L = cb[c][5] - cb[c][2], W = cb[c][3] - cb[c][0], H = cb[c][4] - cb[c][1];
@@ -453,6 +478,10 @@ static int CarLights(int c, float (*pos)[4], float (*col)[4], float (*dir)[4], f
         if (OnScreen(m) && Dist2(m, g_cam[3]) > 4.0f * 4.0f) return 0;
     }
     float pw = g_p[P_TRAFFIC].v;
+    // 2.2.0-dev.462: faded in over 0.4 s once lit (was at once: the user saw them switch on)
+    float fade = C.litT > 0 ? (float)((NowS() - C.litT) / 0.4) : 1.0f;
+    fade = fade < 0 ? 0 : fade > 1 ? 1 : fade * fade * (3 - 2 * fade);
+    if (fade < 0.001f) fade = 0.001f;
     // local: x right, y up, z forward. From the car's bounds if known (a truck: higher, wider, further out), else a car's
     float kL[4][3] = { { 0.65f, 0.65f, 2.1f }, { -0.65f, 0.65f, 2.1f }, { 0.6f, 0.85f, -2.2f }, { -0.6f, 0.85f, -2.2f } };
     if (C.hasB) {
@@ -481,7 +510,7 @@ static int CarLights(int c, float (*pos)[4], float (*col)[4], float (*dir)[4], f
             float w = q[1].v;
             base[0] = 33 * (0.80f + 0.20f * w); base[1] = 33 * (0.90f - 0.08f * w); base[2] = 33 * (1.00f - 0.45f * w);
         } else { base[0] = 6; base[1] = 0.3f; base[2] = 0.15f; }
-        float sat = hd ? q[2].v : q[1].v, br = q[0].v * pw;
+        float sat = hd ? q[2].v : q[1].v, br = q[0].v * pw * fade;
         if (c == g_carAim) br *= 1.0f + 0.8f * sinf((float)NowS() * 8.0f);   // the car being edited blinks
         float lum = 0.2126f * base[0] + 0.7152f * base[1] + 0.0722f * base[2];
         for (int j = 0; j < 3; ++j) col[i][j] = fmaxf(lum + (base[j] - lum) * sat, 0.0f) * br;

@@ -11,7 +11,7 @@
 
 static const char* kRoadPomSrc = R"HLSL(
 cbuffer gGlobalCB : register(b0) { float4 C0[2]; };
-cbuffer PomCB : register(b10) { float4 PM; };   // depth (m), on, fade distance (m), steps (max)
+cbuffer PomCB : register(b10) { float4 PM; float4 PM2; };   // depth (m), on, fade distance (m), steps (max); PM2.x (dev.38) the road's baked light x
 Texture2D tCol : register(t0);
 Texture2D tDet : register(t1);
 Texture2D tSpc : register(t2);
@@ -116,7 +116,7 @@ Out main(In i)
     float2 ruv = float2(N.x, N.z) * C0[1].y + i.v4.xy / i.v4.w;
     float3 refl = tPln.SampleLevel(s12, ruv * 0.5 + 0.5, g2 * C0[1].z).rgb * kk;
     float e = tTon.Sample(s5, float2(0.5, 0.5)).w * C0[0].x;
-    o.o3 = float4(sqrt((col * i.v7.xyz + refl) * e), 0);
+    o.o3 = float4(sqrt((col * i.v7.xyz * PM2.x + refl) * e), 0);   // (v7: the game's light baked in the road, from its VS)
     return o;
 }
 )HLSL";
@@ -127,7 +127,7 @@ static void* g_roadCode;                           // its code (for the signatur
 static SIZE_T g_roadSize;
 static ID3D11PixelShader* g_roadPom;               // ours
 static ID3D11Buffer* g_pomCb;
-static float g_pomCbData[4];
+static float g_pomCbData[8];
 static int g_pomState;                             // 0 not tried, 1 ready, 2 failed
 
 static unsigned long long CodeHash(const void* code, SIZE_T size)
@@ -180,8 +180,8 @@ static bool MatEnsure()
     if (same) g_dev->CreatePixelShader(code->GetBufferPointer(), code->GetBufferSize(), 0, &g_roadPom);
     code->Release();
     D3D11_BUFFER_DESC bd = {};
-    bd.ByteWidth = 16; bd.Usage = D3D11_USAGE_DEFAULT; bd.BindFlags = D3D11_BIND_CONSTANT_BUFFER;
-    g_dev->CreateBuffer(&bd, 0, &g_pomCb);
+    bd.ByteWidth = 32; bd.Usage = D3D11_USAGE_DEFAULT; bd.BindFlags = D3D11_BIND_CONSTANT_BUFFER;
+    NlBuf(__FILE__, __LINE__, &bd, 0, &g_pomCb);
     if (!g_roadPom || !g_pomCb) { Log("parallax: not used (signature %s)", same ? "same" : "differs"); return false; }
     Log("parallax: our road / pavement shader ready");
     g_pomState = 1;
@@ -192,8 +192,8 @@ static bool MatEnsure()
 static ID3D11PixelShader* MatSubstitute(ID3D11DeviceContext* ctx, ID3D11PixelShader* ps)
 {
     if (!ps || ps != g_roadPs || !g_enabled || g_p[P_POM].v < 0.5f || !MatEnsure()) return ps;
-    float c[4] = { g_p[P_POM + 1].v * 0.01f, 1, g_p[P_POM + 2].v, 24 };
-    if (memcmp(c, g_pomCbData, 16)) { memcpy(g_pomCbData, c, 16); ctx->UpdateSubresource(g_pomCb, 0, 0, c, 0, 0); }
+    float c[8] = { g_p[P_POM + 1].v * 0.01f, 1, g_p[P_POM + 2].v, 24, 1.0f, 0, 0, 0 };   // (dev.38: + RoadBaked; dev.39: 1: the road's VS does it now, skyrefl.inc VgBefore)
+    if (memcmp(c, g_pomCbData, 32)) { memcpy(g_pomCbData, c, 32); ctx->UpdateSubresource(g_pomCb, 0, 0, c, 0, 0); }
     ctx->PSSetConstantBuffers(10, 1, &g_pomCb);
     return g_roadPom;
 }

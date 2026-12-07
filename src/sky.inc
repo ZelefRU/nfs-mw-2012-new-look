@@ -29,94 +29,7 @@
 // The same coverage and shape shade the ground in the sun pass (CloudShadow): moving shadows, overcast days.
 // Noises are made at start (tiling): weather 512^2 RGBA, shape 64^3 RGBA, detail 32^3 RGBA.
 
-static const char* kCloudCommon = R"HLSL(
-// ---- our clouds (sky.inc): shared by the sky draw and the sun pass's cloud shadows
-cbuffer SkyCB : register(b11) { float4 SK0, SK1, SK2, SK3, SK4, SK5, SK6, SK7, SK8, SK9, SK10, SK11, SK12, SK13; };
-// SK13.x (2.1.0, SkyKeepColour): the bright sky's colour kept through the game's tone mapping (main view only)
-// SK12.x (1.89): how much of the sun a thick cloud deck lets through (SkyOvercastSun; 1: as before); w (1.98c): the
-// game's own cloud layers (SkyGameLayers; 0 none)
-// a thick deck (1.89): full cover (rain clouds: more), 0 under ~75%
-float CloudDeck() { return saturate((SK0.y - 0.75) / 0.2) * (0.6 + 0.4 * SK4.z); }
-// 1.98x: how much of the sun a thick deck takes, by the cover alone: a full cover (0.95) is a deck with rain clouds or
-// without (CloudDeck's rain part let 26 % of the sun through an overcast at full cover: the walls lit as by it, the user);
-// the light under it (its colour, its spread, the sun through it) by this, the clouds' own shape by CloudDeck
-// 1.98aa: from 0.6 (was 0.75): the sun went from half to none between 0.85 and 0.95, its shadows there and then gone (the user)
-float SunDeck() { return saturate((SK0.y - 0.6) / 0.35); }
-// SK10 (1.29): our sun (SunPath): towards it (the light's direction); w: by day 1 (0: the game's key light: the moon)
-Texture2D<float> tCloudShadow : register(t50);   // the cloud-shadow map (transmittance)
-// SK0: game clouds more, cover, cloud brightness, time (s)      SK1: city glow colour, strength
-// SK2: stars, wind, cloud size, on      SK3: camera, cloud shadows      SK4: cloud type, cirrus, rain, quality
-// SK5: 1 / the sky target's size, the cloud pass is there, frame & 3
-// SK6: the shadow map: origin x, z, ground height, texel (m; 0: none)
-// SK7: history usable, this frame's pixel of 2x2 (x, y), 1 / the march target's width x 2; SK8.x: its aspect
-// SK11.w (2.1.0, SkyCloudHalf): the march over 2 frames: half its pixels a frame (CloudOff), into half its width
-Texture2D tCW : register(t47);   // weather: r coverage, g type, b cirrus, a fine
-Texture3D tCS : register(t48);   // shape: r Perlin-Worley, gba Worley fbm octaves
-Texture3D tCD : register(t49);   // detail: rgb Worley octaves
-static const float CL0 = 1500, CL1 = 5000;
-static float CLD = 1;   // how much fine detail (1 near .. 0 far: a pixel there covers more than the detail; it would sparkle)
-float Remap(float v, float l0, float h0, float l1, float h1) { return l1 + (v - l0) * (h1 - l1) / max(h0 - l0, 1e-4); }
-float3 CloudWind() { return float3(SK13.y, 0, SK13.z); }   // (dev.55: carried by our wind's direction (weather.inc), its way so far)
-// the weather where we are: coverage, type
-float2 CloudWeather(float2 xz, SamplerState s)
-{
-    float4 w = tCW.SampleLevel(s, (xz + CloudWind().xz * 0.5) / (22000 * SK2.z), 0);
-    float cov = saturate(SK0.y * 1.35 - 0.2 + (w.r - 0.5) * 1.1);
-    if (SK0.y >= 0.98) cov = 1;
-    float type = saturate(SK4.x + (w.g - 0.5) * 0.5);
-    return float2(cov, type);
-}
-// the height profile of a cloud type (0 stratus, 0.5 cumulus, 1 cumulonimbus) at h (0..1 of the layer)
-float CloudHeight(float h, float type)
-{
-    float st = smoothstep(0.0, 0.03, h) * (1 - smoothstep(0.06, 0.14, h));
-    float cu = smoothstep(0.0, 0.04, h) * (1 - smoothstep(0.25, 0.55, h));
-    float cb = smoothstep(0.0, 0.08, h) * (1 - smoothstep(0.6, 0.95, h));
-    return type < 0.5 ? lerp(st, cu, type * 2) : lerp(cu, cb, type * 2 - 1);
-}
-// density (0..1); cheap: without the detail erosion
-float CloudDensity(float3 P, bool cheap, SamplerState s)
-{
-    float h = (P.y - CL0) / (CL1 - CL0);
-    if (h <= 0 || h >= 1) return 0;
-    float2 wt = CloudWeather(P.xz, s);
-    if (wt.x <= 0.001) return 0;
-    float grad = CloudHeight(h / (0.35 + 0.65 * wt.x), wt.y);   // tall where the cover is dense, low little ones where thin
-    if (grad <= 0.001) return 0;
-    float3 q = (P + CloudWind()) / (2400 * SK2.z);
-    float4 n = tCS.SampleLevel(s, q, 0);
-    float wf = n.g * 0.625 + n.b * 0.25 + n.a * 0.125;
-    float shape = saturate(Remap(n.r, wf - 1, 1, 0, 1)) * grad;
-    float c = saturate(Remap(shape, 1 - wt.x, 1, 0, 1)) * wt.x;
-    if (cheap || c <= 0 || CLD <= 0.01) return c * 5;
-    float3 sw = (n.gba - 0.5) * 140 * (1 - h);   // swirl: the detail pushed about by the shape noise (curl-like)
-    float3 dn = tCD.SampleLevel(s, (P + sw + CloudWind() * 1.6) / (330 * SK2.z), 0).rgb;
-    float df = dn.r * 0.625 + dn.g * 0.25 + dn.b * 0.125;
-    float mod = lerp(df, 1 - df, saturate(h * 8));   // wispy at the bottom, billowy higher up
-    return saturate(Remap(c, mod * 0.38 * CLD, 1, 0, 1)) * 5;   // x 5: the density after the cuts is small
-}
-// how much of the key light our clouds let through at a ground point
-float CloudShadowCalc(float3 world, float3 toSun, SamplerState s)
-{
-    if (SK3.w <= 0 || SK0.y <= 0 || toSun.y < 0.03) return 1;
-    float od = 0;
-    [unroll] for (int k = 0; k < 4; ++k) {
-        float y = lerp(CL0 + 150, CL0 + 2200, (k + 0.5) / 4);
-        od += CloudDensity(world + toSun * ((y - world.y) / toSun.y), true, s);
-    }
-    float t = exp(-od * 0.7 * (1 + SK4.z));
-    return lerp(1, t, SK3.w);
-}
-// the sun pass: from the map (where the ray to the light from this point meets the map's ground height)
-float CloudShadow(float3 world, float3 toSun, SamplerState s)
-{
-    if (SK3.w <= 0 || SK0.y <= 0 || toSun.y < 0.03 || SK6.w <= 0) return 1;
-    float2 g = world.xz + toSun.xz * ((SK6.z - world.y) / toSun.y);
-    float2 uv = (g - SK6.xy) / (SK6.w * 256);
-    if (any(uv < 0.01) || any(uv > 0.99)) return 1;
-    return tCloudShadow.SampleLevel(s, uv, 0);
-}
-)HLSL";
+#include "cloudcommon.inc"   // (2.2.0-dev.260: its own file: NewLookCC.exe (nlcc.cpp) compiles with it too)
 
 static const char* kSkyMain = R"HLSL(
 #ifdef SKY_SEC   // 1.98l: the game's sky shader with a second cloud layer: its SunColour one further on
@@ -239,8 +152,8 @@ float4 clouds(PSIn i) : SV_Target
     }
     // the volumetric clouds (in front of the cirrus)
     float fadeF = 0;   // (1.98s: how much of them the march shows here)
-    if (SK0.y > 0 && el > 0.003 && cam.y < CL0) {
-        float t0 = (CL0 - cam.y) / el, t1 = min((CL1 - cam.y) / el, t0 + 30000);
+    if (SK0.y > 0 && el > 0.003 && cam.y < CL0 && (CL0 - cam.y) / el < CLDIST) {   // (dev.166: none past the reach)
+        float t0 = (CL0 - cam.y) / el, t1 = min(min((CL1 - cam.y) / el, t0 + 30000), CLDIST);
         CLD = saturate(1.6 - t0 / 9000);   // full detail to ~5 km, none past ~14 km
         float q = SK4.w;
         float big = lerp(300, 150, q), small = lerp(80, 40, q);
@@ -252,6 +165,12 @@ float4 clouds(PSIn i) : SV_Target
         float3 vc = 0;
         int empty = 0;
         bool inCloud = false;
+        // 2.2.0-dev.446 (the cloud rig, tools/cloudrig.py): where one cloud was seen through another's thin edge the march
+        // ran out of steps there (light dots in the far cloud, any quality): on the edge the cheap shape says cloud, the
+        // eroded density none, so each entry went a big step back, 7 empty small steps, out, in again: 46 % of the steps
+        // empty ones, 20 % going back. Now never back past where it last went out (tOut), and the budget counts what a
+        // step costs (bud: a lit one 1, a cheap big one 0.25, an empty one 0.35; at most 4 x maxIt steps)
+        float tOut = t0, bud = 0;
         // 1.96f (SkyFast, SK12.y): far off the steps grow (x1 to 8 km, x4 at 32 km: a pixel there spans as much); fewer
         // samples toward the light; out at 2% left (was 1%). 1.96g: 1.96f's (now 2) changed the look (the user's A/B):
         // its big steps through the gaps missed thin clouds (grain, the bright veil by the sun gone) and its light
@@ -261,17 +180,17 @@ float4 clouds(PSIn i) : SV_Target
         int nl = fastL == 0 ? 5 : s.day > 0.5 ? 4 : fastL == 1 ? 3 : 2;
         int nDet = fastL == 0 ? 3 : fastL == 1 ? nl - 1 : 1;
         float tEnd = fastL ? 0.02 : 0.01;
-        [loop] for (int k = 0; k < maxIt && t < t1; ++k) {
+        [loop] for (int k = 0; k < maxIt * 4 && bud < maxIt && t < t1; ++k) {
             float3 P = cam + d * t;
             float grow = fastL ? clamp(t / 8000, 1, 4) : 1, growE = fastL == 2 ? grow : 1;
             if (!inCloud) {
-                if (CloudDensity(P, true, sW) > 0) { inCloud = true; t = max(t - big * growE, t0); empty = 0; continue; }   // back one step
-                t += big * growE;
+                if (CloudDensity(P, true, sW) > 0) { inCloud = true; bud += 0.25; t = max(t - big * growE, tOut); empty = 0; continue; }   // back one step
+                t += big * growE; bud += 0.25;
                 continue;
             }
             float den = CloudDensity(P, false, sW);
             if (den > 0.003) {
-                empty = 0;
+                empty = 0; bud += 1;
                 // toward the key light: 5 samples, further and further (to 1 km)
                 float od = 0, seg = 0;
                 [loop] for (int j = 1; j <= nl; ++j) {
@@ -294,19 +213,22 @@ float4 clouds(PSIn i) : SV_Target
                 if (SK9.y < 0.8) { float up = CloudDensity(P + float3(0, 280, 0), true, sW); ambV = exp(-up * 280 * sigma * 0.5); }
                 float h = saturate((P.y - CL0) / (CL1 - CL0) * 3);
                 // (1.89: under a thick deck the sun's light is spread (no bright patch round it) and weaker: SkyOvercastSun)
-                float3 Li = s.sunC * ms * pw * 2.2 * sunK + lerp(s.ambBot, s.ambTop, h) * (0.6 + 0.4 * ambV);
-                float a = 1 - exp(-sigma * den * small * grow);
+                // 2.2.0-dev.496: a thin part's sky light as bright as the sky behind it (its ambient was x SK0.z, the cloud
+                // brightness: a small thin cloud in shade went 1/4 of the sky behind it: a dark smudge like dirt by day, the
+                // user); dense parts as before (by powder: thin 0 .. dense 1). Rig: dark wisps 2.8 -> 1.2 %, sunset ~same
+                float3 Li = s.sunC * ms * pw * 2.2 * sunK + lerp(s.ambBot, s.ambTop, h) * (0.6 + 0.4 * ambV) * lerp(clamp(1 / max(SK0.z, 0.01), 1, 4), 1, powder);
+                float a = (1 - exp(-sigma * den * small * grow)) * CloudReach(t);   // (dev.166: thinner toward the reach)
                 vc += T * a * Li;
                 T *= 1 - a;
                 if (T < tEnd) break;
-            } else if (++empty > 6) inCloud = false;   // out of it: big steps again
+            } else if (bud += 0.35, ++empty > 6) { inCloud = false; tOut = t + small * grow; }   // out of it: big steps again
             t += small * grow;
         }
         float fade = exp(-t0 / 60000) * smoothstep(0.003, 0.05, el);
         T = lerp(1, T, fade);
         col = col * T + vc * fade;
         Tall *= T;
-        fadeF = fade;
+        fadeF = fade * CloudReach(t0);   // (dev.166: past the reach a thick deck's grey, below)
     }
     // 1.98s: under a thick deck what the march leaves out (faded past ~60 km and toward the horizon, none under 3 deg
     // and below it) is the deck too, far off: its grey, not the game's sky through it (in a storm the map's edge glowed
@@ -336,6 +258,13 @@ float4 SampleCR(Texture2D t, float2 uv)
     r += t.SampleLevel(sL, float2(t0.x, t0.y), 0) * w0.x * w0.y + t.SampleLevel(sL, float2(t12.x, t0.y), 0) * w12.x * w0.y + t.SampleLevel(sL, float2(t3.x, t0.y), 0) * w3.x * w0.y;
     r += t.SampleLevel(sL, float2(t0.x, t12.y), 0) * w0.x * w12.y + t.SampleLevel(sL, float2(t12.x, t12.y), 0) * w12.x * w12.y + t.SampleLevel(sL, float2(t3.x, t12.y), 0) * w3.x * w12.y;
     r += t.SampleLevel(sL, float2(t0.x, t3.y), 0) * w0.x * w3.y + t.SampleLevel(sL, float2(t12.x, t3.y), 0) * w12.x * w3.y + t.SampleLevel(sL, float2(t3.x, t3.y), 0) * w3.x * w3.y;
+    // 2.2.0-dev.439: held within the 4 nearest texels (anti-ringing): Catmull-Rom's negative lobes overshoot at a cloud's
+    // sharp, grainy edge, and the history is resampled so every frame: the over / undershoot fed back into itself and
+    // stayed as islands of dark and light dots on the edges (any quality, any SkyFast; the user)
+    int2 ib = int2(floor(sp - 0.5)), im = int2(size) - 1;
+    float4 n0 = t.Load(int3(clamp(ib, 0, im), 0)), n1 = t.Load(int3(clamp(ib + int2(1, 0), 0, im), 0));
+    float4 n2 = t.Load(int3(clamp(ib + int2(0, 1), 0, im), 0)), n3 = t.Load(int3(clamp(ib + int2(1, 1), 0, im), 0));
+    r = clamp(r, min(min(n0, n1), min(n2, n3)), max(max(n0, n1), max(n2, n3)));
     return max(r, 0);
 }
 
@@ -371,7 +300,7 @@ float4 resolveHalf(PSIn i)
     if (SK7.x > 0.5 && !city) {
         float3 d = normalize(i.t0.xyz);
         float3 cp = tVPPrev.Load(7).xyz;
-        float dc = d.y > 0.003 && cp.y < CL0 ? clamp((CL0 - cp.y) / d.y, 400, 30000) : 400;
+        float dc = d.y > 0.003 && cp.y < CL0 ? clamp((CL0 - cp.y) / d.y, 400, min(30000, CLDIST)) : 400;
         float3 P = cp + d * dc;
         float4 c = P.x * tVPPrev.Load(0) + P.y * tVPPrev.Load(1) + P.z * tVPPrev.Load(2) + tVPPrev.Load(3);
         float2 uv = float2(c.x / c.w * 0.5 + 0.5, 0.5 - c.y / c.w * 0.5);
@@ -390,9 +319,24 @@ float4 resolve(PSIn i) : SV_Target
     bool mine = all((ip & 1) == int2(SK7.yz));
     float4 m = tMarch.Load(int3(mp, 0));
     float4 lo = m, hi = m;
+    float4 mB = 0;
+    float wB = 0;
     [unroll] for (int y = -1; y <= 1; ++y) [unroll] for (int x = -1; x <= 1; ++x) {
         float4 n = tMarch.Load(int3(mp + int2(x, y), 0));
         lo = min(lo, n); hi = max(hi, n);
+        float wn = (x == 0 ? 2 : 1) * (y == 0 ? 2 : 1) * (n.a > 1.0005 ? 0 : 1);
+        mB += n * wn; wB += wn;
+    }
+    // 2.2.0-dev.440: an outlier (a march pixel far off its neighbours' mean, not a smooth edge): where one cloud is seen
+    // through a gap in another, the big empty steps (jittered) hit a far cloud's thin edge one visit and miss it the
+    // next: grain that the 4-frame turn x 0.25 could not average (the user). Such a pixel is eased toward the 3x3 mean
+    // and goes into the history at a smaller share; a gradient (the pixel near the mean) as before
+    float nz = 0;
+    if (wB > 0) {
+        mB /= wB;
+        float dv = abs(m.a - mB.a) / (min(hi.a, 1) - lo.a + 0.03) + Lum(abs(m.rgb - mB.rgb)) / (Lum(hi.rgb - lo.rgb) + 0.002);
+        nz = saturate(dv * 1.5 - 0.35);
+        if (m.a <= 1.0005) m = lerp(m, mB, nz * 0.7);
     }
     // 1.96o: all of the march round it behind the city (its mark): no sky drawn anywhere near, nothing to reproject (the
     // history it leaves is clamped to the march's neighbourhood when the sky shows there again, as before)
@@ -405,7 +349,7 @@ float4 resolve(PSIn i) : SV_Target
         // 1.96i: reprojected at the clouds' base along this direction (was 400 m for all: overhead the clouds are 1.5 km
         // up, their history slid as the camera moved and was thrown away: noise straight above)
         float3 cp = tVPPrev.Load(7).xyz;
-        float dc = d.y > 0.003 && cp.y < CL0 ? clamp((CL0 - cp.y) / d.y, 400, 30000) : 400;
+        float dc = d.y > 0.003 && cp.y < CL0 ? clamp((CL0 - cp.y) / d.y, 400, min(30000, CLDIST)) : 400;
         float3 P = cp + d * dc;
         float4 c = P.x * tVPPrev.Load(0) + P.y * tVPPrev.Load(1) + P.z * tVPPrev.Load(2) + tVPPrev.Load(3);
         float2 uv = float2(c.x / c.w * 0.5 + 0.5, 0.5 - c.y / c.w * 0.5);
@@ -413,7 +357,7 @@ float4 resolve(PSIn i) : SV_Target
             float4 h = SampleCR(tHist, uv);
             float4 pad = (hi - lo) * 0.25 + float4(0.002, 0.002, 0.002, 0.02);
             h = clamp(h, lo - pad, hi + pad);
-            return mine ? lerp(h, m, 0.25) : h;   // (1.96i: 0.35: the march's grain overhead showed)
+            return mine ? lerp(h, m, lerp(0.25, 0.1, nz)) : h;   // (1.96i: 0.35: the march's grain overhead showed; dev.440: outliers 0.1)
         }
     }
     return cur;   // nothing to reproject: this frame's
@@ -440,16 +384,137 @@ R"HLSL(
 // 2.1.0 (SkyKeepColour, SK13.x): the game's tone mapping is 1 - exp(-c w) per channel: a bright sky's channels all run
 // up to 1 (a dawn's peach-pink went white). Here the sky is set so that after it the brightest channel is as before
 // and the others keep their share of it (the colour's ratios), blended by SK13.x; the dim sky is as it was.
+// 2.2.0-dev.313 (SkyHighlight, SK14.w): a hazy / dawn sky ran to white (its brightest channel past ~0.95 shown) while
+// the puddles showed it x their Fresnel (~0.2 .. 0.4: still on the curve's straight part, rich). The brightest
+// channel's shown value t = 1 - exp(-m) is eased under a shoulder from 0.6 cap up to cap = 1 - 0.25 SK14.w; the
+// colour is scaled as one (its hue kept). Main view only: the probe (the reflections) as it was.
 float3 SkyKeepHue(float3 c)
 {
-    if (SK13.x <= 0) return c;
+    if (SK13.x <= 0 && SK14.w <= 0) return c;
     float w = tSkyExpo.Load(int3(0, 0, 0)).w;
     if (!(w > 1e-4 && w < 1e4)) return c;
     float3 e = max(c * w, 0);
     float m = max(e.r, max(e.g, e.b));
     if (m < 1e-4) return c;
-    float3 d = lerp(1 - exp(-e), e * ((1 - exp(-m)) / m), SK13.x);
+    if (SK14.w > 0) {
+        float cap = 1 - 0.25 * saturate(SK14.w), a = cap * 0.6, t = 1 - exp(-m);
+        if (t > a) {
+            float t2 = a + (cap - a) * (1 - exp(-(t - a) / (cap - a)));
+            float m2 = -log(1 - t2);
+            e *= m2 / m; m = m2;
+        }
+    }
+    float3 d = lerp(1 - exp(-e), e * ((1 - exp(-m)) / m), saturate(SK13.x));
     return -log(1 - min(d, 0.9999)) / w;
+}
+// ---- 2.2.0-dev.197: the Milky Way and the northern lights (our own, no texture: value noise from Hash)
+float NzH1(float x) { return frac(sin(x * 127.1) * 43758.5453); }
+float Nz1(float x) { float i = floor(x), f = frac(x); f = f * f * (3 - 2 * f); return lerp(NzH1(i), NzH1(i + 1), f); }
+float NzH3(float3 p) { p = frac(p * 0.1031); p += dot(p, p.yzx + 33.33); return frac((p.x + p.y) * p.z); }
+float Nz3(float3 p)
+{
+    float3 i = floor(p), f = frac(p); f = f * f * (3 - 2 * f);
+    float a = lerp(NzH3(i), NzH3(i + float3(1, 0, 0)), f.x), b = lerp(NzH3(i + float3(0, 1, 0)), NzH3(i + float3(1, 1, 0)), f.x);
+    float c = lerp(NzH3(i + float3(0, 0, 1)), NzH3(i + float3(1, 0, 1)), f.x), e = lerp(NzH3(i + float3(0, 1, 1)), NzH3(i + 1), f.x);
+    return lerp(lerp(a, b, f.y), lerp(c, e, f.y), f.z);
+}
+float Fbm3(float3 p) { float v = 0, a = 0.5; [unroll] for (int o = 0; o < 4; ++o) { v += a * Nz3(p); p = p * 2.03 + 17.1; a *= 0.5; } return v / 0.9375; }
+// the band: fixed in the sky (north +z), its bright core low in the south-west, across the zenith to the north-east;
+// out: its glow (rgb) and how much of it is here (a: more of the old stars there)
+// 2.2.0-dev.198 / dev.199 (SkyTurn): a direction in the stars' frame: the sky turning round its pole by the game's clock
+// (dev.198 took the angle from our sun's place seen round a pole of its own: our sun's path turns round another axis: the
+// stars ran, then stood still, the user). dev.199: the pole is our sun's path's axis (SK17.xyz, the CPU's), the angle the
+// hour (SK17.w): the stars rise and set with the sun, 15 deg an hour. z out = towards the pole
+float3 SkyPole() { return dot(SK17.xyz, SK17.xyz) > 0.5 ? normalize(SK17.xyz) : float3(0, 0.6131, 0.7900); }
+void PoleBasis(out float3 b1, out float3 b2, out float3 N)
+{
+    N = SkyPole();
+    b1 = normalize(abs(N.y) < 0.99 ? cross(float3(0, 1, 0), N) : float3(1, 0, 0));
+    b2 = cross(N, b1);
+}
+float3 StarFrame(float3 d)
+{
+    float3 b1, b2, N; PoleBasis(b1, b2, N);
+    float3 q = float3(dot(d, b1), dot(d, b2), dot(d, N));
+    float c = cos(SK17.w), sn = sin(SK17.w);
+    return float3(q.x * c + q.y * sn, -q.x * sn + q.y * c, q.z);
+}
+// the same turned back into the world's axes (at midnight: as without the turn)
+float3 StarDir(float3 d)
+{
+    float3 b1, b2, N; PoleBasis(b1, b2, N);
+    float3 q = StarFrame(d);
+    return q.x * b1 + q.y * b2 + q.z * N;
+}
+float4 MilkyWay(float3 d)
+{
+    const float3 C = normalize(float3(-0.30, 0.30, -0.90));   // the galaxy's centre (low, south-south-west)
+    const float3 G = normalize(cross(C, normalize(float3(0.55, 0.70, 0.45))));   // the band's plane's normal
+    float v = dot(d, G);                       // across the band (sin of the angle off it)
+    if (abs(v) > 0.8) return 0;
+    float core = exp(-(1 - dot(d, C)) * 2.6);  // brighter and wider towards the centre
+    float sig = 0.085 + 0.13 * core;
+    float nA = Fbm3(d * 7.0), nB = Fbm3(d * 23.0 + 5.3);
+    float vv = v + (nA - 0.5) * 0.05;           // its edges ragged
+    float band = exp(-vv * vv / (2 * sig * sig));
+    // the dark rift (dust lanes) along it, off its middle, broken up
+    float rv = v - 0.012 - (nA - 0.5) * 0.04;
+    float rift = exp(-rv * rv / (2 * 0.022 * 0.022)) * smoothstep(0.35, 0.65, Fbm3(d * 11.0 + 2.7)) * (0.5 + 0.5 * core);
+    float star = (0.45 + 0.9 * nB) * (0.55 + 0.9 * nA);   // star clouds: mottled
+    float g = band * star * (0.25 + 0.75 * core) * (1 - 0.8 * rift) * smoothstep(0.8, 0.5, abs(v));   // (dev.198: no edge: was cut at 0.42, a straight side by the core)
+    float3 col = lerp(float3(0.78, 0.84, 1.0), float3(1.0, 0.88, 0.70), core);
+    return float4(col * g, band);
+}
+// the northern lights: curtains (sheets standing up, folded) 95 .. 255 km high, some hundreds of km north (+z); a view's
+// hit on each worked out along the ground (a damped fixed point: the sheet's fold depends on where along it); bright
+// lower edge, rays up along it drifting, slow pulses; colour by height
+float3 AuroraCol(float hf, float x, float T)
+{
+    int m = (int)(SK15.z + 0.5);
+    float3 green = float3(0.12, 1.0, 0.38), red = float3(1.0, 0.12, 0.30), violet = float3(0.62, 0.22, 1.0);
+    if (m == 0) return green * (1 - 0.55 * hf) + red * 0.3 * smoothstep(0.5, 1, hf);
+    if (m == 2) return red * 0.9 + green * 0.35 * (1 - smoothstep(0, 0.35, hf));
+    if (m == 3) { float h = frac(x * 0.0012 + hf * 0.35 + T * 0.01); return saturate(abs(frac(h + float3(0, 2.0 / 3, 1.0 / 3)) * 6 - 3) - 1) * 0.85 + 0.15; }
+    float3 c = lerp(violet, green, smoothstep(0.0, 0.10, hf));   // 1: a violet hem, green, red and violet up high
+    return lerp(c, (red + violet) * 0.55, smoothstep(0.42, 1.0, hf));
+}
+float3 Aurora(float3 d, float el)
+{
+    // (dev.199: its north the way to the sky's pole above the horizon)
+    float3 Pu = SkyPole(); Pu = Pu.y < 0 ? -Pu : Pu;
+    float2 nh = length(Pu.xz) > 1e-3 ? normalize(Pu.xz) : float2(0, 1);
+    d.xz = float2(d.x * nh.y - d.z * nh.x, d.x * nh.x + d.z * nh.y);
+    float hl = length(d.xz);
+    if (el < 0.005 || hl < 1e-3) return 0;
+    float2 dh = d.xz / hl;
+    float tn = el / hl;                         // height gained a km along the ground
+    float T = SK0.w * SK15.w;
+    float3 acc = 0;
+    [loop] for (int c = 0; c < 3; ++c) {
+        float seed = c * 17.31 + 3.7;
+        float Z0 = lerp(650.0, 60.0, SK16.x) * (1 + 0.5 * c) + 40 * c;
+        if (dh.y < 0.05) continue;              // only towards the north
+        float r = Z0 / dh.y, x = 0;
+        [unroll] for (int it = 0; it < 4; ++it) {   // where the view meets the folded sheet
+            x = r * dh.x;
+            float off = (Nz1(x * 0.0035 + seed + T * 0.006) - 0.5) * 220 + (Nz1(x * 0.011 + seed * 2.1 - T * 0.02) - 0.5) * 70;
+            r = lerp(r, max(Z0 + off, 20.0) / dh.y, 0.6);
+        }
+        x = r * dh.x;
+        float h = r * tn;                        // the height there, km
+        float hf = (h - 95) / 160;
+        hf += (Nz1(x * 0.02 + seed * 3 + T * 0.03) - 0.5) * 0.12;   // (dev.198: the hem not a ruled line)
+        if (hf < -0.05 || hf > 1.2) continue;
+        float vert = smoothstep(-0.05, 0.06, hf) * exp(-max(hf, 0) * 2.4) * (1 - smoothstep(0.55, 1.2, hf));   // (dev.198: the top faded out: was cut at 1)
+        float rays = 0.35 + 0.65 * Nz1(x * 0.09 + seed * 5 + T * 0.12) * (0.5 + Nz1(x * 0.31 - T * 0.35 + seed));
+        float len = exp(-x * x / (1600.0 * 1600.0)) * smoothstep(0.05, 0.45, dh.y);   // (dev.198: softer towards east / west)
+        float puls = 0.55 + 0.45 * Nz1(T * 0.04 + seed + x * 0.0015);
+        float graze = min(1 / max(dh.y, 0.2), 3) * 0.5;   // a sheet seen edge on: more of it in the view
+        acc += AuroraCol(saturate(hf), x, T) * vert * rays * len * puls * graze * (1 - 0.25 * c);
+    }
+    // the faint glow under them, low in the north
+    acc += float3(0.10, 0.6, 0.3) * 0.08 * exp(-el * lerp(9.0, 2.0, SK16.x)) * saturate(d.z / hl);
+    return acc;
 }
 float4 main(PSIn i) : SV_Target
 {
@@ -486,19 +551,43 @@ float4 main(PSIn i) : SV_Target
         disc = lerp(float3(1, 0.96, 0.88), float3(1, 0.42, 0.1), SK9.w) * SK9.z * sunK * sunK * (smoothstep(0.9999692, 0.9999813, c) * 30 + pow(saturate(c), 3000) * 1.5);
         if (SK13.x <= 0) { sky += disc; disc = 0; }
     }
+    float3 moonGlow = 0;
     if (SK11.w > 0) {
         float c = dot(d, SK11.xyz);
         sky += float3(0.8, 0.86, 1) * SK11.w * (1 - hideG) * (smoothstep(0.9999692, 0.9999813, c) + pow(saturate(c), 4000) * 0.15);
+        // 2.2.0-dev.198: its glow (the air round it: a tight bright one and a wide faint one) and the 22 deg ring (ice
+        // crystals; reddish inside, bluish out); the glow drawn over our clouds too (lit thin cloud round the moon)
+        float ang = sqrt(max(2 * (1 - c), 0));   // radians off the moon
+        float k = SK11.w * (1 - hideG * 0.6);
+        moonGlow = float3(0.82, 0.88, 1.0) * k * SK16.y * (0.05 * exp(-ang / 0.018) + 0.012 * exp(-ang / 0.11));
+        float rg = (ang - 0.384) / 0.014;
+        sky += k * SK16.z * (1 - hideG) * 0.006 * (float3(1.0, 0.8, 0.65) * exp(-(rg + 0.6) * (rg + 0.6)) + float3(0.7, 0.85, 1.0) * exp(-(rg - 0.6) * (rg - 0.6)) + 0.4 * exp(-rg * rg / 6) * float3(0.85, 0.9, 1.0));
     }
+    // 2.2.0-dev.197: the Milky Way and the northern lights (under a deck: none; our clouds and the game's layers over them)
+    float4 mwy = 0;
+    float clearN = s.night * (1 - SunDeck()) * smoothstep(0.0, 0.25, el);
+    [branch] if (SK15.x > 0 && clearN > 0) {
+        mwy = MilkyWay(StarDir(d));   // (dev.198: turning with the night: at midnight where it was)
+        sky += mwy.rgb * SK15.x * 0.0035 * clearN;
+    }
+    [branch] if (SK15.y > 0 && s.night * (1 - SunDeck()) > 0 && el > 0.005)
+        sky += Aurora(d, el) * SK15.y * 0.03 * s.night * (1 - SunDeck()) * smoothstep(0.0, 0.06, el);
     // stars: high up, at night
     if (SK2.x > 0 && s.night > 0 && el > 0.05) {
-        float2 sp = float2(atan2(d.z, d.x) * 300, asin(saturate(el)) * 300);
-        float2 cell = floor(sp);
+        // (dev.198: in the turning frame (StarFrame); its rows by the angle from the pole's equator, each row's cells as
+        // many as fit round it: no crowding at the pole)
+        float3 fq = StarFrame(d);
+        float lat = asin(clamp(fq.z, -1, 1)) * 300;
+        float row = floor(lat);
+        float nrow = max(1, floor(6.2831853 * 300 * cos((row + 0.5) / 300)));
+        float az = (atan2(fq.y, fq.x) / 6.2831853 + 0.5) * nrow;
+        float2 sp = float2(az, lat);
+        float2 cell = float2(min(floor(az), nrow - 1), row);
         float h = Hash(cell);
-        if (h > 0.996) {
+        if (h > 0.996 - 0.005 * saturate(mwy.a * SK15.x)) {   // (dev.197: more of them along the Milky Way)
             float2 c = frac(sp) - 0.5 - (float2(Hash(cell + 3.1), Hash(cell + 7.7)) - 0.5) * 0.6;
             float tw = 0.7 + 0.3 * sin(SK0.w * (2 + h * 9) + h * 50);
-            sky += exp(-dot(c, c) * 30) * (h - 0.996) * SK2.x * s.night * tw * smoothstep(0.05, 0.4, el);
+            sky += exp(-dot(c, c) * 30) * max(h - 0.996, (h - 0.991) * 0.25) * SK2.x * s.night * tw * smoothstep(0.05, 0.4, el);
         }
     }
     // the game's cloud layers, more of them
@@ -514,12 +603,24 @@ float4 main(PSIn i) : SV_Target
     c = t3.Sample(s3, i.t2.zw); sky = lerp(sky, c.rgb * cc, saturate((c.a - thr.w) * sharp) * gK);
     sky = lerp(sky, Lum(sky) * float3(0.85, 0.9, 1.0) * (0.75 - SK4.z * 0.35), hideG * 0.7);
     // our clouds, from the cloud pass (a quarter of the size: sharp upsampling)
+    float clA = 0.3;   // (2.2.0-dev.346: how clear the view is past our clouds: the flash's glow)
     if (SK5.z > 0.5) {
         float4 cl = SampleCR(tClouds, i.pos.xy * SK5.xy);
+        clA = saturate(cl.a);
         sky = sky * saturate(cl.a) + cl.rgb;
         disc *= saturate(cl.a);
+        moonGlow *= 0.45 + 0.55 * saturate(cl.a);   // (dev.198: the moon's glow over its clouds, dimmer)
+    }
+    sky += moonGlow;
+    // 2.2.0-dev.346: lightning (lightning.inc, SK18): the clouds lit from inside, most towards the strike, the whole deck
+    // a little; clear gaps barely
+    [branch] if (SK18.x > 0) {
+        float dl = max(length(SK18.yzw), 1e-4), side = saturate(dot(d, SK18.yzw / dl));
+        // (dev.347: + the bright spot round the bolt's top: ~4 deg core, ~15 deg halo; dev.348 x dl: in-cloud ones broad)
+        sky += float3(0.78, 0.84, 1.0) * SK18.x * (0.25 + 0.75 * side * side * side + dl * (1.5 * pow(side, 24) + 5 * pow(side, 400))) * (0.15 + 0.85 * (1 - clA));
     }
     sky = SkyKeepHue(sky) + disc;   // (2.1.0)
+    if (SK13.w > 0) sky *= SK13.w;   // (2.2.0-dev.108: the probe brightened to the seen sky, ReflSkyLift)
     return SKY_OUT(sky);
 }
 )HLSL";
@@ -547,6 +648,9 @@ static CloudSet g_cls[3];            // [0] the main view's; [1], [2] the game's
 static CloudSet* g_cl = &g_cls[0];   // the one being drawn (SkyFill)
 static bool g_clOther;               // it is an other view's (SkyFill: the lowest quality, no depth test)
 static ID3D11PixelShader* g_skyGamePS;   // the game's sky shader just swapped for ours (SkyViews 0: put back there)
+static unsigned g_clMainOk;          // 2.2.0-dev.397: the main view's clouds drawn in this frame (+ 1)
+// 2.2.0-dev.397: the main view's clouds' picture drawn this frame (a = transmittance; the sun's rays, AirPass), or none
+static ID3D11ShaderResourceView* SkyCloudNow() { return g_clMainOk == g_frame + 1 ? g_cls[0].srv[g_cls[0].cur ^ 1] : 0; }
 static bool g_csOk;   // the shadow map was made (this or a recent frame)
 static ID3D11PixelShader* g_csPS;          // the cloud-shadow map
 static ID3D11PixelShader* g_resolvePS;     // the cloud picture from the march + the last one
@@ -583,7 +687,7 @@ static void CsSunHere(ID3D11DeviceContext* ctx)
                 D3D11_TEXTURE2D_DESC td = {};
                 td.Width = td.Height = 1; td.MipLevels = 1; td.ArraySize = 1; td.Format = DXGI_FORMAT_R16_FLOAT; td.SampleDesc.Count = 1;
                 td.Usage = D3D11_USAGE_STAGING; td.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
-                if (FAILED(g_dev->CreateTexture2D(&td, 0, &g_csStage[k]))) g_csStage[k] = 0;
+                if (FAILED(NlTex2D(__FILE__, __LINE__, &td, 0, &g_csStage[k]))) g_csStage[k] = 0;
             }
             float up = (g_csOrigin[1] - g_cam[3][1]) / ts[1];
             int tx = (int)floorf((g_cam[3][0] + ts[0] * up - g_csOrigin[0]) / kCsTexel), ty = (int)floorf((g_cam[3][2] + ts[2] * up - g_csOrigin[2]) / kCsTexel);
@@ -692,7 +796,7 @@ static ID3D11ShaderResourceView* SkyTex3D(const unsigned char* px, int n)
     D3D11_SUBRESOURCE_DATA s = { px, (UINT)n * 4, (UINT)(n * n * 4) };
     ID3D11Texture3D* t = 0;
     ID3D11ShaderResourceView* v = 0;
-    if (SUCCEEDED(g_dev->CreateTexture3D(&d, &s, &t))) { g_dev->CreateShaderResourceView(t, 0, &v); t->Release(); }
+    if (SUCCEEDED(NlTex3D(__FILE__, __LINE__, &d, &s, &t))) { g_dev->CreateShaderResourceView(t, 0, &v); t->Release(); }
     return v;
 }
 static void SkyNoises()
@@ -717,7 +821,7 @@ static void SkyNoises()
     td.Usage = D3D11_USAGE_IMMUTABLE; td.BindFlags = D3D11_BIND_SHADER_RESOURCE;
     D3D11_SUBRESOURCE_DATA sd = { w, W * 4 };
     ID3D11Texture2D* t2 = 0;
-    if (SUCCEEDED(g_dev->CreateTexture2D(&td, &sd, &t2))) { g_dev->CreateShaderResourceView(t2, 0, &g_skyW); t2->Release(); }
+    if (SUCCEEDED(NlTex2D(__FILE__, __LINE__, &td, &sd, &t2))) { g_dev->CreateShaderResourceView(t2, 0, &g_skyW); t2->Release(); }
     free(w);
     // shape 64^3: r Perlin-Worley (Perlin fbm 4 cells, dilated by Worley fbm), g b a Worley 4 / 8 / 16 cells
     const int S = 64;
@@ -784,21 +888,21 @@ static void SkyCompile()
     g_skyPS = g_skyPSk[0]; g_cloudPS = g_cloudPSk[0]; g_csPS = g_csPSk[0]; g_resolvePS = g_resolvePSk[0];
     free(src);
     D3D11_BUFFER_DESC bd = {};
-    bd.ByteWidth = 224; bd.Usage = D3D11_USAGE_DYNAMIC; bd.BindFlags = D3D11_BIND_CONSTANT_BUFFER; bd.CPUAccessFlags = D3D11_CPU_ACCESS_WRITE;
-    g_dev->CreateBuffer(&bd, 0, &g_skyCb);
+    bd.ByteWidth = 304; bd.Usage = D3D11_USAGE_DYNAMIC; bd.BindFlags = D3D11_BIND_CONSTANT_BUFFER; bd.CPUAccessFlags = D3D11_CPU_ACCESS_WRITE;   // (dev.166: + SK14; dev.197: + SK15, SK16; dev.199: + SK17)
+    NlBuf(__FILE__, __LINE__, &bd, 0, &g_skyCb);
     for (int k = 0; k < 6; ++k) {   // (1.98h: each view's set its own)
         CloudSet& cs = g_cls[k / 2];
         D3D11_BUFFER_DESC vb = {};
         vb.ByteWidth = 128; vb.Usage = D3D11_USAGE_DEFAULT; vb.BindFlags = D3D11_BIND_SHADER_RESOURCE;
         D3D11_SHADER_RESOURCE_VIEW_DESC sv = {};
         sv.Format = DXGI_FORMAT_R32G32B32A32_FLOAT; sv.ViewDimension = D3D11_SRV_DIMENSION_BUFFER; sv.Buffer.NumElements = 8;
-        if (SUCCEEDED(g_dev->CreateBuffer(&vb, 0, &cs.vpBuf[k & 1]))) g_dev->CreateShaderResourceView(cs.vpBuf[k & 1], &sv, &cs.vpSrv[k & 1]);
+        if (SUCCEEDED(NlBuf(__FILE__, __LINE__, &vb, 0, &cs.vpBuf[k & 1]))) g_dev->CreateShaderResourceView(cs.vpBuf[k & 1], &sv, &cs.vpSrv[k & 1]);
     }
     {
         D3D11_TEXTURE2D_DESC td = {};
         td.Width = td.Height = 256; td.MipLevels = 1; td.ArraySize = 1; td.Format = DXGI_FORMAT_R16_FLOAT; td.SampleDesc.Count = 1;
         td.BindFlags = D3D11_BIND_RENDER_TARGET | D3D11_BIND_SHADER_RESOURCE;
-        if (SUCCEEDED(g_dev->CreateTexture2D(&td, 0, &g_csTex))) { g_dev->CreateRenderTargetView(g_csTex, 0, &g_csRtv); g_dev->CreateShaderResourceView(g_csTex, 0, &g_csSrv); }
+        if (SUCCEEDED(NlTex2D(__FILE__, __LINE__, &td, 0, &g_csTex))) { g_dev->CreateRenderTargetView(g_csTex, 0, &g_csRtv); g_dev->CreateShaderResourceView(g_csTex, 0, &g_csSrv); }
     }
     SkyNoises();
 }
@@ -844,7 +948,7 @@ static void SkyAfterDraw(ID3D11DeviceContext* ctx)
         if (!st) {
             D3D11_BUFFER_DESC sd = {};
             sd.ByteWidth = bd.ByteWidth; sd.Usage = D3D11_USAGE_STAGING; sd.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
-            if (FAILED(g_dev->CreateBuffer(&sd, 0, &st))) st = 0;
+            if (FAILED(NlBuf(__FILE__, __LINE__, &sd, 0, &st))) st = 0;
             stSize = bd.ByteWidth;
         }
         if (st) { ctx->CopyResource(st, cb); pending = true; g_skyDrawLog = true; }
@@ -858,7 +962,7 @@ static bool SkyFill(ID3D11DeviceContext* ctx, UINT w = 0, UINT h = 0, ID3D11Buff
 {
     if (!g_skyCb) return false;
     bool on = g_enabled && g_p[P_SKY].v >= 0.5f;
-    float k[56] = {
+    float k[76] = {
         g_p[P_SKY + 1].v, on ? g_p[P_SKY + 2].v : 0.0f, g_p[P_SKY + 3].v, (float)fmod(NowS(), 7200.0),
         1.0f * 0.05f, 0.62f * 0.05f, 0.38f * 0.05f, g_p[P_SKY + 6].v,
         g_p[P_SKY + 7].v, g_p[P_SKY + 5].v, g_p[P_SKY + 4].v, on ? 1.0f : 0.0f,
@@ -873,11 +977,17 @@ static bool SkyFill(ID3D11DeviceContext* ctx, UINT w = 0, UINT h = 0, ID3D11Buff
         -g_sunSky[0], -g_sunSky[1], -g_sunSky[2], g_sunActive ? 1 - g_sunG : 0.0f,     // (1.33: the sun, at night under the horizon)
         g_moonDisc[0], g_moonDisc[1], g_moonDisc[2], 0.0f,     // (SK11: the moon's disc: 1.37 none, the game's moon moved to ours)
         g_p[236].v, g_p[256].v, g_probeSrv && g_probeFrame && g_frame + 1 - g_probeFrame < 30 ? 1.0f : 0.0f, g_p[279].v,
-        0.0f, 0.0f, 0.0f, 0.0f };   // (SK13: 2.1.0, set below)   // (SK12.w: 1.98c SkyGameLayers)   // (SK12.z: 1.98m: the probe for the reflections)                         // (SK12.x: 1.89: the sun through a thick deck; y: 1.96f the faster march)
+        0.0f, 0.0f, 0.0f, 0.0f,     // (SK13: 2.1.0, set below)
+        g_p[495].v, g_p[496].v, g_p[497].v, 0.0f,
+        g_p[522].v, g_p[519].v, g_p[520].v, g_p[521].v,   // (SK15: dev.197 the Milky Way, the northern lights, their colours, motion)
+        g_p[523].v, g_p[524].v, g_p[525].v, g_p[526].v,   // (SK16.yzw: dev.198 the moon's glow, its ring, SkyTurn)
+        g_starPole[0], g_starPole[1], g_starPole[2], g_p[526].v > 0.5f ? g_starAng : 0.0f,
+        on ? g_lnSky : 0.0f, g_lnDir[0] * g_lnDl, g_lnDir[1] * g_lnDl, g_lnDir[2] * g_lnDl };   // (SK18: 2.2.0-dev.346 lightning)   // (SK17: dev.199 the sky's pole, the hour angle)   // (SK16.yzw: dev.198 the moon's glow, its ring, SkyTurn)                   // (SK16: dev.197 the northern lights: north .. overhead)   // (SK14: dev.166 the clouds' reach (km), base, thickness (m))   // (SK12.w: 1.98c SkyGameLayers)   // (SK12.z: 1.98m: the probe for the reflections)                         // (SK12.x: 1.89: the sun through a thick deck; y: 1.96f the faster march)
     // 2.1.0 (SkyCloudHalf): the main view's march over 2 frames (SK11.w); no 2x2 turn with it (the march at its pixels' centres)
     if (!probe && !g_clOther && g_p[P_SKY_HALF].v > 0.5f) { k[47] = 1; k[29] = k[30] = 0.5f; }
     k[53] = (float)g_cloudOff[0]; k[54] = (float)g_cloudOff[1];   // dev.55: SK13.yz the clouds' way (weather.inc)
-    if (!probe && !g_clOther && on && g_expoSrv) k[52] = g_p[P_SKY_HUE].v;   // 2.1.0 (SkyKeepColour; t120 bound with it)
+    if (!probe && !g_clOther && on && g_expoSrv && !HtRanLately()) k[52] = g_p[P_SKY_HUE].v;   // (2.2.0-dev.391: not with HueTone: the whole frame's, huetone.inc)   // 2.1.0 (SkyKeepColour; t120 bound with it)
+    if (!probe && !g_clOther && on && g_expoSrv) k[59] = g_p[615].v;   // 2.2.0-dev.313 (SkyHighlight): SK14.w
     if (!probe) {   // 1.98b: at night the clouds hardly show (dark on a dark sky; the user, 2026-10-26): the march cheaper
         // as it gets dark: the quality down with the night, the faster march (SkyFast) 1 past half of it, 2 past 85 %
         float nf = g_nightF < 0 ? 0.0f : g_nightF > 1 ? 1.0f : g_nightF;
@@ -888,17 +998,19 @@ static bool SkyFill(ID3D11DeviceContext* ctx, UINT w = 0, UINT h = 0, ID3D11Buff
         if (g_clOther) k[33] = 0;   // 1.98c: and the march's start the same each frame (no history there: a new one each frame shimmered in the water)
     }
     if (probe) {
+        k[72] = 0;                                 // SK18.x: 2.2.0-dev.347: no lightning (the probe blends over frames: it lingered)
         k[20] = k[21] = 1.0f / probe; k[22] = 1;   // SK5: the face's own clouds (t10)
         k[28] = 0; k[29] = k[30] = 0.5f;           // SK7: no 2x2 turn (no shift)
         k[36] = 0; k[38] = 0;                      // SK9: no depth test; no sun disc (its highlight is the sun pass's)
         k[19] = 0;                                 // SK4.w: the clouds' lowest quality (1.52: blurred in reflections anyway)
         k[50] = 0;                                 // SK12.z: not itself
+        k[55] = g_probeGain;                       // SK13.w: 2.2.0-dev.108 (ReflSkyLift)
         k[33] = 0;                                 // SK8.y: 1.98c: the march's start the same each time (no history)
     }
     ID3D11Buffer* b = dst ? dst : g_skyCb;
     D3D11_MAPPED_SUBRESOURCE m;
     if (FAILED(ctx->Map(b, 0, D3D11_MAP_WRITE_DISCARD, 0, &m))) return false;
-    memcpy(m.pData, k, 224);
+    memcpy(m.pData, k, sizeof(k));
     ctx->Unmap(b, 0);
     return true;
 }
@@ -938,7 +1050,7 @@ static bool SkyProbeMake()
     td.Width = td.Height = kProbe; td.MipLevels = 0; td.ArraySize = 6; td.Format = DXGI_FORMAT_R16G16B16A16_FLOAT; td.SampleDesc.Count = 1;
     td.BindFlags = D3D11_BIND_RENDER_TARGET | D3D11_BIND_SHADER_RESOURCE;
     td.MiscFlags = D3D11_RESOURCE_MISC_TEXTURECUBE | D3D11_RESOURCE_MISC_GENERATE_MIPS;
-    if (FAILED(g_dev->CreateTexture2D(&td, 0, &g_probeTex))) { Log("sky probe: no cube"); return false; }
+    if (FAILED(NlTex2D(__FILE__, __LINE__, &td, 0, &g_probeTex))) { Log("sky probe: no cube"); return false; }
     for (int f = 0; f < 6; ++f) {
         D3D11_RENDER_TARGET_VIEW_DESC rd = {};
         rd.Format = td.Format; rd.ViewDimension = D3D11_RTV_DIMENSION_TEXTURE2DARRAY;
@@ -946,7 +1058,7 @@ static bool SkyProbeMake()
         if (FAILED(g_dev->CreateRenderTargetView(g_probeTex, &rd, &g_probeRtv[f]))) { Log("sky probe: no face view"); return false; }
     }
     td.ArraySize = 1; td.MipLevels = 1; td.MiscFlags = 0;
-    if (FAILED(g_dev->CreateTexture2D(&td, 0, &g_probeClTex)) || FAILED(g_dev->CreateRenderTargetView(g_probeClTex, 0, &g_probeClRtv)) ||
+    if (FAILED(NlTex2D(__FILE__, __LINE__, &td, 0, &g_probeClTex)) || FAILED(g_dev->CreateRenderTargetView(g_probeClTex, 0, &g_probeClRtv)) ||
         FAILED(g_dev->CreateShaderResourceView(g_probeClTex, 0, &g_probeClSrv))) { Log("sky probe: no cloud target"); return false; }
     // the faces' rows 7..14 (D3D's cube faces +x -x +y -y +z -z): viewProjection x, y = the face's right and up, z = w = its
     // axis, no translation; the world: its axes, at 0
@@ -960,12 +1072,12 @@ static bool SkyProbeMake()
         for (int i = 0; i < 3; ++i) { r[i * 4] = kR[f][i]; r[i * 4 + 1] = kU[f][i]; r[i * 4 + 3] = kF[f][i]; }
         r[16] = r[21] = r[26] = 1;
         D3D11_SUBRESOURCE_DATA s = { r };
-        if (FAILED(g_dev->CreateBuffer(&bd, &s, &g_probeRows[f]))) { Log("sky probe: no rows"); return false; }
+        if (FAILED(NlBuf(__FILE__, __LINE__, &bd, &s, &g_probeRows[f]))) { Log("sky probe: no rows"); return false; }
     }
     bd.ByteWidth = 240; bd.BindFlags = D3D11_BIND_CONSTANT_BUFFER;
-    if (FAILED(g_dev->CreateBuffer(&bd, 0, &g_probeVsCb))) { Log("sky probe: no VS constants"); return false; }
-    bd.ByteWidth = 224; bd.Usage = D3D11_USAGE_DYNAMIC; bd.CPUAccessFlags = D3D11_CPU_ACCESS_WRITE;
-    if (FAILED(g_dev->CreateBuffer(&bd, 0, &g_probeSkyCb))) { Log("sky probe: no sky constants"); return false; }
+    if (FAILED(NlBuf(__FILE__, __LINE__, &bd, 0, &g_probeVsCb))) { Log("sky probe: no VS constants"); return false; }
+    bd.ByteWidth = 304; bd.Usage = D3D11_USAGE_DYNAMIC; bd.CPUAccessFlags = D3D11_CPU_ACCESS_WRITE;   // (dev.197: as g_skyCb)
+    if (FAILED(NlBuf(__FILE__, __LINE__, &bd, 0, &g_probeSkyCb))) { Log("sky probe: no sky constants"); return false; }
     D3D11_SHADER_RESOURCE_VIEW_DESC sd = {};
     sd.Format = DXGI_FORMAT_R16G16B16A16_FLOAT; sd.ViewDimension = D3D11_SRV_DIMENSION_TEXTURECUBE; sd.TextureCube.MipLevels = (UINT)-1;
     ID3D11ShaderResourceView* srv = 0;
@@ -1015,12 +1127,12 @@ static void SkyProbePass(ID3D11DeviceContext* ctx, const DrawCall& d)
         int f = all ? k : (g_probeFace + k) % 6;
         ctx->CopySubresourceRegion(g_probeVsCb, 0, 112, 0, 0, g_probeRows[f], 0, &rows);   // rows 7..14: the face's
         ctx->OMSetBlendState(0, 0, 0xffffffff);
-        ctx->OMSetRenderTargets(1, &g_probeClRtv, 0);
+        OmSet(ctx, 1, &g_probeClRtv, 0);
         ctx->PSSetShaderResources(10, 1, &none);
         oPSSetShader(ctx, g_cloudPS, 0, 0);
         Replay(ctx, d);
         if (all) ctx->ClearRenderTargetView(g_probeRtv[f], zero);
-        ctx->OMSetRenderTargets(1, &g_probeRtv[f], 0);
+        OmSet(ctx, 1, &g_probeRtv[f], 0);
         ctx->PSSetShaderResources(10, 1, &g_probeClSrv);
         ctx->OMSetBlendState(g_probeBlend, bf, 0xffffffff);
         oPSSetShader(ctx, g_skyPS, 0, 0);
@@ -1028,7 +1140,7 @@ static void SkyProbePass(ID3D11DeviceContext* ctx, const DrawCall& d)
         ctx->PSSetShaderResources(10, 1, &none);
     }
     if (!all) g_probeFace = (g_probeFace + nf) % 6;
-    ctx->OMSetRenderTargets(0, 0, 0);
+    OmSet(ctx, 0, 0, 0);
     ctx->GenerateMips(g_probeSrv);
     ctx->OMSetBlendState(0, 0, 0xffffffff);
     ctx->VSSetConstantBuffers(1, 1, &vcb);
@@ -1064,7 +1176,7 @@ static ID3D11PixelShader* SkySubstitute(ID3D11DeviceContext* ctx, ID3D11PixelSha
     ctx->PSSetConstantBuffers(11, 1, &g_skyCb);
     ID3D11ShaderResourceView* v[3] = { g_skyW, g_skyS, g_skyD };
     ctx->PSSetShaderResources(47, 3, v);
-    ctx->PSSetSamplers(7, 1, &g_sWrap);
+    PsSmp(ctx, 7, 1, &g_sWrap);
     ctx->PSSetShaderResources(16, 1, &g_probeSrv);   // (1.98m: the reflections' sky)
     g_skyPending = g_cloudPS != 0;   // the draw: the cloud pass first (SkyBeforeDraw)
     g_skyGamePS = ps;
@@ -1134,7 +1246,10 @@ static void SkyBeforeDraw(ID3D11DeviceContext* ctx, const DrawCall& d)
         if (nm && !noMain) Log("sky: no view of the screen's size (%ux%u) last frame: each as the main one", g_bbW, g_bbH);
         noMain = nm; seenFrame = g_frame; mainSeen = false;
     }
-    bool isMain = W && !(g_bbW && W + 8 < g_bbW) && mainFrame != g_frame + 1;
+    // 2.2.0-dev.18: and of the screen's shape (an AMD player's game drew a 4096x4096 view first every frame: it was taken
+    // as the main one, the screen as an other view: its clouds at the lowest quality, no history: big blocks)
+    bool oddV = g_bbW && g_bbH && W && fabsf((float)W * MainH() - (float)H * MainW()) > 0.02f * (float)H * MainW();
+    bool isMain = W && !(g_bbW && W + 8 < MainW()) && !oddV && mainFrame != g_frame + 1;
     if (isMain) { mainFrame = g_frame + 1; mainSeen = true; }
     bool mainV = isMain || noMain;
     SkyViewNote(W, H, mainV, noMain);
@@ -1163,9 +1278,9 @@ static void SkyBeforeDraw(ID3D11DeviceContext* ctx, const DrawCall& d)
         td.Width = cw; td.Height = ch; td.MipLevels = 1; td.ArraySize = 1; td.Format = DXGI_FORMAT_R16G16B16A16_FLOAT; td.SampleDesc.Count = 1;
         td.BindFlags = D3D11_BIND_RENDER_TARGET | D3D11_BIND_SHADER_RESOURCE;
         for (int k = 0; k < 2; ++k)
-            if (SUCCEEDED(g_dev->CreateTexture2D(&td, 0, &cs->tex[k]))) { g_dev->CreateRenderTargetView(cs->tex[k], 0, &cs->rtv[k]); g_dev->CreateShaderResourceView(cs->tex[k], 0, &cs->srv[k]); }
+            if (SUCCEEDED(NlTex2D(__FILE__, __LINE__, &td, 0, &cs->tex[k]))) { g_dev->CreateRenderTargetView(cs->tex[k], 0, &cs->rtv[k]); g_dev->CreateShaderResourceView(cs->tex[k], 0, &cs->srv[k]); }
         td.Width = cs->cmW = (cw + 1) / 2; td.Height = cs->cmH = (ch + 1) / 2;
-        if (SUCCEEDED(g_dev->CreateTexture2D(&td, 0, &cs->cmTex))) { g_dev->CreateRenderTargetView(cs->cmTex, 0, &cs->cmRtv); g_dev->CreateShaderResourceView(cs->cmTex, 0, &cs->cmSrv); }
+        if (SUCCEEDED(NlTex2D(__FILE__, __LINE__, &td, 0, &cs->cmTex))) { g_dev->CreateRenderTargetView(cs->cmTex, 0, &cs->cmRtv); g_dev->CreateShaderResourceView(cs->cmTex, 0, &cs->cmSrv); }
         cs->w = cw; cs->h = ch;
         cs->hist = false;
         ++g_skyRemakeN;   // (1.98g: counted)
@@ -1205,10 +1320,11 @@ static void SkyBeforeDraw(ID3D11DeviceContext* ctx, const DrawCall& d)
         g_csOk = ok && g_csRtv && g_csPS;
         if (!g_csOk) csDrawn = false;
         g_skyDepthOk = g_air.depth != 0;
+        g_clMainOk = ok ? g_frame + 1 : 0;   // (2.2.0-dev.397: SkyCloudNow)
     }
     SkyFill(ctx, ok ? W : 0, ok ? H : 0);
     ctx->PSSetConstantBuffers(11, 1, &g_skyCb);
-    ctx->PSSetSamplers(8, 1, &g_sText);
+    PsSmp(ctx, 8, 1, &g_sText);
     if (ok) {
         UINT nvp = 16;
         D3D11_VIEWPORT vp[16];
@@ -1221,9 +1337,9 @@ static void SkyBeforeDraw(ID3D11DeviceContext* ctx, const DrawCall& d)
         ID3D11ShaderResourceView* in[3] = { cs->vpSrv[cs->cur], cs->vpSrv[cs->cur ^ 1], prevSrv };
         ctx->PSSetShaderResources(11, 3, in);
         // the march: an eighth of the size; its pixel centres on this frame's quarter-size pixel of each 2x2
-        ctx->OMSetRenderTargets(1, &cs->cmRtv, 0);   // (the game's depth unbound: it can be read now)
+        OmSet(ctx, 1, &cs->cmRtv, 0);   // (the game's depth unbound: it can be read now)
         ctx->PSSetShaderResources(15, 1, mainV ? &g_air.depth : none);   // the scene's depth: skip what the city hides
-        ctx->PSSetSamplers(9, 1, &g_sPoint);
+        PsSmp(ctx, 9, 1, &g_sPoint);
         bool cHalf = mainV && g_p[P_SKY_HALF].v > 0.5f;   // 2.1.0: half the march's width (SK11.w)
         D3D11_VIEWPORT mv = { 0, 0, cHalf ? (float)((cs->cmW + 1) / 2) : cw * 0.5f, ch * 0.5f, 0, 1 };   // (1.98r: the picture's whole size: 512 x 80 % left its last column empty: a seam)   // half the cloud picture: the 2x2 shift is in the shader
         ctx->RSSetViewports(1, &mv);
@@ -1232,7 +1348,7 @@ static void SkyBeforeDraw(ID3D11DeviceContext* ctx, const DrawCall& d)
         oPSSetShader(ctx, g_cloudPS, 0, 0);
         if (skyTest != 1) Replay(ctx, d);
         // the resolve: the quarter-size picture
-        ctx->OMSetRenderTargets(1, &curRtv, 0);
+        OmSet(ctx, 1, &curRtv, 0);
         ctx->PSSetShaderResources(14, 1, &cs->cmSrv);
         D3D11_VIEWPORT cv = { 0, 0, (float)cw, (float)ch, 0, 1 };
         ctx->RSSetViewports(1, &cv);
@@ -1243,7 +1359,7 @@ static void SkyBeforeDraw(ID3D11DeviceContext* ctx, const DrawCall& d)
         // the cloud-shadow map
         if (g_csOk && csNow && skyTest != 2) {
             csDrawn = true;
-            ctx->OMSetRenderTargets(1, &g_csRtv, 0);
+            OmSet(ctx, 1, &g_csRtv, 0);
             D3D11_VIEWPORT sv = { 0, 0, 256, 256, 0, 1 };
             ctx->RSSetViewports(1, &sv);
             ProfMark(ctx, PR_CSHADOW, 0);
@@ -1260,7 +1376,7 @@ static void SkyBeforeDraw(ID3D11DeviceContext* ctx, const DrawCall& d)
         }
         oPSSetShader(ctx, g_skyPS, 0, 0);
         ctx->PSSetShaderResources(120, 1, mainV ? &g_expoSrv : none);   // 2.1.0: the game's exposure (SkyKeepColour)
-        ctx->OMSetRenderTargets(8, rt, ds);
+        OmSet(ctx, 8, rt, ds);
         ctx->RSSetViewports(nvp, vp);
         ctx->OMSetBlendState(bs, bf, bm);
         if (bs) bs->Release();

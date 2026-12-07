@@ -144,7 +144,7 @@ static void WindFrame(ID3D11DeviceContext* ctx)
         if (!g_windCb) {
             D3D11_BUFFER_DESC bd = {};
             bd.ByteWidth = 32; bd.Usage = D3D11_USAGE_DYNAMIC; bd.BindFlags = D3D11_BIND_CONSTANT_BUFFER; bd.CPUAccessFlags = D3D11_CPU_ACCESS_WRITE;
-            if (FAILED(g_dev->CreateBuffer(&bd, 0, &g_windCb))) g_windCb = 0;
+            if (FAILED(NlBuf(__FILE__, __LINE__, &bd, 0, &g_windCb))) g_windCb = 0;
         }
         LARGE_INTEGER q;
         QueryPerformanceCounter(&q);

@@ -31,8 +31,10 @@ struct CbShadow {
     bool valid, pending;
     unsigned keyVer; short keyOff; unsigned char lay; unsigned long long key;   // the key of the last matrix read from it
     unsigned added;               // the frame it was added
+    unsigned blVer, blWe; short blOff; bool blHit;   // 2.2.0-dev.154: "may its object have an edit?" for this fill (WeBefore)
+    ID3D11Buffer* rb; unsigned rbVer, rbFrame;   // 2.2.0-dev.53: a read-back of it (never filled while watched)
 };
-static const int kCbsSlots = 2048;
+static const int kCbsSlots = 8192;   // (2.2.0-dev.53: was 2048: full while driving, new buffers with no copy at all)
 static CbShadow g_cbs[kCbsSlots];
 static int g_cbsN;               // (g_cbsOn, newlook.cpp: the game's writes go through our copies)
 static unsigned g_cbsSizes[8], g_cbsSizeN;   // the sizes seen (the log)
@@ -81,19 +83,77 @@ static CbShadow* CbsAdd(ID3D11Buffer* b)
 
 // 1.27: what a constant buffer holds now, for a shadow replay drawn later (sunshadow.inc): 1 = its copy (data, size);
 // 2 = its own contents do not change (immutable, or watched two frames and never written); 0 = not known (watched now)
+static CbShadow* g_cbsRb[64];
+static int g_cbsRbN;
+static int CbsCount() { return g_cbsN; }
 static int WeCbNow(ID3D11Buffer* b, const unsigned char** data, UINT* size, unsigned* ver)
 {
+    g_cbWhy = 0;
     if (!g_cbsCopy || !b) return 0;
     CbShadow* s = CbsFind(b);
-    if (!s) { CbsAdd(b); return 0; }
+    if (!s) { g_cbWhy = CbsAdd(b) ? 1 : 2; return 0; }
     if (!s->cpu) {
         D3D11_BUFFER_DESC bd;
         b->GetDesc(&bd);
+        g_cbWhy = 4;
         return bd.Usage == D3D11_USAGE_IMMUTABLE ? 2 : 0;
     }
-    if (s->pending) return 0;
+    if (s->pending) { g_cbWhy = 3; return 0; }
     if (s->valid) { *data = s->cpu; *size = s->size; if (ver) *ver = s->ver; return 1; }
-    return s->ver == 0 && g_frame - s->added >= 2 ? 2 : 0;
+    g_cbWhy = 5;
+    // 2.2.0-dev.53: not filled while watched (written before we knew it, and not since): read back once (at Present)
+    if (!s->rb && g_cbsRbN < 64 && g_immCtx && g_dev) {
+        D3D11_BUFFER_DESC sd = {};
+        sd.ByteWidth = s->size; sd.Usage = D3D11_USAGE_STAGING; sd.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
+        if (SUCCEEDED(NlBuf(__FILE__, __LINE__, &sd, 0, &s->rb))) {
+            g_immCtx->CopyResource(s->rb, b);
+            s->rbVer = s->ver; s->rbFrame = g_frame;
+            g_cbsRb[g_cbsRbN++] = s;
+        } else s->rb = 0;
+    }
+    return s->ver == 0 && g_frame - s->added >= 2 && !s->rb ? 2 : 0;
+}
+// 2.2.0-dev.419: an immutable constant buffer (a prop's material: fans, doors, lamp fittings) given a copy of ours, so
+// an object's own baked light (AiBefore) can swap it: filled once by the read-back above (WeCbNow 0 until then, then 1)
+static void WeCbImm(ID3D11Buffer* b)
+{
+    CbShadow* s = CbsFind(b);
+    if (!s || s->cpu) return;
+    D3D11_BUFFER_DESC bd;
+    b->GetDesc(&bd);
+    if (bd.Usage != D3D11_USAGE_IMMUTABLE || !(bd.BindFlags & D3D11_BIND_CONSTANT_BUFFER) || bd.ByteWidth < 16 || bd.ByteWidth > 65536) return;
+    s->cpu = (unsigned char*)_aligned_malloc(bd.ByteWidth, 16);
+    if (!s->cpu) return;
+    memset(s->cpu, 0, bd.ByteWidth);
+    s->valid = false; s->ver = 0;
+    static int logged;
+    if (++logged <= 4 || logged % 64 == 0) Log("baked light: an immutable material buffer (%u bytes) copied for an object's own factor: %d so far", bd.ByteWidth, logged);
+}
+// at Present: the read-backs done (2 frames on, never waiting) go into the copies
+static void CbsRbTick(ID3D11DeviceContext* ctx)
+{
+    for (int i = 0; i < g_cbsRbN; ++i) {
+        CbShadow* s = g_cbsRb[i];
+        bool drop = !s->rb;
+        if (!drop && g_frame - s->rbFrame >= 2) {
+            D3D11_MAPPED_SUBRESOURCE m;
+            HRESULT hr = ctx->Map(s->rb, 0, D3D11_MAP_READ, D3D11_MAP_FLAG_DO_NOT_WAIT, &m);
+            if (hr == S_OK) {
+                if (s->ver == s->rbVer && !s->valid && !s->pending && s->cpu) {   // (filled by the game since: that is newer)
+                    memcpy(s->cpu, m.pData, s->size);
+                    s->valid = true;
+                    s->ver = (unsigned)InterlockedIncrement(&g_cbsFill);
+                    ++g_cbsRbDone;
+                }
+                ctx->Unmap(s->rb, 0);
+                drop = true;
+            } else if (g_frame - s->rbFrame > 30) drop = true;
+        }
+        if (drop) {
+            if (s->rb) { s->rb->Release(); s->rb = 0; }
+            g_cbsRb[i--] = g_cbsRb[--g_cbsRbN];
+        }
+    }
 }
 
 // buffers only we still hold (the game let them go): dropped; the table built again (at Present: nothing is mapped)
@@ -106,7 +166,7 @@ static void CbsPurge(bool all)
         if (!c.b) continue;
         ULONG refs = c.b->AddRef();
         c.b->Release();
-        if (all || refs <= 2) { c.b->Release(); if (c.cpu) _aligned_free(c.cpu); }
+        if (all || refs <= 2) { c.b->Release(); if (c.cpu) _aligned_free(c.cpu); if (c.rb) c.rb->Release(); }
         else keep[n++] = c;
     }
     memset(g_cbs, 0, sizeof(g_cbs));
@@ -160,7 +220,63 @@ struct WeEdit {
     unsigned char copy;           // 1.58: a copy of the object at q / rh (key: WeCopyKey(its key, cn)); off / yaw / scale
     unsigned short cn;            //   from that object as the game puts it; hidden = deleted
     unsigned long long src;       //   the copied object's key
+    unsigned char dim;            // 2.2.0-dev.41: its baked light (the lightmap's, windows kept) x (1 - dim / 4)
+    unsigned char glow;           // 2.2.0-dev.417: its glow mask's cut (IlluminanceTexture): mask -> (mask - glow/10) / (1 - glow/10)
 };
+// 2.2.0-dev.424: a baked-light edit for every object drawn by the same model (the user: "all such fans in the world
+// at once"). A draw's kind: its index count, its vertex size, its pixel shader's name (stable from run to run, unlike
+// the buffers' addresses); the selected object's kinds noted as it is drawn. An object's own , . wins over its kind's.
+struct WeKind { unsigned long long sig; unsigned char dim; unsigned cnt, stride; char ps[40]; };
+// 2.2.0-dev.471: 4096 (was 256: full in the user's file, Ctrl+, did nothing: "100%"); looked up by hash (WeKindIdx)
+static const int kWeKinds = 4096;
+static WeKind g_weKind[kWeKinds];
+static int g_weKindN;
+static unsigned g_weKindVer = 1, g_weKindBuilt;   // the list changed / the tables made for
+static unsigned short g_weKindSlot[8192];         // sig -> kind + 1 (open addressing)
+static unsigned g_weCntSlot[8192];                // index counts of the kinds (0: empty)
+static unsigned g_weCntBits[2048];                // 65536-bit set of those counts (quick no)
+static void WeKindIdx()
+{
+    if (g_weKindBuilt == g_weKindVer) return;
+    g_weKindBuilt = g_weKindVer;
+    memset(g_weKindSlot, 0, sizeof(g_weKindSlot)); memset(g_weCntSlot, 0, sizeof(g_weCntSlot)); memset(g_weCntBits, 0, sizeof(g_weCntBits));
+    for (int i = 0; i < g_weKindN; ++i) {
+        unsigned long long sg = g_weKind[i].sig;
+        unsigned h = (unsigned)((sg ^ (sg >> 29)) * 0x9E3779B97F4A7C15ull >> 51);
+        while (g_weKindSlot[h]) h = (h + 1) & 8191;
+        g_weKindSlot[h] = (unsigned short)(i + 1);
+        unsigned c = g_weKind[i].cnt;
+        if (!c) continue;
+        unsigned b = (c * 2654435761u) >> 16;
+        g_weCntBits[b >> 5] |= 1u << (b & 31);
+        unsigned k = (c * 2654435761u) >> 19;
+        while (g_weCntSlot[k] && g_weCntSlot[k] != c) k = (k + 1) & 8191;
+        g_weCntSlot[k] = c;
+    }
+}
+static bool WeKindCnt(unsigned c)   // some kind has this index count
+{
+    WeKindIdx();
+    unsigned b = (c * 2654435761u) >> 16;
+    if (!((g_weCntBits[b >> 5] >> (b & 31)) & 1)) return false;
+    unsigned k = (c * 2654435761u) >> 19;
+    while (g_weCntSlot[k]) { if (g_weCntSlot[k] == c) return true; k = (k + 1) & 8191; }
+    return false;
+}
+static unsigned long long g_weDrawSig;        // the draw now going on (0: not worked out)
+static unsigned long long g_weSelSigs[16];    // the selected object's draws' kinds
+static unsigned g_weSelSigCnt[16], g_weSelSigStr[16];
+static char g_weSelSigPs[16][40];
+static int g_weSelSigN;
+static unsigned long long g_weSelSigsOf;      // whose
+static WeKind* WeKindFind(unsigned long long sig)
+{
+    if (!g_weKindN) return 0;
+    WeKindIdx();   // (2.2.0-dev.471: by hash; was a loop over all)
+    unsigned h = (unsigned)((sig ^ (sig >> 29)) * 0x9E3779B97F4A7C15ull >> 51);
+    while (g_weKindSlot[h]) { WeKind* K = &g_weKind[g_weKindSlot[h] - 1]; if (K->sig == sig) return K; h = (h + 1) & 8191; }
+    return 0;
+}
 static unsigned long long WeCopyKey(unsigned long long src, unsigned cn) { unsigned long long h = src ^ 0xc2b2ae3d27d4eb4full; h ^= cn; h *= 1099511628211ull; return h ? h : 1; }
 static const int kWeMax = 4096;
 static WeEdit g_weEd[kWeMax];
@@ -172,15 +288,24 @@ static int g_weMoved, g_weHidden;   // counts (the menu)
 static unsigned long long g_wePartModel[2048];   // models with edited parts (open addressing, 0 = empty)
 static unsigned g_weVer = 1;                     // +1 at every change of the edits (the meshes' part lists follow)
 static unsigned long long g_weCopySrc[2048];     // 1.58: objects with copies (open addressing, 0 = empty)
+// 2.2.0-dev.154: the places (q, cm) of every edit's object (a part's model, a copy's source) as bits: a draw whose
+// object stands at none of them has no edit, its key is not needed (dev.153's log: WeBefore 1.4 - 2.1 ms a frame, the
+// dearest hook left with every section off: the key's lookup in a 0.8 MB table for each of ~10000 draws, for 385
+// edits). No edit is missed: a set bit only says "look it up"
+static unsigned g_weBloom[2048];
+static unsigned WeBloomBit(int q0, int q1, int q2) { return ((unsigned)q0 * 73856093u ^ (unsigned)q1 * 19349663u ^ (unsigned)q2 * 83492791u) & 65535; }
 static int g_weCopies;
 
 static bool WeIsMoved(const WeEdit& e) { return e.off[0] != 0 || e.off[1] != 0 || e.off[2] != 0 || e.yaw != 0 || e.scale != 1; }
+static bool WeKeep(const WeEdit& e) { return e.hidden || WeIsMoved(e) || e.dim || e.glow; }   // (2.2.0-dev.41: + its baked light)
 
 static void WeIndex()
 {
     memset(g_weIdx, 0, sizeof(g_weIdx));
     memset(g_wePartModel, 0, sizeof(g_wePartModel));
     memset(g_weCopySrc, 0, sizeof(g_weCopySrc));
+    memset(g_weBloom, 0, sizeof(g_weBloom));
+    for (int i = 0; i < g_weN; ++i) { unsigned b = WeBloomBit(g_weEd[i].q[0], g_weEd[i].q[1], g_weEd[i].q[2]); g_weBloom[b >> 5] |= 1u << (b & 31); }
     ++g_weVer;
     g_weMoved = g_weHidden = 0;
     g_weCopies = 0;
@@ -357,7 +482,8 @@ static void WeSave()
     if (!f) { Log("world editor: %s could not be written", g_wePath); return; }
     fprintf(f, "# NewLook world edits (in game: Ctrl+J). One game object per line: where the game puts it (x y z in m) and the tag\n"
                "# of its axes, [part: the box of one piece of it, its own units], then what is done to it: hide, and/or\n"
-               "# move dx dy dz (m), turn (deg, about the vertical), scale.\n"
+               "# move dx dy dz (m), turn (deg, about the vertical), scale, baked k (its baked light x k, windows kept; keys , .).\n"
+               "# kind <sig> baked k: every object drawn by that model (Ctrl+, Ctrl+.; the rest of the line only says what it is)\n"
                "# copy x y z tag n move .. turn .. scale ..: a copy (Ctrl+D) of the object at x y z, placed from it\n"
                "# (worldtools/bake.bat writes props' edits and copies into the game's track units)\n");
     for (int i = 0; i < g_weN; ++i) {
@@ -372,18 +498,32 @@ static void WeSave()
         if (e.part) fprintf(f, " part %.3f %.3f %.3f %.3f %.3f %.3f", e.pmin[0], e.pmin[1], e.pmin[2], e.pmax[0], e.pmax[1], e.pmax[2]);
         if (e.hidden) fprintf(f, " hide");
         if (WeIsMoved(e)) fprintf(f, " move %.3f %.3f %.3f turn %.2f scale %.4f", e.off[0], e.off[1], e.off[2], e.yaw, e.scale);
+        if (e.dim) fprintf(f, " baked %.2f", 1 - e.dim * 0.25f);
+        if (e.glow) fprintf(f, " glowcut %.1f", e.glow * 0.1f);
         fprintf(f, "\n");
     }
+    for (int i = 0; i < g_weKindN; ++i)   // 2.2.0-dev.424: every object of a model (Ctrl+, Ctrl+.)
+        if (g_weKind[i].dim) fprintf(f, "kind %016llx baked %.2f indices %u vertex %u ps %s\n", g_weKind[i].sig, 1 - g_weKind[i].dim * 0.25f, g_weKind[i].cnt, g_weKind[i].stride, g_weKind[i].ps[0] ? g_weKind[i].ps : "?");
     fclose(f);
 }
 
 static void WeLoad()
 {
     g_weN = 0;
+    g_weKindN = 0; ++g_weKindVer;
     FILE* f = fopen(g_wePath, "r");
     if (f) {
         char line[512];
         while (fgets(line, sizeof(line), f) && g_weN < kWeMax) {
+            {   // 2.2.0-dev.424
+                unsigned long long sig; float v; unsigned c = 0, st = 0; char ps[40] = "";
+                int got = sscanf(line, "kind %llx baked %f indices %u vertex %u ps %39s", &sig, &v, &c, &st, ps);
+                if (got >= 2) {
+                    int dm = (int)floorf((1 - v) * 4 + 0.5f);
+                    if (dm > 0 && g_weKindN < kWeKinds) { ++g_weKindVer; WeKind& K = g_weKind[g_weKindN++]; memset(&K, 0, sizeof(K)); K.sig = sig; K.dim = (unsigned char)(dm > 4 ? 4 : dm); K.cnt = c; K.stride = st; strcpy(K.ps, ps); }
+                    continue;
+                }
+            }
             double x, y, z;
             unsigned rh;
             int used = 0;
@@ -406,17 +546,19 @@ static void WeLoad()
                 else if (!strcmp(w, "move") && sscanf(p, "%f %f %f%n", &e.off[0], &e.off[1], &e.off[2], &n) == 3) p += n;
                 else if (!strcmp(w, "turn") && sscanf(p, "%f%n", &e.yaw, &n) == 1) p += n;
                 else if (!strcmp(w, "scale") && sscanf(p, "%f%n", &e.scale, &n) == 1) p += n;
+                else if (!strcmp(w, "glowcut")) { float v = 0; if (sscanf(p, "%f%n", &v, &n) == 1) p += n; int g = (int)floorf(v * 10 + 0.5f); e.glow = (unsigned char)(g < 0 ? 0 : g > 9 ? 9 : g); }
+                else if (!strcmp(w, "baked")) { float v = 1; if (sscanf(p, "%f%n", &v, &n) == 1) p += n; int dm = (int)floorf((1 - v) * 4 + 0.5f); e.dim = (unsigned char)(dm < 0 ? 0 : dm > 4 ? 4 : dm); }
             }
             if (!(e.scale > 0.01f && e.scale < 100)) e.scale = 1;
             e.key = WeKeyPack(e.q, e.rh);
             if (e.copy) { e.src = e.key; e.key = WeCopyKey(e.src, e.cn); e.part = 0; e.hidden = 0; g_weEd[g_weN++] = e; continue; }
             if (e.part) { e.model = e.key; e.key = WePartKey(e.model, e.pmin, e.pmax); }
-            if (e.hidden || WeIsMoved(e)) g_weEd[g_weN++] = e;
+            if (WeKeep(e)) g_weEd[g_weN++] = e;
         }
         fclose(f);
     }
     WeIndex();
-    Log("world editor: %d edits (%d hidden, %d moved, %d copies) from %s", g_weN, g_weHidden, g_weMoved, g_weCopies, g_wePath);
+    Log("world editor: %d edits (%d hidden, %d moved, %d copies), %d model kinds' baked light from %s", g_weN, g_weHidden, g_weMoved, g_weCopies, g_weKindN, g_wePath);
 }
 
 // ---- undo: the state of one object before a change
@@ -459,7 +601,7 @@ static WeEdit* WeEditOf(unsigned long long key, const int* q, unsigned rh)
 static void WeTidy()
 {
     for (int i = 0; i < g_weN; ++i)
-        if (g_weEd[i].copy ? g_weEd[i].hidden : (!g_weEd[i].hidden && !WeIsMoved(g_weEd[i]))) { g_weEd[i] = g_weEd[--g_weN]; --i; }
+        if (g_weEd[i].copy ? g_weEd[i].hidden : !WeKeep(g_weEd[i])) { g_weEd[i] = g_weEd[--g_weN]; --i; }
     WeIndex();
     WeSave();
 }
@@ -517,9 +659,10 @@ static unsigned long long WeInstKey(ID3D11DeviceContext* ctx, VsInfo* e, const D
     *placed = false;
     if (e && e->wSlot >= 0 && e->wSlot <= 13 && e->wOff >= 0) {
         ID3D11Buffer* cb = 0;
-        ctx->VSGetConstantBuffers(e->wSlot, 1, &cb);
+        bool tk = TkVsCb(ctx, e->wSlot, &cb);   // 2.2.0-dev.458: the engine's binding (no Direct3D call)
+        if (!tk) ctx->VSGetConstantBuffers(e->wSlot, 1, &cb);
         if (cb) {
-            cb->Release();
+            if (!tk) cb->Release();
             CbShadow* s = CbsFind(cb);
             if (!s) CbsAdd(cb);
             else if (s->cpu && s->valid && !s->pending && (UINT)e->wOff + 64 <= s->size) {
@@ -592,7 +735,7 @@ static ID3D11Buffer* WePoolFor(UINT size)
         if (g_wePool[k]) continue;
         D3D11_BUFFER_DESC bd = {};
         bd.ByteWidth = size; bd.Usage = D3D11_USAGE_DYNAMIC; bd.BindFlags = D3D11_BIND_CONSTANT_BUFFER; bd.CPUAccessFlags = D3D11_CPU_ACCESS_WRITE;
-        if (FAILED(g_dev->CreateBuffer(&bd, 0, &g_wePool[k]))) { g_wePool[k] = 0; return 0; }
+        if (FAILED(NlBuf(__FILE__, __LINE__, &bd, 0, &g_wePool[k]))) { g_wePool[k] = 0; return 0; }
         g_wePoolSize[k] = size;
         return g_wePool[k];
     }
@@ -612,8 +755,19 @@ struct WeMesh {
     ID3D11Buffer* stage; unsigned sentFrame; UINT vmin, vmax; void* idx;
     int nIsl, nRun; float* box; WeRun* run;
     unsigned treatVer; unsigned long long treatKey; short* treat;   // each island's part edit (index, -1 none)
+    unsigned used;          // the last frame it was looked up (2.2.0-dev.23)
+    // 2.2.0-dev.409 (lampplace.inc, kept only while it is open): each piece's vertices (first used first, a place once),
+    // where each piece's start in them, its triangles, its centre; the samples found in it (LpHit) and for which list
+    float *gv, *gc; int *gvo, *gnt;
+    unsigned* gsig;         // 2.2.0-dev.476: each piece's vertex data but the place (UV, colour, normal...) hashed, any order
+    void* lpHit; int lpN; unsigned lpVer;
 };
-static const int kWeMeshes = 512;
+// 2.2.0-dev.23: 2048 (was 512) and a mesh not looked up for 600 frames is given up for a new one: the entries were
+// never freed, the world's streaming brings new buffers, with many part edits the table filled up and the middle
+// button found no slot to read a model's pieces into ("cannot be split" for every object)
+static const int kWeMeshes = 2048;
+struct TplRepJob { bool on; int slot; unsigned at; UINT a, b; INT base; void* mesh; };   // (2.2.0-dev.148)
+static TplRepJob g_tplRep;
 static WeMesh g_weMesh[kWeMeshes];
 static int g_weMeshJobs, g_weMeshDone, g_weMeshFail;
 static unsigned g_weMeshJobFrame;
@@ -621,6 +775,18 @@ static WeMesh* g_weCurMesh;          // the draw now going on: its pieces (ready
 static int g_weRunFrom, g_weRunTo;
 static UINT g_weDrawStart;
 static bool g_weGroupHidden;         // a hidden part's group, drawn while hidden ones are shown
+
+// an old entry given up (its buffers let go); reused at once, so a lookup never meets a hole
+static void WeMeshDrop(WeMesh& m)
+{
+    if (m.ib) m.ib->Release();
+    if (m.vb) m.vb->Release();
+    if (m.stage) m.stage->Release();
+    free(m.idx); free(m.box); free(m.run); free(m.treat);
+    free(m.gv); free(m.gc); free(m.gvo); free(m.gnt); free(m.gsig); free(m.lpHit);   // (2.2.0-dev.409; dev.476 gsig)
+    memset(&m, 0, sizeof(m));
+}
+static int g_weMeshDropped, g_weMeshFull;
 
 static WeMesh* WeMeshOf(ID3D11DeviceContext* ctx, const DrawCall& d, bool request)
 {
@@ -637,13 +803,26 @@ static WeMesh* WeMeshOf(ID3D11DeviceContext* ctx, const DrawCall& d, bool reques
     WeMesh* r = 0;
     if (ib && vb && stride) {
         unsigned h = (unsigned)(size_t)ib * 31u ^ (unsigned)(size_t)vb * 17u ^ d.b * 13u ^ d.a * 7u ^ (unsigned)d.base * 3u ^ ibOff ^ vbOff;
+        WeMesh* fm = 0, *old = 0;
         for (int q = 0; q < 32 && !r; ++q) {
             WeMesh& m = g_weMesh[(h + q) & (kWeMeshes - 1)];
-            if (m.state && m.ib == ib && m.vb == vb && m.start == d.b && m.count == d.a && m.base == d.base && m.ibOff == ibOff && m.vbOff == vbOff && m.stride == stride) { r = &m; break; }
-            if (m.state) continue;
-            if (!request) break;
-            if (g_weMeshJobFrame != g_frame) { g_weMeshJobFrame = g_frame; g_weMeshJobs = 0; }
-            if (g_weMeshJobs >= 3) break;
+            if (m.state && m.ib == ib && m.vb == vb && m.start == d.b && m.count == d.a && m.base == d.base && m.ibOff == ibOff && m.vbOff == vbOff && m.stride == stride) { r = &m; m.used = g_frame; break; }
+            if (m.state) {
+                if ((m.state == 3 || m.state == 4) && g_frame - m.used > 600 && (!old || m.used < old->used)) old = &m;
+                continue;
+            }
+            fm = &m;
+            break;
+        }
+        if (g_weMeshJobFrame != g_frame) { g_weMeshJobFrame = g_frame; g_weMeshJobs = 0; }
+        if (g_weMeshJobs >= 3) request = false;   // (a few a frame; before an old one is dropped: no hole left)
+        if (!r && !fm && old && request) {
+            WeMeshDrop(*old); fm = old;
+            if (++g_weMeshDropped <= 4) Log("world editor: an old mesh given up for a new one (%d so far)", g_weMeshDropped);
+        }
+        if (!r && !fm && !old && request && ++g_weMeshFull <= 4) Log("world editor: no slot for a mesh's pieces (the table is full)");
+        for (int q = 0; q < 1 && !r && fm && request; ++q) {
+            WeMesh& m = *fm;
             D3D11_PRIMITIVE_TOPOLOGY top;
             ctx->IAGetPrimitiveTopology(&top);
             bool i16 = ifmt == DXGI_FORMAT_R16_UINT;
@@ -653,7 +832,7 @@ static WeMesh* WeMeshOf(ID3D11DeviceContext* ctx, const DrawCall& d, bool reques
             m.ib = ib; m.vb = vb; m.ibOff = ibOff; m.start = d.b; m.count = d.a; m.base = d.base; m.vbOff = vbOff; m.stride = stride;
             m.ifmt = i16 ? 2 : 4; m.pfmt = ip->fmt; m.poff = ip->off;
             ib->AddRef(); vb->AddRef();   // held: the pointers stay these buffers
-            m.state = 4;
+            m.state = 4; m.used = g_frame;
             r = &m;
             m.strip = top == D3D11_PRIMITIVE_TOPOLOGY_TRIANGLESTRIP;
             if (!okFmt || (top != D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST && !m.strip) || (!i16 && ifmt != DXGI_FORMAT_R32_UINT) || d.a < 3 || d.a > 1500000) {
@@ -665,7 +844,7 @@ static WeMesh* WeMeshOf(ID3D11DeviceContext* ctx, const DrawCall& d, bool reques
             sd.ByteWidth = d.a * m.ifmt; sd.Usage = D3D11_USAGE_STAGING; sd.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
             ib->GetDesc(&ibd);
             UINT from = ibOff + d.b * m.ifmt;
-            if (from + sd.ByteWidth > ibd.ByteWidth || FAILED(g_dev->CreateBuffer(&sd, 0, &m.stage))) { m.stage = 0; ++g_weMeshFail; break; }
+            if (from + sd.ByteWidth > ibd.ByteWidth || FAILED(NlBuf(__FILE__, __LINE__, &sd, 0, &m.stage))) { m.stage = 0; ++g_weMeshFail; break; }
             D3D11_BOX box = { from, 0, 0, from + sd.ByteWidth, 1, 1 };
             ctx->CopySubresourceRegion(m.stage, 0, 0, 0, 0, ib, 0, &box);
             m.state = 1; m.sentFrame = g_frame;
@@ -678,6 +857,14 @@ static WeMesh* WeMeshOf(ID3D11DeviceContext* ctx, const DrawCall& d, bool reques
 }
 
 static int WeFindRoot(int* par, int a) { while (par[a] != a) { par[a] = par[par[a]]; a = par[a]; } return a; }
+// a vertex's position (the model's own units)
+static void WePosOf(const WeMesh& m, const unsigned char* vdata, int v, float* p)
+{
+    const unsigned char* e = vdata + v * m.stride + m.poff;
+    if (m.pfmt == DXGI_FORMAT_R16G16B16A16_FLOAT) { const unsigned short* hh = (const unsigned short*)e; for (int j = 0; j < 3; ++j) p[j] = Half(hh[j]); }
+    else if (m.pfmt == DXGI_FORMAT_R16G16B16A16_SNORM) { const short* hh = (const short*)e; for (int j = 0; j < 3; ++j) p[j] = fmaxf(hh[j] / 32767.0f, -1.0f) * 10.0f; }
+    else memcpy(p, e, 12);
+}
 
 // the islands of a mesh whose vertices have arrived
 static void WeMeshBuild(WeMesh& m, const unsigned char* vdata)
@@ -732,6 +919,10 @@ static void WeMeshBuild(WeMesh& m, const unsigned char* vdata)
             if (!memcmp(vdata + slot * m.stride + m.poff, p, psz)) { int a = WeFindRoot(par, (int)v), c = WeFindRoot(par, slot); if (a != c) par[a] = c; break; }
         }
     }
+    // 2.2.0-dev.411: the same-place vertex of each (before the triangles join a piece into one: lampplace.inc counts
+    // a piece's vertices by place; dev.409 took the piece's root: 1 vertex a piece)
+    int* pr = g_bsKeepGeo ? (int*)malloc(nv * sizeof(int)) : 0;
+    if (pr) for (UINT v = 0; v < nv; ++v) pr[v] = WeFindRoot(par, (int)v);
     for (UINT t = 0; t < nt; ++t) {
         int ra = WeFindRoot(par, tv[t * 3]), rb = WeFindRoot(par, tv[t * 3 + 1]);
         if (ra != rb) par[ra] = rb;
@@ -748,7 +939,7 @@ static void WeMeshBuild(WeMesh& m, const unsigned char* vdata)
     m.box = (float*)malloc(sizeof(float) * 6 * (nIsl ? nIsl : 1));
     m.run = (WeRun*)malloc(sizeof(WeRun) * (nRun ? nRun : 1));
     m.treat = (short*)malloc(sizeof(short) * (nIsl ? nIsl : 1));
-    if (!m.box || !m.run || !m.treat || !nt) { m.state = 4; freeAll(); return; }
+    if (!m.box || !m.run || !m.treat || !nt) { m.state = 4; free(pr); freeAll(); return; }
     for (int i = 0; i < nIsl; ++i) { float* b = m.box + i * 6; b[0] = b[1] = b[2] = 1e30f; b[3] = b[4] = b[5] = -1e30f; }
     nRun = 0;
     for (UINT t = 0; t < nt; ++t) {
@@ -766,6 +957,48 @@ static void WeMeshBuild(WeMesh& m, const unsigned char* vdata)
         }
     }
     m.nIsl = nIsl; m.nRun = nRun;
+    if (g_bsKeepGeo && nIsl > 0 && pr) {   // 2.2.0-dev.409 (lampplace.inc): each piece's vertices, first used first (a copy keeps the order)
+        int* cnt = (int*)calloc(nIsl + 1, sizeof(int));
+        int* seen = (int*)malloc(nv * sizeof(int));
+        int tot = 0;
+        if (cnt && seen) {
+            for (UINT i = 0; i < nv; ++i) seen[i] = -1;
+            for (UINT t = 0; t < nt; ++t) for (int k = 0; k < 3; ++k) { int r = pr[tv[t * 3 + k]]; if (seen[r] < 0) { seen[r] = 0; ++cnt[tisl[t]]; ++tot; } }
+            m.gvo = (int*)malloc((nIsl + 1) * sizeof(int)); m.gnt = (int*)calloc(nIsl, sizeof(int));
+            m.gv = (float*)malloc((tot + 1) * 12); m.gc = (float*)calloc(nIsl * 3, sizeof(float));
+            if (m.gvo && m.gnt && m.gv && m.gc) {
+                m.gvo[0] = 0;
+                for (int i = 0; i < nIsl; ++i) m.gvo[i + 1] = m.gvo[i] + cnt[i];
+                for (int i = 0; i < nIsl; ++i) cnt[i] = m.gvo[i];   // (now each piece's cursor)
+                for (UINT i = 0; i < nv; ++i) seen[i] = -1;
+                for (UINT t = 0; t < nt; ++t) {
+                    int s = tisl[t];
+                    ++m.gnt[s];
+                    for (int k = 0; k < 3; ++k) {
+                        int v = tv[t * 3 + k], r = pr[v];
+                        if (seen[r] >= 0) continue;
+                        seen[r] = 1;
+                        float* p = m.gv + cnt[s]++ * 3;
+                        WePosOf(m, vdata, v, p);
+                        for (int j = 0; j < 3; ++j) m.gc[s * 3 + j] += p[j];
+                    }
+                }
+                for (int i = 0; i < nIsl; ++i) { int n = m.gvo[i + 1] - m.gvo[i]; for (int j = 0; j < 3; ++j) m.gc[i * 3 + j] /= n > 0 ? n : 1; }
+            } else { free(m.gv); free(m.gc); free(m.gvo); free(m.gnt); m.gv = m.gc = 0; m.gvo = m.gnt = 0; }
+            if (m.gv && (m.gsig = (unsigned*)calloc(nIsl, sizeof(unsigned))) != 0) {   // 2.2.0-dev.476: the pieces' vertex data but the place
+                int pb = m.pfmt == DXGI_FORMAT_R16G16B16A16_FLOAT || m.pfmt == DXGI_FORMAT_R16G16B16A16_SNORM ? 8 : 12;
+                for (UINT t = 0; t < nt; ++t) for (int k = 0; k < 3; ++k) {
+                    const unsigned char* e = vdata + tv[t * 3 + k] * m.stride;
+                    unsigned h = 2166136261u;
+                    for (UINT b = 0; b < m.stride; ++b) { if (b >= (UINT)m.poff && b < (UINT)m.poff + pb) continue; h ^= e[b]; h *= 16777619u; }
+                    h ^= h >> 15; h *= 0x2c1b3c6du; h ^= h >> 12;
+                    m.gsig[tisl[t]] += h;
+                }
+            }
+        }
+        free(cnt); free(seen);
+    }
+    free(pr);
     freeAll();
     m.state = 3;
     ++g_weMeshDone;
@@ -800,7 +1033,7 @@ static void WeMeshWork(ID3D11DeviceContext* ctx)
             m.vb->GetDesc(&vbd);
             UINT from = m.vbOff + (UINT)first * m.stride, bytes = (mx - mn + 1) * m.stride;
             sd.ByteWidth = bytes; sd.Usage = D3D11_USAGE_STAGING; sd.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
-            if (mn > mx || first < 0 || bytes > (48u << 20) || from + bytes > vbd.ByteWidth || FAILED(g_dev->CreateBuffer(&sd, 0, &m.stage))) {
+            if (mn > mx || first < 0 || bytes > (48u << 20) || from + bytes > vbd.ByteWidth || FAILED(NlBuf(__FILE__, __LINE__, &sd, 0, &m.stage))) {
                 m.stage = 0; m.state = 4; ++g_weMeshFail; free(m.idx); m.idx = 0; continue;
             }
             D3D11_BOX box = { from, 0, 0, from + bytes, 1, 1 };
@@ -889,28 +1122,315 @@ static void WeCamNote(ID3D11DeviceContext* ctx, VsInfo* e)
 }
 
 static bool WeBind(ID3D11DeviceContext* ctx, CbShadow* s, VsInfo* e, const WeEdit* med, const WeEdit* ped);
+static void LpOnDraw(ID3D11DeviceContext* ctx, const DrawCall& d, CbShadow* s, VsInfo* e);   // (2.2.0-dev.409: lampplace.inc)
+static void LpFollowDraw(ID3D11DeviceContext* ctx, const DrawCall& d, CbShadow* s, VsInfo* e);   // 2.2.0-dev.480: lampplace.inc, the game's light of the samples' fittings
+static int g_folN;   // (2.2.0-dev.480: draws followed; 0: none, nothing done)
+static unsigned g_folProbeF;   // 2.2.0-dev.485: the frame the probe was last asked for (the selected lamp of a followed sample)
+struct WePickEnt;
+static void LpPicked(const WePickEnt* pe);
 // before a game draw: its object's key; skip it (hidden) or draw it with our changed matrix
+// 2.2.0-dev.41: the draw now going on: its object's baked light factor (skyrefl.inc AiBefore)
+static bool WeKeyed() { return g_weKey != 0; }
+// 2.2.0-dev.141: the piece being drawn now (WeSplitDraw), its own baked light over the model's (the user: a piece's , .
+// did nothing: "works on the whole object only")
+static const WeEdit* g_wePartNow;
+static float WeBakedK()
+{
+    if (!g_weApply) return 1;
+    if (g_weKey && g_weN) {
+        if (g_wePartNow && g_wePartNow->dim) return 1 - g_wePartNow->dim * 0.25f;
+        const WeEdit* e = WeFind(g_weKey);
+        if (e && !e->copy && !e->part && e->dim) return 1 - e->dim * 0.25f;
+    }
+    if (g_weKindN && g_weDrawSig) {   // 2.2.0-dev.424: its model's, for all of them
+        const WeKind* K = WeKindFind(g_weDrawSig);
+        if (K) return 1 - K->dim * 0.25f;
+    }
+    return 1;
+}
+// 2.2.0-dev.415: the selected object's pixel shaders (Ctrl+J): name, textures, AdditiveIntensities known or not, and the
+// disassembly (NewLook_textures\picked\we_<key>_<n>.txt). The user: a lamp fitting's metal lit, its , . does nothing.
+static void WeDumpPs(ID3D11DeviceContext* ctx, unsigned long long key)
+{
+    ID3D11PixelShader* ps = g_lastPS;
+    if (!ps) return;
+    static ID3D11PixelShader* done[64];
+    static unsigned long long doneKey[64];
+    static int nDone;
+    for (int i = 0; i < nDone; ++i) if (done[i] == ps && doneKey[i] == key) return;
+    if (nDone >= 64) return;
+    done[nDone] = ps; doneKey[nDone] = key; ++nDone;
+    bool ai = false;
+    for (LONG i = 0; i < g_aiN && i < 512; ++i) if (g_ai[i].sh == ps) { ai = true; Log("world editor: ps %p: baked light constant: %s in slot %d at %d", ps, g_ai[i].ai ? "AdditiveIntensities" : g_ai[i].inst ? "InstanceAdditiveAndAO" : "lightMapIntensity", g_ai[i].slot, g_ai[i].off); }
+    Log("world editor: object %016llx drawn with ps %p %s | baked-light constant %s, its , . factor %.2f", key, ps, PsNameOf(ps), ai ? "yes" : "NO", WeBakedK());
+    ID3D11ShaderResourceView* v[16] = {};
+    ctx->PSGetShaderResources(0, 16, v);
+    for (int k = 0; k < 16; ++k) {
+        if (!v[k]) continue;
+        ID3D11Resource* r = 0; v[k]->GetResource(&r);
+        D3D11_RESOURCE_DIMENSION dm = D3D11_RESOURCE_DIMENSION_UNKNOWN;
+        if (r) r->GetType(&dm);
+        if (r && dm == D3D11_RESOURCE_DIMENSION_TEXTURE2D) {
+            D3D11_TEXTURE2D_DESC td; ((ID3D11Texture2D*)r)->GetDesc(&td);
+            Log("world editor:   t%d %s: %ux%u fmt %d", k, TxSlotName(ps, k), td.Width, td.Height, td.Format);
+        } else Log("world editor:   t%d %s: (not 2D)", k, TxSlotName(ps, k));
+        if (r) r->Release();
+        v[k]->Release();
+    }
+    unsigned hsh = ((unsigned)(size_t)ps >> 4) * 2654435761u;
+    for (int k = 0; k < 64; ++k) {
+        PsSlots& c = g_psSlots[(hsh + k) & 4095];
+        if (c.ps != ps) { if (!c.ps) break; continue; }
+        typedef HRESULT(WINAPI* DisFn)(LPCVOID, SIZE_T, UINT, LPCSTR, ID3DBlob**);
+        HMODULE dm = GetModuleHandleA("d3dcompiler_47.dll");
+        DisFn dis = dm ? (DisFn)GetProcAddress(dm, "D3DDisassemble") : 0;
+        ID3DBlob* b = 0;
+        if (c.code && dis && SUCCEEDED(dis(c.code, c.size, 0, 0, &b)) && b) {
+            char path[MAX_PATH];
+            sprintf(path, "%s\\picked", g_txDir); CreateDirectoryA(path, 0);
+            sprintf(path, "%s\\picked\\we_%016llx_%d.txt", g_txDir, key, nDone);
+            FILE* f = fopen(path, "wb");
+            if (f) { fwrite(b->GetBufferPointer(), 1, b->GetBufferSize() - 1, f); fclose(f); }
+            Log("world editor:   its disassembly -> %s", path);
+            b->Release();
+        }
+        break;
+    }
+}
+// 2.2.0-dev.417: the glow cut. The user: a subway lamp fitting glows whole, its metal too (its PS: the additive target =
+// albedo x IlluminanceTexture.y x AdditiveIntensities.x x LightmapColour: the glow mask covers the metal less than the
+// glass but not 0). For an object with a cut (Ctrl+J ; '), its mask is bound remapped: saturate((m - cut) / (1 - cut)),
+// a copy of ours made once on the CPU (read back, BC1/BC3/RGBA8 decoded, mips by 2x2 means)
+static int WeGlowNow()
+{
+    if (!g_weKey || !g_weApply || !g_weN) return 0;
+    if (g_wePartNow && g_wePartNow->glow) return g_wePartNow->glow;
+    const WeEdit* e = WeFind(g_weKey);
+    return e && !e->copy && !e->part ? e->glow : 0;
+}
+static void WeBc1(const unsigned char* b, unsigned char out[16][4], bool alpha3)
+{
+    unsigned c0 = b[0] | b[1] << 8, c1 = b[2] | b[3] << 8;
+    unsigned char p[4][4];
+    auto ex = [](unsigned c, unsigned char* o) { o[0] = (unsigned char)(((c >> 11) & 31) * 255 / 31); o[1] = (unsigned char)(((c >> 5) & 63) * 255 / 63); o[2] = (unsigned char)((c & 31) * 255 / 31); o[3] = 255; };
+    ex(c0, p[0]); ex(c1, p[1]);
+    for (int j = 0; j < 4; ++j) {
+        if (c0 > c1 || !alpha3) { p[2][j] = (unsigned char)((2 * p[0][j] + p[1][j]) / 3); p[3][j] = (unsigned char)((p[0][j] + 2 * p[1][j]) / 3); }
+        else { p[2][j] = (unsigned char)((p[0][j] + p[1][j]) / 2); p[3][j] = 0; }
+    }
+    if (!(c0 > c1 || !alpha3)) p[3][3] = 0; else p[3][3] = 255;
+    p[2][3] = 255;
+    unsigned idx = b[4] | b[5] << 8 | b[6] << 16 | (unsigned)b[7] << 24;
+    for (int i = 0; i < 16; ++i) memcpy(out[i], p[(idx >> (2 * i)) & 3], 4);
+}
+struct WeGlowTex { ID3D11Resource* src; int cut; ID3D11ShaderResourceView* srv; };
+static WeGlowTex g_weGlowTex[64];
+static int g_weGlowTexN;
+static ID3D11ShaderResourceView* WeGlowSrv(ID3D11DeviceContext* ctx, ID3D11ShaderResourceView* orig, int cut)
+{
+    ID3D11Resource* r = 0;
+    orig->GetResource(&r);
+    if (!r) return 0;
+    r->Release();   // (the game keeps it; only compared)
+    for (int i = 0; i < g_weGlowTexN; ++i) if (g_weGlowTex[i].src == r && g_weGlowTex[i].cut == cut) return g_weGlowTex[i].srv;
+    if (g_weGlowTexN >= 64) return 0;
+    WeGlowTex& G = g_weGlowTex[g_weGlowTexN++];
+    G.src = r; G.cut = cut; G.srv = 0;   // (a failure is kept too: not tried every draw)
+    D3D11_RESOURCE_DIMENSION dm;
+    r->GetType(&dm);
+    if (dm != D3D11_RESOURCE_DIMENSION_TEXTURE2D) return 0;
+    D3D11_TEXTURE2D_DESC d;
+    ((ID3D11Texture2D*)r)->GetDesc(&d);
+    int kind = 0;   // 1 BC1, 3 BC3, 8 RGBA8, 9 BGRA8
+    switch ((int)d.Format) {
+    case 70: case 71: case 72: kind = 1; break;
+    case 76: case 77: case 78: kind = 3; break;
+    case 27: case 28: case 29: kind = 8; break;
+    case 87: case 88: case 90: case 91: kind = 9; break;
+    }
+    if (!kind || d.Width > 4096 || d.Height > 4096 || d.ArraySize != 1) { Log("world editor: glow cut: its mask %ux%u format %d is not handled", d.Width, d.Height, d.Format); return 0; }
+    D3D11_TEXTURE2D_DESC s = d;
+    s.MipLevels = 1; s.Usage = D3D11_USAGE_STAGING; s.BindFlags = 0; s.CPUAccessFlags = D3D11_CPU_ACCESS_READ; s.MiscFlags = 0;
+    ID3D11Texture2D* st = 0;
+    if (FAILED(oCreateTex2D(g_dev, &s, 0, &st)) || !st) return 0;
+    ctx->CopySubresourceRegion(st, 0, 0, 0, 0, r, 0, 0);
+    D3D11_MAPPED_SUBRESOURCE m;
+    if (FAILED(ctx->Map(st, 0, D3D11_MAP_READ, 0, &m))) { st->Release(); return 0; }
+    UINT W = d.Width, H = d.Height;
+    unsigned char* px = (unsigned char*)malloc((size_t)W * H * 4);
+    if (!px) { ctx->Unmap(st, 0); st->Release(); return 0; }
+    if (kind == 8 || kind == 9) {
+        for (UINT y = 0; y < H; ++y) for (UINT x = 0; x < W; ++x) {
+            const unsigned char* q = (const unsigned char*)m.pData + (size_t)y * m.RowPitch + x * 4;
+            unsigned char* o = px + ((size_t)y * W + x) * 4;
+            if (kind == 8) memcpy(o, q, 4); else { o[0] = q[2]; o[1] = q[1]; o[2] = q[0]; o[3] = q[3]; }
+        }
+    } else {
+        UINT bs = kind == 1 ? 8 : 16;
+        for (UINT by = 0; by < (H + 3) / 4; ++by) for (UINT bx = 0; bx < (W + 3) / 4; ++bx) {
+            const unsigned char* b = (const unsigned char*)m.pData + (size_t)by * m.RowPitch + bx * bs;
+            unsigned char t[16][4];
+            WeBc1(kind == 1 ? b : b + 8, t, kind == 1);
+            if (kind == 3) {   // its alpha block
+                unsigned char a[8] = { b[0], b[1] };
+                if (a[0] > a[1]) for (int i = 2; i < 8; ++i) a[i] = (unsigned char)(((8 - i) * a[0] + (i - 1) * a[1]) / 7);
+                else { for (int i = 2; i < 6; ++i) a[i] = (unsigned char)(((6 - i) * a[0] + (i - 1) * a[1]) / 5); a[6] = 0; a[7] = 255; }
+                unsigned long long ab = 0;
+                for (int i = 0; i < 6; ++i) ab |= (unsigned long long)b[2 + i] << (8 * i);
+                for (int i = 0; i < 16; ++i) t[i][3] = a[(ab >> (3 * i)) & 7];
+            }
+            for (int i = 0; i < 16; ++i) {
+                UINT x = bx * 4 + (i & 3), y = by * 4 + (i >> 2);
+                if (x < W && y < H) memcpy(px + ((size_t)y * W + x) * 4, t[i], 4);
+            }
+        }
+    }
+    ctx->Unmap(st, 0);
+    st->Release();
+    // what the mask holds (its .y, the one the fittings' shaders use): to tell glass from metal
+    unsigned hist[5] = {};
+    for (size_t i = 0; i < (size_t)W * H; ++i) ++hist[px[i * 4 + 1] * 5 / 256];
+    float c = cut * 0.1f;
+    for (size_t i = 0; i < (size_t)W * H * 4; ++i) {
+        float v = (px[i] / 255.0f - c) / (1 - c);
+        px[i] = (unsigned char)(v <= 0 ? 0 : v >= 1 ? 255 : (int)(v * 255 + 0.5f));
+    }
+    UINT mips = 1;
+    while ((W >> mips) || (H >> mips)) ++mips;
+    D3D11_SUBRESOURCE_DATA sd[16] = {};
+    unsigned char* lv[16] = { px };
+    UINT w = W, h = H;
+    for (UINT k = 0; k < mips && k < 16; ++k) {
+        sd[k].pSysMem = lv[k]; sd[k].SysMemPitch = w * 4;
+        if (k + 1 >= mips) break;
+        UINT w2 = w > 1 ? w / 2 : 1, h2 = h > 1 ? h / 2 : 1;
+        lv[k + 1] = (unsigned char*)malloc((size_t)w2 * h2 * 4);
+        if (!lv[k + 1]) { mips = k + 1; break; }
+        for (UINT y = 0; y < h2; ++y) for (UINT x = 0; x < w2; ++x) for (int j = 0; j < 4; ++j) {
+            UINT x0 = x * 2 < w ? x * 2 : w - 1, x1 = x * 2 + 1 < w ? x * 2 + 1 : w - 1, y0 = y * 2 < h ? y * 2 : h - 1, y1 = y * 2 + 1 < h ? y * 2 + 1 : h - 1;
+            lv[k + 1][((size_t)y * w2 + x) * 4 + j] = (unsigned char)((lv[k][((size_t)y0 * w + x0) * 4 + j] + lv[k][((size_t)y0 * w + x1) * 4 + j] +
+                                                                       lv[k][((size_t)y1 * w + x0) * 4 + j] + lv[k][((size_t)y1 * w + x1) * 4 + j] + 2) / 4);
+        }
+        w = w2; h = h2;
+    }
+    if (mips > 16) mips = 16;
+    D3D11_TEXTURE2D_DESC nd = {};
+    nd.Width = W; nd.Height = H; nd.MipLevels = mips; nd.ArraySize = 1; nd.Format = DXGI_FORMAT_R8G8B8A8_UNORM;
+    nd.SampleDesc.Count = 1; nd.Usage = D3D11_USAGE_IMMUTABLE; nd.BindFlags = D3D11_BIND_SHADER_RESOURCE;
+    ID3D11Texture2D* t = 0;
+    if (SUCCEEDED(NlTex2D(__FILE__, __LINE__, &nd, sd, &t)) && t) { g_dev->CreateShaderResourceView(t, 0, &G.srv); t->Release(); }
+    for (UINT k = 0; k < 16; ++k) free(lv[k]);
+    Log("world editor: glow cut %.1f: mask %ux%u format %d -> ours %s; its .y (0-20/40/60/80/100%%): %u %u %u %u %u texels", c, W, H, d.Format,
+        G.srv ? "made" : "FAILED", hist[0], hist[1], hist[2], hist[3], hist[4]);
+    return G.srv;
+}
+static ID3D11ShaderResourceView* g_weGlowSaved;
+static int g_weGlowSlot = -1;
+static unsigned g_weGlowDraws;
+static void WeGlowBefore(ID3D11DeviceContext* ctx)
+{
+    if (!g_weKey) return;
+    int cut = WeGlowNow();
+    if (!cut || !(g_userOn || g_weOn)) return;   // (2.2.0-dev.418: not g_enabled: the effects are off while Ctrl+J is open (g_userOn too), the cut was never seen)
+    ID3D11PixelShader* ps = g_lastPS;
+    if (!ps) return;
+    static ID3D11PixelShader* lastPs;
+    static int lastSlot = -1;
+    if (ps != lastPs) {
+        lastPs = ps; lastSlot = -1;
+        for (int k = 0; k < 16; ++k) if (strstr(TxSlotName(ps, k), "Illuminance")) { lastSlot = k; break; }
+    }
+    if (lastSlot < 0) return;
+    ID3D11ShaderResourceView* v = 0;
+    ctx->PSGetShaderResources(lastSlot, 1, &v);
+    if (!v) return;
+    ID3D11ShaderResourceView* ours = WeGlowSrv(ctx, v, cut);
+    if (!ours) { v->Release(); return; }
+    ctx->PSSetShaderResources(lastSlot, 1, &ours);
+    g_weGlowSaved = v; g_weGlowSlot = lastSlot;   // (its reference kept till put back)
+    ++g_weGlowDraws;
+}
+static void WeGlowAfter(ID3D11DeviceContext* ctx)
+{
+    if (g_weGlowSlot < 0) return;
+    ctx->PSSetShaderResources(g_weGlowSlot, 1, &g_weGlowSaved);
+    if (g_weGlowSaved) g_weGlowSaved->Release();
+    g_weGlowSaved = 0; g_weGlowSlot = -1;
+}
+// 2.2.0-dev.424: a draw's kind (WeKind): index count, vertex size, the pixel shader's name; 0 = not one
+static unsigned long long WeSigOf(ID3D11DeviceContext* ctx, const DrawCall& d, unsigned* stride)
+{
+    if (d.kind != DK_INDEXED || d.a < 3) return 0;
+    ID3D11Buffer* vb = 0; UINT st = 0, of = 0;
+    ctx->IAGetVertexBuffers(0, 1, &vb, &st, &of);
+    if (vb) vb->Release();
+    *stride = st;
+    // 2.2.0-dev.433: the PS name's hash cached by the shader (PsNameOf walks all the game's shaders: with ~12.8k draws a
+    // frame that was ~7 ms of CPU, the user's FPS held at 60 with the mod on or off (Y); FpsUnlock could not help)
+    static ID3D11PixelShader* cPs[256]; static unsigned long long cH[256]; static LONG cN = -1;
+    if (cN != g_psNameCount) { memset(cPs, 0, sizeof(cPs)); cN = g_psNameCount; }
+    unsigned slot = (unsigned)(((uintptr_t)g_lastPS >> 4) * 2654435761u) >> 24;
+    unsigned long long h;
+    if (g_lastPS && cPs[slot] == g_lastPS) h = cH[slot];
+    else {
+        const char* nm = PsNameOf(g_lastPS);
+        h = 1469598103934665603ull;
+        for (const char* c = nm; *c; ++c) { h ^= (unsigned char)*c; h *= 1099511628211ull; }
+        if (g_lastPS) { cPs[slot] = g_lastPS; cH[slot] = h; }
+    }
+    h ^= (unsigned long long)d.a * 0x9E3779B97F4A7C15ull; h *= 1099511628211ull;
+    h ^= (unsigned long long)st * 0xC2B2AE3D27D4EB4Full; h *= 1099511628211ull;
+    return h ? h : 1;
+}
 static int WeBefore(ID3D11DeviceContext* ctx, const DrawCall& d)
 {
     g_weKey = 0;
     g_weCopyFrom = 0;
+    g_weDrawSig = 0;
     if (!Immediate(ctx)) return WE_DRAW;
+    unsigned sigStride = 0;
+    bool sigWant = g_weOn;   // 2.2.0-dev.433: with the editor closed, only a draw whose index count some kind has
+    // 2.2.0-dev.457: the kinds' index counts as a 4096-bit set, made once a frame: the loop over up to 256 kinds (64 bytes
+    // each) ran on every draw (~12k a frame: ~3M compares; the engine command log: WeBefore ~2 ms a frame); now only a
+    // draw whose count's bit is set looks through them
+    // (2.2.0-dev.471: a 65536-bit set + a hash of the counts, WeKindCnt: up to 4096 kinds)
+    if (!sigWant && g_weKindN) sigWant = WeKindCnt(d.a);
+    if (sigWant) g_weDrawSig = WeSigOf(ctx, d, &sigStride);   // (2.2.0-dev.424)
     // CPU time: every 8th draw timed (x 8 in the log)
     struct Acc { LARGE_INTEGER t; bool on; ~Acc() { if (!on) return; LARGE_INTEGER q; QueryPerformanceCounter(&q); if (g_qpf.QuadPart) g_weStat.cpu += (q.QuadPart - t.QuadPart) * 8000.0 / g_qpf.QuadPart; } } acc;
-    acc.on = (g_weStat.draws & 7) == 0;
+    acc.on = false;   // (2.2.0-dev.154: timed by the hooks' own log, HKT)
     if (acc.on) QueryPerformanceCounter(&acc.t);
     ++g_weStat.draws;
     VsInfo* e = DrawVs(ctx);   // (1.65: asked once a draw)
     if (g_weOn && e && e->vpSlot >= 0 && e->vpSlot <= 13 && e->vpSlot != e->wSlot) WeCamNote(ctx, e);
     if (!e || e->wSlot < 0 || e->wSlot > 13 || e->car || e->wOff < 0) return WE_DRAW;
     ID3D11Buffer* cb = 0;
-    ctx->VSGetConstantBuffers(e->wSlot, 1, &cb);
+    bool tk = TkVsCb(ctx, e->wSlot, &cb);   // 2.2.0-dev.458: the engine's binding, known from its command buffer (no Direct3D call)
+    if (!tk) ctx->VSGetConstantBuffers(e->wSlot, 1, &cb);
     if (!cb) return WE_DRAW;
-    cb->Release();           // (it stays bound)
+    if (!tk) cb->Release();           // (it stays bound)
     ++g_weStat.world;
     CbShadow* s = CbsFind(cb);
     if (!s) { CbsAdd(cb); ++g_weStat.noData; return WE_DRAW; }
     if (!s->cpu || !s->valid || s->pending || (UINT)e->wOff + 64 > s->size) { ++g_weStat.noData; return WE_DRAW; }
+    if (g_bigN && BigCntHas(d.a)) BigMainSeen(ctx, e, d);   // 2.2.0-dev.491: a big shadow caster seen in the picture (sunshadow.inc)
+    if ((g_folN || g_frame - g_folProbeF <= 2) && d.kind == DK_INDEXED) LpFollowDraw(ctx, d, s, e);   // 2.2.0-dev.480 (also with the editor closed; dev.485: + the probe)
+    if (!g_weOn && !g_weLampPick && !g_tplRep.on && !g_bsOn && !g_bsPick && !g_bsMkStage) {   // (2.2.0-dev.409: + lamps by sample)   // 2.2.0-dev.154: the editor closed: only objects that may have an edit
+        if (s->blVer != s->ver || s->blWe != g_weVer || s->blOff != e->wOff) {
+            const float* f = (const float*)(s->cpu + e->wOff);
+            float T[3];   // (its place as WeRead takes it)
+            if (fabsf(f[15] - 1) < 1e-3f && fabsf(f[3]) < 1e-4f && fabsf(f[7]) < 1e-4f && fabsf(f[11]) < 1e-4f) { T[0] = f[12]; T[1] = f[13]; T[2] = f[14]; }
+            else if (fabsf(f[15] - 1) < 1e-3f && fabsf(f[12]) < 1e-4f && fabsf(f[13]) < 1e-4f && fabsf(f[14]) < 1e-4f) { T[0] = f[3]; T[1] = f[7]; T[2] = f[11]; }
+            else { T[0] = f[12]; T[1] = f[13]; T[2] = f[14]; }
+            bool hit = true;   // (an odd place: looked up as before)
+            if (fabsf(T[0]) < 1e6f && fabsf(T[1]) < 1e6f && fabsf(T[2]) < 1e6f) {
+                unsigned b = WeBloomBit((int)floorf(T[0] * 100 + 0.5f), (int)floorf(T[1] * 100 + 0.5f), (int)floorf(T[2] * 100 + 0.5f));
+                hit = (g_weBloom[b >> 5] >> (b & 31)) & 1;
+            }
+            s->blVer = s->ver; s->blWe = g_weVer; s->blOff = e->wOff; s->blHit = hit;
+        }
+        if (!s->blHit) return WE_DRAW;
+    }
     if (s->keyVer != s->ver || s->keyOff != e->wOff) {
         s->key = WeKeyOf((const float*)(s->cpu + e->wOff), &s->lay);
         s->keyVer = s->ver; s->keyOff = e->wOff;
@@ -925,11 +1445,24 @@ static int WeBefore(ID3D11DeviceContext* ctx, const DrawCall& d)
     }
     if (!s->key) return WE_DRAW;
     ++g_weStat.keyed;
+    if (g_bsOn || g_bsMkStage) LpOnDraw(ctx, d, s, e);   // 2.2.0-dev.409: lamps by sample (lampplace.inc)
     g_weKey = s->key; g_weKeyCb = s; g_weKeyVs = e;
     g_weCopyFrom = g_weApply && WeHasCopies(s->key) ? s->key : 0;
     g_weCurMesh = 0;
     bool inSetAsPart = false;
     if (g_weSetN && WeSetHas(s->key, &inSetAsPart) && s->key == g_weSelObj) g_weSelSeen = g_frame;
+    if (g_weOn && s->key == g_weSelObj && Immediate(ctx)) WeDumpPs(ctx, s->key);   // 2.2.0-dev.415
+    if (g_weOn && s->key == g_weSelObj && g_weDrawSig) {   // 2.2.0-dev.424: the selected object's kinds
+        if (g_weSelSigsOf != s->key) { g_weSelSigsOf = s->key; g_weSelSigN = 0; }
+        bool have = false;
+        for (int i = 0; i < g_weSelSigN; ++i) have |= g_weSelSigs[i] == g_weDrawSig;
+        if (!have && g_weSelSigN < 16) {
+            g_weSelSigCnt[g_weSelSigN] = d.a; g_weSelSigStr[g_weSelSigN] = sigStride;
+            strncpy(g_weSelSigPs[g_weSelSigN], PsNameOf(g_lastPS), 39); g_weSelSigPs[g_weSelSigN][39] = 0;
+            for (char* c = g_weSelSigPs[g_weSelSigN]; *c; ++c) if (*c == ' ') *c = '_';
+            g_weSelSigs[g_weSelSigN++] = g_weDrawSig;
+        }
+    }
     WeEdit* ed = g_weApply ? WeFind(s->key) : 0;
     if (ed && ed->hidden && !(g_weOn && g_weShowHidden)) { ++g_weStat.skipped; g_weKey = 0; return WE_SKIP; }
     // its pieces: for a model with edited parts, and for the selected one when its parts are wanted (middle button)
@@ -1021,10 +1554,12 @@ static void WeSplitDraw(ID3D11DeviceContext* ctx, const DrawCall& d)
         bool bound = (pm || (med && WeIsMoved(*med))) && WeBind(ctx, s, e, med, pm);
         g_weKey = key; g_weCurMesh = m; g_weRunFrom = i; g_weRunTo = j; g_weDrawStart = d.b;
         g_weGroupHidden = pe && pe->hidden;
+        g_wePartNow = pe;   // (2.2.0-dev.141: its baked light)
         bool timed = BeforeDraw(ctx, sd);
         if (!SsBeforeGameDraw(ctx, sd)) oDrawIndexed(ctx, cnt, d.b + first, d.base);
         AfterDraw(ctx, sd, timed);
         WeAfterDraw(ctx, sd);
+        g_wePartNow = 0;
         g_weGroupHidden = false;
         if (bound) WeAfter(ctx);
         i = j;
@@ -1067,7 +1602,8 @@ static void WeAfter(ID3D11DeviceContext* ctx)
 }
 
 // ---- pick (ID frame) and the selection mask
-struct WePickEnt { unsigned long long key; int q[3]; unsigned rh; float T[3], X[3][3]; int isl, nIsl; float box[6]; };
+struct WePickEnt { unsigned long long key; int q[3]; unsigned rh; float T[3], X[3][3]; int isl, nIsl; float box[6];
+                   int dKind; UINT dA, dB, dStride; INT dBase; short wSlot, wOff; unsigned char lay; };   // (2.2.0-dev.146: its draw, for a lamp template)
 static WePickEnt* g_wePick;
 static int g_wePickN;
 static unsigned g_wePickFrame;
@@ -1130,9 +1666,9 @@ static bool WeEnsure()
     D3D11_BUFFER_DESC bd = {};
     bd.Usage = D3D11_USAGE_DYNAMIC; bd.BindFlags = D3D11_BIND_CONSTANT_BUFFER; bd.CPUAccessFlags = D3D11_CPU_ACCESS_WRITE;
     bd.ByteWidth = 16;
-    g_dev->CreateBuffer(&bd, 0, &g_weIdCb);
+    NlBuf(__FILE__, __LINE__, &bd, 0, &g_weIdCb);
     bd.ByteWidth = 16 * (3 + 56 * 2);
-    g_dev->CreateBuffer(&bd, 0, &g_weOvCb);
+    NlBuf(__FILE__, __LINE__, &bd, 0, &g_weOvCb);
     D3D11_DEPTH_STENCIL_DESC dd = {};
     dd.DepthEnable = TRUE; dd.DepthWriteMask = D3D11_DEPTH_WRITE_MASK_ZERO; dd.DepthFunc = D3D11_COMPARISON_LESS_EQUAL;
     g_dev->CreateDepthStencilState(&dd, &g_weDsLess);
@@ -1170,7 +1706,7 @@ static bool WeGbuf(ID3D11DeviceContext* ctx, ID3D11RenderTargetView** rtv, ID3D1
     for (int k = 0; k < 4; ++k) if (rtv[k]) { ID3D11Resource* r = 0; rtv[k]->GetResource(&r); if (r == nres) gb = true; if (!r0) r0 = r; if (r) r->Release(); ++nrt; }
     if (!gb && !nres && nrt >= 3 && r0 && g_bbW) {   // the game's G-buffer not seen by our sun pass (effects off): 3+ targets, full size
         D3D11_RESOURCE_DIMENSION dim; r0->GetType(&dim);
-        if (dim == D3D11_RESOURCE_DIMENSION_TEXTURE2D) { D3D11_TEXTURE2D_DESC td; ((ID3D11Texture2D*)r0)->GetDesc(&td); gb = td.Width + 8 >= g_bbW; nres = r0; }
+        if (dim == D3D11_RESOURCE_DIMENSION_TEXTURE2D) { D3D11_TEXTURE2D_DESC td; ((ID3D11Texture2D*)r0)->GetDesc(&td); gb = td.Width + 8 >= MainW(); nres = r0; }
     }
     if (gb && *dsv && nres) { D3D11_TEXTURE2D_DESC nd; ((ID3D11Texture2D*)nres)->GetDesc(&nd); *w = nd.Width; *h = nd.Height; }
     if (!gb || !*dsv) {
@@ -1185,7 +1721,7 @@ static bool WeGbuf(ID3D11DeviceContext* ctx, ID3D11RenderTargetView** rtv, ID3D1
 static void WeReplayInto(ID3D11DeviceContext* ctx, const DrawCall& d, ID3D11RenderTargetView* to, ID3D11DepthStencilView* dsv,
                          ID3D11PixelShader* ps, ID3D11DepthStencilState* ds, ID3D11BlendState* bl)
 {
-    ctx->OMSetRenderTargets(1, &to, dsv);
+    OmSet(ctx, 1, &to, dsv);
     ctx->OMSetDepthStencilState(ds, 0);
     ctx->OMSetBlendState(bl, 0, 0xffffffff);
     oPSSetShader(ctx, ps, 0, 0);
@@ -1197,7 +1733,10 @@ static void WeAfterDraw(ID3D11DeviceContext* ctx, const DrawCall& d)
 {
     unsigned long long key = g_weKey;
     g_weKey = 0;
-    if (!key || !g_weOn) return;
+    // 2.2.0-dev.148: a new template's object: its mesh read (its pieces)
+    if (g_tplRep.on && !g_tplRep.mesh && key && d.kind == DK_INDEXED && d.a == g_tplRep.a && d.b == g_tplRep.b && d.base == g_tplRep.base)
+        g_tplRep.mesh = WeMeshOf(ctx, d, true);
+    if (!key || !(g_weOn || g_weLampPick || g_bsPick)) return;   // (2.2.0-dev.409: + lampplace.inc's pick)
     WeMesh* ms = g_weCurMesh;
     g_weCurMesh = 0;
     const WeEdit* ed = g_weShowHidden ? WeFind(key) : 0;
@@ -1229,7 +1768,15 @@ static void WeAfterDraw(ID3D11DeviceContext* ctx, const DrawCall& d)
             memset(&base, 0, sizeof(base));
             base.key = key; base.isl = -1;
             unsigned char lay;
-            if (g_weKeyCb && g_weKeyVs && WeRead((const float*)(g_weKeyCb->cpu + g_weKeyVs->wOff), &lay, base.X, base.T)) WeTag(base.X, base.T, base.q, &base.rh);
+            if (g_weKeyCb && g_weKeyVs && WeRead((const float*)(g_weKeyCb->cpu + g_weKeyVs->wOff), &lay, base.X, base.T)) {
+                WeTag(base.X, base.T, base.q, &base.rh);
+                base.lay = lay; base.wSlot = (short)g_weKeyVs->wSlot; base.wOff = (short)g_weKeyVs->wOff;
+                base.dKind = d.kind; base.dA = d.a; base.dB = d.b; base.dBase = d.base;
+                ID3D11Buffer* vb = 0; UINT stride = 0, vo = 0;
+                ctx->IAGetVertexBuffers(0, 1, &vb, &stride, &vo);
+                if (vb) vb->Release();
+                base.dStride = stride;
+            }
             int from = ms ? g_weRunFrom : 0, to = ms ? g_weRunTo : 1;
             for (int r = from; r < to && g_wePickN < 16000; ++r) {   // the whole draw, or each run of its pieces
                 WePickEnt& pe = g_wePick[g_wePickN++];
@@ -1274,7 +1821,7 @@ static void WeAfterDraw(ID3D11DeviceContext* ctx, const DrawCall& d)
         ctx->PSSetConstantBuffers(13, 1, &sCb);
         ctx->OMSetDepthStencilState(sDs, sRef);
         ctx->OMSetBlendState(sBl, bf, bm);
-        ctx->OMSetRenderTargets(4, rtv, dsv);
+        OmSet(ctx, 4, rtv, dsv);
         IUnknown* rel[] = { sPs, sCb, sDs, sBl };
         for (int k = 0; k < 4; ++k) if (rel[k]) rel[k]->Release();
     }
@@ -1294,6 +1841,74 @@ static unsigned g_wePickCount;
 static float g_weDragP0[3];
 static float g_weDragItemOff0[64][3], g_weDragItemYaw0[64], g_weDragItemP0[64][3];   // each one at the grab
 static bool g_wePickAdd;             // this pick adds to / removes from the set (Ctrl)
+// 2.2.0-dev.148: the user: a template from a bridge's lamp head did not go on to its other heads (all one mesh, one
+// object: one lamp an object). Its mesh is read into pieces (as Ctrl+J's middle button); the piece the template's
+// first lamp is on (its box nearest, within 1.5 m) and every other piece of the same size (2 cm / 3 %) and the same
+// number of triangles' worth of box: the lamps go on each, moved by the difference of the box centres
+static void TplRepAsk(int slot)
+{
+    g_tplRep = {};
+    g_tplRep.on = true; g_tplRep.slot = slot; g_tplRep.at = g_frame;
+    g_tplRep.a = g_tpl[slot].indexCount; g_tplRep.b = g_tpl[slot].startIndex; g_tplRep.base = g_tpl[slot].baseVertex;
+}
+static void TplRepTick()
+{
+    if (!g_tplRep.on) return;
+    WeMesh* m = (WeMesh*)g_tplRep.mesh;
+    if (!m || m->state == 1 || m->state == 2) {
+        if (g_frame - g_tplRep.at > 600) { g_tplRep.on = false; Log("lamp templates: the object's mesh not read in time: its other pieces not found"); }
+        return;
+    }
+    g_tplRep.on = false;
+    Template& T = g_tpl[g_tplRep.slot];
+    if (m->state != 3 || !m->nIsl) { Log("lamp templates: the object's mesh could not be split: one lamp set an object"); return; }
+    const float* L0 = T.b[0].local;
+    int ref = -1; float bd = 1.5f * 1.5f;
+    for (int i = 0; i < m->nIsl; ++i) {
+        const float* b = m->box + i * 6;
+        float d2 = 0;
+        for (int j = 0; j < 3; ++j) { float e = L0[j] < b[j] ? b[j] - L0[j] : L0[j] > b[3 + j] ? L0[j] - b[3 + j] : 0; d2 += e * e; }
+        if (d2 < bd) { bd = d2; ref = i; }
+    }
+    if (ref < 0) { Log("lamp templates: no piece of the object near its lamp (%d pieces): one lamp set an object", m->nIsl); return; }
+    const float* rb = m->box + ref * 6;
+    float rc[3], rd[3];
+    for (int j = 0; j < 3; ++j) { rc[j] = (rb[j] + rb[3 + j]) * 0.5f; rd[j] = rb[3 + j] - rb[j]; }
+    int n = 0, more = 0, turned = 0;
+    T.rep[n][0] = T.rep[n][1] = T.rep[n][2] = 0; ++n;
+    for (int i = 0; i < m->nIsl; ++i) {
+        if (i == ref) continue;
+        const float* b = m->box + i * 6;
+        bool same = true, sw = true;
+        for (int j = 0; j < 3; ++j) {
+            float d = b[3 + j] - b[j], tol = fmaxf(0.02f, rd[j] * 0.03f);
+            if (fabsf(d - rd[j]) > tol) same = false;
+            int js = j == 0 ? 2 : j == 2 ? 0 : 1;
+            float ds = b[3 + js] - b[js];
+            if (fabsf(ds - rd[j]) > tol) sw = false;
+        }
+        if (!same) { if (sw) ++turned; continue; }
+        if (n >= 32) { ++more; continue; }
+        for (int j = 0; j < 3; ++j) T.rep[n][j] = (b[j] + b[3 + j]) * 0.5f - rc[j];
+        ++n;
+    }
+    T.nrep = n;
+    TplSave();
+    sprintf(g_lampMsg, "template %s: the same piece %d times in the object: lamps on each%s", T.name, n, more ? " (32 at most)" : "");
+    Log("lamp templates: %s: its piece %d of %d (%.2f x %.2f x %.2f): %d alike in the object (%d more over 32, %d turned 90 deg: not used)",
+        T.name, ref + 1, m->nIsl, rd[0], rd[1], rd[2], n, more, turned);
+    // the lamps already placed from it are kept; the objects seen again get the rest
+}
+
+// 2.2.0-dev.147: the lamp editor's pick of the object under the cross (Shift+H on an untied lamp)
+static bool WeLampPickStart()
+{
+    if (g_wePickReq || g_weOn) { if (g_weOn) strcpy(g_lampMsg, "template: close Ctrl+J first"); return false; }
+    g_weLampPick = true;
+    g_wePickReq = 1;
+    g_wePickAdd = false; g_wePickPart = false; g_wePartWant = false; g_wePendModel = 0; g_weRepickAt = 0;
+    return true;
+}
 static void WeSelPivot(float* P)
 {
     const WeEdit* e = WeFind(g_weSel);
@@ -1341,12 +1956,14 @@ static void WeToggle()
 {
     g_weOn = !g_weOn;
     // the effects off while editing (the game runs faster), back as they were after
-    if (g_weOn) { g_weWasEnabled = g_enabled; g_enabled = false; g_camKnown = false; }
-    else g_enabled = g_weWasEnabled;
+    // (2.2.0-dev.423: WeKeepFx 710 = 1: the mod's on / off left as it is: the effects stay on while editing)
+    static bool touched;
+    if (g_weOn) { touched = g_p[710].v < 0.5f; if (touched) { g_weWasEnabled = g_userOn; g_userOn = false; g_enabled = false; } g_camKnown = false; }   // (dev.332: g_userOn, FxRefresh)
+    else if (touched) { g_userOn = g_weWasEnabled; g_enabled = g_userOn; touched = false; }
     if (g_weOn && g_viewR == 24) g_view = 0;   // the lamp editor takes the same mouse
     g_weDrag = g_weHover = 0;
     if (!g_weOn) { WeSelClear(); g_wePartWant = false; g_wePickReq = 0; }
-    WeMsg(g_weOn ? "WORLD EDITOR (effects off, Y: on): cross on an object, LMB (Ctrl+LMB / Ctrl+MMB: add more)" : "world editor closed (%d edits kept)", g_weN);
+    WeMsg(g_weOn ? (g_p[710].v > 0.5f ? "WORLD EDITOR (effects kept on): cross on an object, LMB (Ctrl+LMB / Ctrl+MMB: add more)" : "WORLD EDITOR (effects off, Y: on): cross on an object, LMB (Ctrl+LMB / Ctrl+MMB: add more)") : "world editor closed (%d edits kept)", g_weN);
 }
 
 // one action on every one in the set (op 0 hide / show, 1 reset, 2 scale by f, 3 turn by dy deg): turning and scaling
@@ -1368,7 +1985,7 @@ static void WeSetApply(int op, float f, float dy, bool hideAll)
         WeEdit* e = WeEditSel();
         if (!e) { WeMsg("world editor: too many edits"); break; }
         if (op == 0) e->hidden = hideAll;
-        if (op == 1) { e->hidden = 0; e->off[0] = e->off[1] = e->off[2] = 0; e->yaw = 0; e->scale = 1; }
+        if (op == 1) { e->hidden = 0; e->off[0] = e->off[1] = e->off[2] = 0; e->yaw = 0; e->scale = 1; e->dim = 0; }
         if (op == 2) {
             e->scale *= f;
             if (fabsf(e->scale - 1) < 1e-3f) e->scale = 1;
@@ -1422,6 +2039,32 @@ static bool WeKeys(bool shift, bool ctrl)
         }
         if (Pressed('Z', false)) { WeUndoStep(false); changed = true; }
         if (Pressed('Y', false)) { WeUndoStep(true); changed = true; }
+        // 2.2.0-dev.424: Ctrl+, Ctrl+.: the baked light of every object drawn like the selected one (all its draws' kinds)
+        bool kd = Pressed(VK_OEM_COMMA, false), ku = Pressed(VK_OEM_PERIOD, false);
+        if ((kd || ku) && g_weSetN) {
+            if (g_weSelSigsOf != g_weSelObj || !g_weSelSigN) { WeMsg("world editor: its model not seen drawn yet - look at it a moment, then Ctrl+, again"); return true; }
+            int now = 0;
+            for (int i = 0; i < g_weSelSigN; ++i) {
+                WeKind* K = WeKindFind(g_weSelSigs[i]);
+                if (!K && kd && g_weKindN < kWeKinds) {
+                    ++g_weKindVer;
+                    K = &g_weKind[g_weKindN++]; memset(K, 0, sizeof(*K));
+                    K->sig = g_weSelSigs[i]; K->cnt = g_weSelSigCnt[i]; K->stride = g_weSelSigStr[i];
+                    strcpy(K->ps, g_weSelSigPs[i]);
+                }
+                if (!K) continue;
+                int dm = K->dim + (kd ? 1 : -1);
+                K->dim = (unsigned char)(dm < 0 ? 0 : dm > 4 ? 4 : dm);
+                now = K->dim;
+            }
+            for (int i = 0; i < g_weKindN; ++i) if (!g_weKind[i].dim) { g_weKind[i] = g_weKind[--g_weKindN]; --i; ++g_weKindVer; }
+            if (!now && kd && g_weKindN >= kWeKinds) { WeMsg("world editor: the model list is full (%d models)", kWeKinds); return true; }
+            WeSave();
+            Log("world editor: model kinds' baked light %d%% for %016llx: %d kinds, %d in all", 100 - now * 25, g_weSelObj, g_weSelSigN, g_weKindN);
+            WeMsg("world editor: baked light %d%% on EVERY object of this model (%d draw kind%s)%s; its own , . wins", 100 - now * 25, g_weSelSigN, g_weSelSigN == 1 ? "" : "s",
+                  g_weSelIsPart ? " - a piece cannot be told apart here: the whole model" : "");
+            return true;
+        }
         return changed;
     }
     if (Pressed(VK_INSERT, false)) {
@@ -1439,6 +2082,51 @@ static bool WeKeys(bool shift, bool ctrl)
     bool del = Pressed(VK_DELETE, false), back = Pressed(VK_BACK, false);
     bool plus = Pressed(VK_OEM_PLUS, true) || Pressed(VK_ADD, true), minus = Pressed(VK_OEM_MINUS, true) || Pressed(VK_SUBTRACT, true);
     bool tl = Pressed(VK_OEM_4, true), tr = Pressed(VK_OEM_6, true);   // [ ]
+    bool cm = Pressed(VK_OEM_COMMA, false), pd = Pressed(VK_OEM_PERIOD, false);
+    bool bd = cm && !shift, bu = pd && !shift;   // 2.2.0-dev.41: , . its baked light -/+ 25% (Ctrl+: its model's, above)
+    bool gd = cm && shift, gu = pd && shift;   // 2.2.0-dev.418 (was ; ' in dev.417: ' is the free camera's): Shift+, Shift+. its glow cut + / - 0.1 (Shift+, less glow)
+    if (gd || gu) {
+        WeSelItem keep;
+        WeSelGet(keep);
+        ++g_weGrp;
+        int now = 0;
+        for (int i = 0; i < g_weSetN; ++i) {
+            WeSelPut(g_weSet[i]);
+            WePush(g_weSel, "glow cut");
+            WeEdit* e = WeEditSel();
+            if (!e) { WeMsg("world editor: too many edits"); break; }
+            int g = e->glow + (gd ? 1 : -1);
+            e->glow = (unsigned char)(g < 0 ? 0 : g > 9 ? 9 : g);
+            now = e->glow;
+            WeIndex();
+        }
+        WeSelPut(keep);
+        WeTidy();
+        WeMsg("world editor: its glow cut %.1f (%s; Shift+, less glow, Shift+. more)%s%s", now * 0.1f, now ? "the glow mask's weak parts off" : "as the game",
+              g_weSetN > 1 ? " (all selected)" : "", g_weSelIsPart ? " (this piece only)" : "");
+        return true;
+    }
+    if (bd || bu) {
+        WeSelItem keep;
+        WeSelGet(keep);
+        ++g_weGrp;
+        int now = 0;
+        for (int i = 0; i < g_weSetN; ++i) {
+            WeSelPut(g_weSet[i]);
+            WePush(g_weSel, "baked light");
+            WeEdit* e = WeEditSel();
+            if (!e) { WeMsg("world editor: too many edits"); break; }
+            int dm = e->dim + (bd ? 1 : -1);
+            e->dim = (unsigned char)(dm < 0 ? 0 : dm > 4 ? 4 : dm);
+            now = e->dim;
+            WeIndex();
+        }
+        WeSelPut(keep);
+        WeTidy();
+        WeMsg("world editor: its baked light %d%% (windows kept)%s%s", 100 - now * 25, g_weSetN > 1 ? " (all selected)" : "",
+              g_weSelIsPart ? " (this piece only)" : "");
+        return true;
+    }
     if (!del && !back && !plus && !minus && !tl && !tr) return changed;
     float f = plus ? (shift ? 1.01f : 1.05f) : minus ? 1 / (shift ? 1.01f : 1.05f) : 1;
     float dy = (tr ? 1 : tl ? -1 : 0) * (shift ? 1.0f : 15.0f);
@@ -1580,10 +2268,11 @@ static void WeUpdate(bool active)
 // at Present: the pick's steps; the stats; the buffers let go
 static void WeFrame()
 {
-    bool live = g_weOn || (g_weN && g_weApply);
+    bool live = g_weOn || g_weLampPick || g_tplRep.on || g_bsOn || g_bsPick || g_bsMkStage || ((g_weN || g_weKindN) && g_weApply);   // (2.2.0-dev.424: + model kinds)   // (2.2.0-dev.409: + lamps by sample)   // (2.2.0-dev.147: the lamp editor's pick; dev.148: a template's mesh read)
     // (our sun shadows know their objects by the copies too; 1.65: the rain map's and the lamp faces' replays are recorded
     // with the copies, at night too)
-    bool copy = live || (g_enabled && ((g_p[P_SS].v > 0.5f && !g_ssNight) || g_p[P_SSR + 1].v > 0 || (g_lampUse > 0 && g_p[P_LAMP_SHADOW_MAPS].v > 0.5f) || g_p[261].v > 0.5f));   // (1.97g: the grass's view)
+    bool copy = live || (g_enabled && ((g_p[P_SS].v > 0.5f && !g_ssNight) || g_p[P_SSR + 1].v > 0 || (g_lampUse > 0 && g_p[P_LAMP_SHADOW_MAPS].v > 0.5f) || (g_lampUse > 0 && g_p[456].v > 0.5f && g_mapCount) || g_p[261].v > 0.5f
+                                     || g_p[444].v < 0.999f || g_p[450].v < 0.999f));   // (2.2.0-dev.52: the baked lamps / road light dimmed: always (before: off with no lamps near, the game's baked light back in full)   // (1.97g: the grass's view)
     if (copy != g_cbsCopy) {
         g_cbsCopy = copy;
         for (int k = 0; k < kCbsSlots; ++k) { g_cbs[k].valid = false; g_cbs[k].keyOff = -1; }
@@ -1592,7 +2281,16 @@ static void WeFrame()
     g_cbsOn = live;
     static DWORD nextPurge, nextStat;
     DWORD now = GetTickCount();
-    if ((LONG)(now - nextPurge) >= 0) { nextPurge = now + 10000; CbsPurge(!copy); }
+    {   // 2.2.0-dev.53: read-backs
+        ID3D11DeviceContext* rc = g_immCtx;
+        if (rc) CbsRbTick(rc);
+    }
+    if ((LONG)(now - nextPurge) >= 0) {
+        nextPurge = now + 10000;
+        for (int i = 0; i < g_cbsRbN; ++i) if (g_cbsRb[i]->rb) { g_cbsRb[i]->rb->Release(); g_cbsRb[i]->rb = 0; }   // (the table is built again)
+        g_cbsRbN = 0;
+        CbsPurge(!copy);
+    }
     static unsigned statFrame;
     if (live && (LONG)(now - nextStat) >= 0) {
         if (nextStat && g_weStat.draws && g_frame > statFrame) {
@@ -1613,7 +2311,12 @@ static void WeFrame()
         ID3D11DeviceContext* mc = 0;
         g_dev->GetImmediateContext(&mc);
         if (mc) { WeMeshWork(mc); mc->Release(); }
+    } else if (g_dev && (g_tplRep.on || g_bsOn || g_bsMkStage)) {   // (2.2.0-dev.148; dev.409: + lamps by sample)
+        ID3D11DeviceContext* mc = 0;
+        g_dev->GetImmediateContext(&mc);
+        if (mc) { WeMeshWork(mc); mc->Release(); }
     }
+    TplRepTick();
     if (g_weRepickAt && g_frame >= g_weRepickAt && !g_wePickReq) { g_weRepickAt = 0; g_wePickReq = 1; g_wePickPart = true; }
     if (!g_wePickReq || !g_dev) return;
     if (g_wePickReq == 1) {
@@ -1629,17 +2332,40 @@ static void WeFrame()
         if (g_wePickN && g_weId.t) {
             D3D11_TEXTURE2D_DESC td;
             g_weId.t->GetDesc(&td);
-            D3D11_BOX box = { td.Width / 2, td.Height / 2, 0, td.Width / 2 + 1, td.Height / 2 + 1, 1 };
+            UINT px = td.Width / 2, py = td.Height / 2;
+            if ((g_weLampPick || g_bsPick) && g_mouseU >= 0 && g_mouseU < 1 && g_mouseV >= 0 && g_mouseV < 1) {   // (2.2.0-dev.147: the lamp editor: under the pointer)
+                px = (UINT)(g_mouseU * td.Width); py = (UINT)(g_mouseV * td.Height);
+            }
+            D3D11_BOX box = { px, py, 0, px + 1, py + 1, 1 };
             ctx->CopySubresourceRegion(g_weIdStage, 0, 0, 0, 0, g_weId.t, 0, &box);
             g_wePickReq = 3;
             g_wePickFrame = g_frame;
-        } else { g_wePickReq = 0; WeMsg("world editor: no objects of their own drawn now (the baked city cannot be picked)"); }
+        } else {
+            g_wePickReq = 0; WeMsg("world editor: no objects of their own drawn now (the baked city cannot be picked)");
+            if (g_weLampPick) { g_weLampPick = false; strcpy(g_lampMsg, "template: no objects of their own drawn now (the baked city cannot be used)"); }
+            if (g_bsPick) { g_bsPick = false; LpPicked(0); }   // (2.2.0-dev.409)
+        }
     } else if (g_wePickReq == 3 && g_frame > g_wePickFrame + 1) {
         D3D11_MAPPED_SUBRESOURCE m;
         if (SUCCEEDED(ctx->Map(g_weIdStage, 0, D3D11_MAP_READ, 0, &m))) {
             int id = (int)(*(const float*)m.pData + 0.5f);
             ctx->Unmap(g_weIdStage, 0);
-            if (id < 1 || id > g_wePickN) { if (!g_wePickAdd) WeSelClear(); WeMsg("world editor: nothing of its own at the cross (the baked city or the sky; %d objects drawn)", g_wePickN); Log("world editor: pick: %s (id %d)", g_lampMsg, id); }
+            if (g_bsPick) { g_bsPick = false; LpPicked(id >= 1 && id <= g_wePickN ? &g_wePick[id - 1] : 0); }   // 2.2.0-dev.409: lampplace.inc's sample
+            else if (g_weLampPick) {   // 2.2.0-dev.147: the lamp editor's: a template of it (the world editor's selection left alone)
+                g_weLampPick = false;
+                const WePickEnt* pe = id >= 1 && id <= g_wePickN ? &g_wePick[id - 1] : 0;
+                if (!pe) strcpy(g_lampMsg, "template: nothing of its own under the pointer (the baked city cannot be used)");
+                else if (!pe->lay) strcpy(g_lampMsg, "template: the object under the pointer has no matrix of its own");
+                else {
+                    TplWeSrc& W = g_tplWe;
+                    W.ok = true; W.kind = pe->dKind; W.a = pe->dA; W.b = pe->dB; W.base = pe->dBase; W.stride = pe->dStride;
+                    W.slot = pe->wSlot; W.off = pe->wOff; W.lay = pe->lay;
+                    memcpy(W.T, pe->T, 12); memcpy(W.X, pe->X, 36);
+                    TplMakeWe();
+                }
+                Log("lamp templates: the lamp editor's pick: %s", g_lampMsg);
+            }
+            else if (id < 1 || id > g_wePickN) { if (!g_wePickAdd) WeSelClear(); WeMsg("world editor: nothing of its own at the cross (the baked city or the sky; %d objects drawn)", g_wePickN); Log("world editor: pick: %s (id %d)", g_lampMsg, id); }
             else {
                 const WePickEnt& pe = g_wePick[id - 1];
                 WeSelItem before;
@@ -1684,6 +2410,12 @@ static void WeFrame()
                 }
                 if (!settled) WeSelPut(before);   // (the set as it was until the pieces are read)
                 else {
+                    if (pe.lay) {   // 2.2.0-dev.146: for a lamp template (the lamp editor's Shift+H)
+                        TplWeSrc& W = g_tplWe;
+                        W.ok = true; W.kind = pe.dKind; W.a = pe.dA; W.b = pe.dB; W.base = pe.dBase; W.stride = pe.dStride;
+                        W.slot = pe.wSlot; W.off = pe.wOff; W.lay = pe.lay;
+                        memcpy(W.T, pe.T, 12); memcpy(W.X, pe.X, 36);
+                    }
                     WeSelItem it;
                     WeSelGet(it);
                     int at = -1;
@@ -1793,7 +2525,7 @@ static void WeOverlay(IDXGISwapChain* sc, ID3D11DeviceContext* ctx)
     ID3D11Buffer* sVcb = 0; ctx->VSGetConstantBuffers(13, 1, &sVcb);
     ID3D11Buffer* sPcb = 0; ctx->PSGetConstantBuffers(13, 1, &sPcb);
     D3D11_VIEWPORT vp = { 0, 0, W, H, 0, 1 };
-    ctx->OMSetRenderTargets(1, &g_bbRtv, 0);
+    OmSet(ctx, 1, &g_bbRtv, 0);
     ctx->RSSetViewports(1, &vp);
     ctx->VSSetShader(g_vsText, 0, 0);
     oPSSetShader(ctx, g_wePsOverlay, 0, 0);
@@ -1808,7 +2540,7 @@ static void WeOverlay(IDXGISwapChain* sc, ID3D11DeviceContext* ctx)
     ctx->PSSetConstantBuffers(13, 1, &g_weOvCb);
     oDraw(ctx, 4, 0);
     // restore
-    ctx->OMSetRenderTargets(1, &sRtv, sDsv);
+    OmSet(ctx, 1, &sRtv, sDsv);
     ctx->RSSetViewports(nVp, sVp);
     ctx->VSSetShader(sVs, 0, 0);
     oPSSetShader(ctx, sPs, 0, 0);

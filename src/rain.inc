@@ -56,8 +56,78 @@ static unsigned g_playerReads, g_playerCands, g_playerRejects;   // (the log, no
 static float g_playerPickD;
 static float g_playerMat[16];
 static unsigned g_playerSeen;
-static float g_playerMatOld[16];   // 1.59: the one before (its motion: the player's car where it is now, a frame ago)
+static float g_playerMatOld[16];
+// 2.2.0-dev.110: the knockable map lamps whose post (its object, else under the lamp) is inside the player's car (its box
+// 2.1 x 4.8 m + 0.6 m round, up to 3 m above it): touched now (GlKnockStep then puts it out when the game drops its light)
+// 2.2.0-dev.344: the car's shape for the knocks: half width 1.05, half length 2.3 (was 2.4 + 0.25 at the nose: the user,
+// dev.343's debug view: the box well ahead of the Porsche's nose, a post there out), corners rounded (0.5 m + the
+// margin), m round it (0.05 into the post, 0.6 touch). lx / lz: the post off the car's middle along its side / forward
+static const float kCarHX = 1.05f, kCarHZ = 2.3f, kCarRound = 0.5f;
+static bool InCarShape(float lx, float lz, float m)
+{
+    float hx = kCarHX + m, hz = kCarHZ + m, r = kCarRound + m;
+    if (lx >= hx || lz >= hz) return false;
+    float dx = lx - (hx - r), dz = lz - (hz - r);
+    return dx <= 0 || dz <= 0 || dx * dx + dz * dz < r * r;
+}
+static void GlCarHitTick()
+{
+    if (!g_playerSeen || g_frame + 1 - g_playerSeen > 2) return;
+    const float* m = g_playerMat;
+    float ax[3][3];
+    for (int r = 0; r < 3; ++r) {
+        float l = sqrtf(m[r * 4] * m[r * 4] + m[r * 4 + 1] * m[r * 4 + 1] + m[r * 4 + 2] * m[r * 4 + 2]);
+        for (int j = 0; j < 3; ++j) ax[r][j] = l > 1e-5f ? m[r * 4 + j] / l : (r == j ? 1.0f : 0.0f);
+    }
+    const float* c = m + 12;
+    memcpy(g_carNow, c, 12); g_carNowFrame = g_frame + 1;   // (2.2.0-dev.147)
+    for (int i = 0; i < g_mapCount; ++i) {
+        MapLamp& L = g_map[i];
+        bool can = GlCanKnock(L), deepOk = L.hasObj && L.breakable != 2;   // (2.2.0-dev.147: tied ones always)
+        if (!can && !deepOk) continue;
+        const float* q = L.hasObj ? L.obj : L.p;
+        float d[3] = { q[0] - c[0], 0, q[2] - c[2] };
+        if (d[0] * d[0] + d[2] * d[2] > 36) continue;
+        if (L.p[1] < c[1] - 1.5f || (L.hasObj ? L.obj[1] : L.p[1] - 6) > c[1] + 3) continue;   // (its post at the car's height)
+        float lx = fabsf(d[0] * ax[0][0] + d[2] * ax[0][2]), lz = fabsf(d[0] * ax[2][0] + d[2] * ax[2][2]);
+        if (can && InCarShape(lx, lz, 0.6f)) {   // (dev.344: the rounded shape, was the box 1.65 x 3.0)
+            if (!L.glCarHit || g_frame + 1 - L.glCarHit > 120) Log("lamps: the car touched lamp %d's post", i + 1);
+            L.glCarHit = g_frame + 1;
+        }
+        // 2.2.0-dev.147: its own post (the object it is tied to) inside the car's box + 0.25 m: hit, out at once
+        // (2.2.0-dev.342: + 0.05 m at the sides, was 0.25: the user, lamps out driving up close, not hit; dev.341's log:
+        // "went into" at 1.08 .. 1.29 m off its middle; the nose/tail keep 0.25: a frame's travel at speed)
+        if (deepOk && InCarShape(lx, lz, 0.05f) && L.obj[1] > c[1] - 2.5f && L.obj[1] < c[1] + 1.5f) {
+            if (!L.glCarDeep) Log("lamps: the car went into lamp %d's post (%.2f %.2f m off its middle)", i + 1, lx, lz);
+            L.glCarDeep = g_frame + 1;
+        }
+    }
+}   // 1.59: the one before (its motion: the player's car where it is now, a frame ago)
 static unsigned g_playerSeenOld;
+
+// 2.2.0-dev.300: is a car draw's matrix (w: 16 floats, row 3 its place) on the player's own car? Its place inside the
+// player's car (carried on to now at its speed) + 0.3 m. A modded car (the user's Porsche) can draw some parts with
+// the traffic's shader (damage, no bones): carlights.inc took them for a traffic car on top of the player's.
+static bool CarOnPlayer(const float* w)
+{
+    if (!g_playerSeen || g_frame + 1 - g_playerSeen > 30) return false;
+    const float* m = g_playerMat;
+    float p[3] = { m[12], m[13], m[14] };
+    unsigned gap = g_playerSeen - g_playerSeenOld;
+    if (g_playerSeenOld && gap >= 1 && gap <= 4) {
+        float ahead = (float)(g_frame + 1 - g_playerSeen);
+        for (int j = 0; j < 3; ++j) {
+            float v = (m[12 + j] - g_playerMatOld[12 + j]) / gap;
+            if (fabsf(v) < 3.0f) p[j] += v * ahead;
+        }
+    }
+    float d[3] = { w[12] - p[0], w[13] - p[1], w[14] - p[2] };
+    float lx = 0, lz = 0, xl = 0, zl = 0;
+    for (int j = 0; j < 3; ++j) { lx += d[j] * m[j]; lz += d[j] * m[8 + j]; xl += m[j] * m[j]; zl += m[8 + j] * m[8 + j]; }
+    if (xl < 1e-6f || zl < 1e-6f) return false;
+    lx = fabsf(lx) / sqrtf(xl); lz = fabsf(lz) / sqrtf(zl);
+    return lx < 1.3f && lz < 2.8f && fabsf(d[1]) < 2.0f;
+}
 
 // moving the map with the camera: the old one copied over, shifted (depth: a copy cannot shift, a pass can)
 static const char* kRainShiftSrc = R"HLSL(
@@ -86,7 +156,7 @@ static bool RainEnsure()
         dv.Format = DXGI_FORMAT_D32_FLOAT; dv.ViewDimension = D3D11_DSV_DIMENSION_TEXTURE2D;
         D3D11_SHADER_RESOURCE_VIEW_DESC sv = {};
         sv.Format = DXGI_FORMAT_R32_FLOAT; sv.ViewDimension = D3D11_SRV_DIMENSION_TEXTURE2D; sv.Texture2D.MipLevels = 1;
-        if (FAILED(g_dev->CreateTexture2D(&d, 0, &g_rainTex[k])) || FAILED(g_dev->CreateDepthStencilView(g_rainTex[k], &dv, &g_rainDsv[k])) ||
+        if (FAILED(NlTex2D(__FILE__, __LINE__, &d, 0, &g_rainTex[k])) || FAILED(g_dev->CreateDepthStencilView(g_rainTex[k], &dv, &g_rainDsv[k])) ||
             FAILED(g_dev->CreateShaderResourceView(g_rainTex[k], &sv, &g_rainSrv[k]))) { failed = true; Log("rain map: textures failed"); return false; }
     }
     D3D11_RASTERIZER_DESC rd = {};
@@ -106,9 +176,9 @@ static bool RainEnsure()
     }
     D3D11_BUFFER_DESC bd = {};
     bd.ByteWidth = 16; bd.Usage = D3D11_USAGE_DYNAMIC; bd.BindFlags = D3D11_BIND_CONSTANT_BUFFER; bd.CPUAccessFlags = D3D11_CPU_ACCESS_WRITE;
-    g_dev->CreateBuffer(&bd, 0, &g_rainShiftCb);
-    bd.ByteWidth = 912;   // (1.47: + RN3; 1.49: + RN4; 1.59: + RP: the player's car a frame ago; 2.1.0: + RN5)
-    if (!g_rainCb) g_dev->CreateBuffer(&bd, 0, &g_rainCb);   // (1.98c: may be made already: RainFrame)
+    NlBuf(__FILE__, __LINE__, &bd, 0, &g_rainShiftCb);
+    bd.ByteWidth = 928;   // (1.47: + RN3; 1.49: + RN4; 1.59: + RP: the player's car a frame ago; 2.1.0: + RN5)
+    if (!g_rainCb) NlBuf(__FILE__, __LINE__, &bd, 0, &g_rainCb);   // (1.98c: may be made already: RainFrame)
     Log("rain map: %d^2, %.0f m around the camera (kept: whatever the sun cascade ever had)", kRainRes, kRainHalf * 2);
     return true;
 }
@@ -139,7 +209,7 @@ static ID3D11Buffer* RainCbFor(ID3D11DeviceContext* ctx, int off, bool fresh)
     D3D11_BUFFER_DESC bd = {};
     bd.ByteWidth = 1024; bd.Usage = D3D11_USAGE_DEFAULT; bd.BindFlags = D3D11_BIND_CONSTANT_BUFFER;
     ID3D11Buffer* b = 0;
-    if (FAILED(g_dev->CreateBuffer(&bd, 0, &b))) return 0;
+    if (FAILED(NlBuf(__FILE__, __LINE__, &bd, 0, &b))) return 0;
     g_rainCbs[g_rainCbN].b = b; g_rainCbs[g_rainCbN].off = off;
     ++g_rainCbN;
     return RainCbFor(ctx, off, true);
@@ -166,7 +236,7 @@ static void RainShift(ID3D11DeviceContext* ctx, const float* nc)
         ID3D11RenderTargetView* sRtv = 0; ID3D11DepthStencilView* sDsv = 0; ctx->OMGetRenderTargets(1, &sRtv, &sDsv);
         D3D11_VIEWPORT sVp; UINT nv = 1; ctx->RSGetViewports(&nv, &sVp);
         // shift
-        ctx->OMSetRenderTargets(0, 0, g_rainDsv[nb]);
+        OmSet(ctx, 0, 0, g_rainDsv[nb]);
         D3D11_VIEWPORT vp = { 0, 0, (float)kRainRes, (float)kRainRes, 0, 1 };
         ctx->RSSetViewports(1, &vp);
         ctx->RSSetState(g_rainRs);
@@ -181,7 +251,7 @@ static void RainShift(ID3D11DeviceContext* ctx, const float* nc)
         ID3D11ShaderResourceView* none = 0;
         ctx->PSSetShaderResources(0, 1, &none);
         // restore
-        ctx->OMSetRenderTargets(sRtv ? 1 : 0, &sRtv, sDsv);
+        OmSet(ctx, sRtv ? 1 : 0, &sRtv, sDsv);
         ctx->RSSetViewports(nv ? 1 : 0, &sVp);
         ctx->VSSetShader(sVs, 0, 0); oPSSetShader(ctx, sPs, 0, 0);
         ctx->IASetInputLayout(sIl); ctx->IASetPrimitiveTopology(sTop);
@@ -196,9 +266,12 @@ static void RainShift(ID3D11DeviceContext* ctx, const float* nc)
 
 // after every game draw: the widest sun cascade -> the same draw into the map (it keeps the highest of everything ever
 // drawn there: the cascade only has the casters for the present view, so a canopy seen once stays)
+// 2.2.0-dev.375: the rain map (what is over a point: roofs, bridges) also in winter with the wet ground off: the snow
+// (PS_Season's RainOpen) and the flakes (PS_Leaf) need it, or it snows under bridges
+static bool RainMapWanted() { if (WET_DBG & 32) return false; return g_p[P_SSR + 1].v > 0 || (g_p[P_SEASON].v >= 0.5f && SnowWinter()); }
 static void RainAfterDraw(ID3D11DeviceContext* ctx, const DrawCall& d)
 {
-    if (g_p[P_SSR + 1].v <= 0 || !g_sunShadowTex) return;
+    if (!RainMapWanted() || !g_sunShadowTex) return;
     ID3D11DepthStencilView* dsv = 0;   // (1.65: asked once a draw, not held: bound for the draw)
     ID3D11Resource* res = DrawDsv(ctx, &dsv);
     if (!dsv) return;
@@ -249,7 +322,7 @@ static void RainAfterDraw(ID3D11DeviceContext* ctx, const DrawCall& d)
     ID3D11RasterizerState* savedRs = 0;
     ctx->RSGetState(&savedRs);
     ctx->VSSetConstantBuffers(e->vpSlot, 1, &our);
-    ctx->OMSetRenderTargets(0, 0, g_rainDsv[g_rainCur]);
+    OmSet(ctx, 0, 0, g_rainDsv[g_rainCur]);
     D3D11_VIEWPORT fv = { 0, 0, (float)kRainRes, (float)kRainRes, 0, 1 };
     ctx->RSSetViewports(1, &fv);
     ctx->RSSetState(g_rainRs);
@@ -258,7 +331,7 @@ static void RainAfterDraw(ID3D11DeviceContext* ctx, const DrawCall& d)
     if (dropPs) oPSSetShader(ctx, ps, 0, 0);
     if (ps) ps->Release();
     ctx->VSSetConstantBuffers(e->vpSlot, 1, &savedCb);
-    ctx->OMSetRenderTargets(savedRtv ? 1 : 0, &savedRtv, dsv);
+    OmSet(ctx, savedRtv ? 1 : 0, &savedRtv, dsv);
     if (savedRtv) savedRtv->Release();
     ctx->RSSetViewports(1, &vp);
     ctx->RSSetState(savedRs);
@@ -283,6 +356,11 @@ static unsigned g_pcVPFrame;
 static float g_plSpot[3] = { 0, -2.2f, 6.0f };   // (a chase camera's, until learnt: ~1.3 m under it, 6 m ahead)
 static unsigned g_plSpotN, g_plAcq, g_plRepick, g_plRepicks, g_plByKey, g_plBySpot, g_plToRoot;
 static float g_plSpotErr = -1;
+// 2.2.0-dev.345: DroneCam's own car (photo.inc PhotoRead, while its free camera is on: the game's car, not a drawn one) and
+// its speed: the player's car picked by it then and for 5 s after (the user: the photo mode off, "found again by its
+// place in the view" took a police car; the knocks then followed that car)
+static float g_dcCarP[3], g_dcCarV[3];
+static DWORD g_dcCarAt;
 static bool PcSpot(const float* p, float* s)
 {
     const float* r = g_pcVP;
@@ -304,7 +382,7 @@ static void PlayerGpuEnsure()
     d.ByteWidth = 64; d.Usage = D3D11_USAGE_DEFAULT; d.BindFlags = D3D11_BIND_SHADER_RESOURCE;
     D3D11_SHADER_RESOURCE_VIEW_DESC sv = {};
     sv.Format = DXGI_FORMAT_R32G32B32A32_FLOAT; sv.ViewDimension = D3D11_SRV_DIMENSION_BUFFER; sv.Buffer.NumElements = 4;
-    if (FAILED(g_dev->CreateBuffer(&d, 0, &g_playerGpu)) || FAILED(g_dev->CreateShaderResourceView(g_playerGpu, &sv, &g_playerGpuSrv))) {
+    if (FAILED(NlBuf(__FILE__, __LINE__, &d, 0, &g_playerGpu)) || FAILED(g_dev->CreateShaderResourceView(g_playerGpu, &sv, &g_playerGpuSrv))) {
         if (g_playerGpu) g_playerGpu->Release();
         g_playerGpu = 0; g_playerGpuSrv = 0;
     }
@@ -373,7 +451,7 @@ static void RainPlayerAfterDraw(ID3D11DeviceContext* ctx, const DrawCall& dc)
             d.ByteWidth = 64; d.Usage = D3D11_USAGE_DEFAULT; d.BindFlags = D3D11_BIND_SHADER_RESOURCE;
             D3D11_SHADER_RESOURCE_VIEW_DESC sv = {};
             sv.Format = DXGI_FORMAT_R32G32B32A32_FLOAT; sv.ViewDimension = D3D11_SRV_DIMENSION_BUFFER; sv.Buffer.NumElements = 4;
-            if (FAILED(g_dev->CreateBuffer(&d, 0, &g_playerGpu)) || FAILED(g_dev->CreateShaderResourceView(g_playerGpu, &sv, &g_playerGpuSrv))) {
+            if (FAILED(NlBuf(__FILE__, __LINE__, &d, 0, &g_playerGpu)) || FAILED(g_dev->CreateShaderResourceView(g_playerGpu, &sv, &g_playerGpuSrv))) {
                 if (g_playerGpu) g_playerGpu->Release();
                 g_playerGpu = 0; g_playerGpuSrv = 0;
             }
@@ -399,7 +477,7 @@ static void RainPlayerAfterDraw(ID3D11DeviceContext* ctx, const DrawCall& dc)
     if (!g_playerStage[k]) {
         D3D11_BUFFER_DESC d = {};
         d.ByteWidth = 64 * 64; d.Usage = D3D11_USAGE_STAGING; d.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
-        if (FAILED(g_dev->CreateBuffer(&d, 0, &g_playerStage[k]))) return;
+        if (FAILED(NlBuf(__FILE__, __LINE__, &d, 0, &g_playerStage[k]))) return;
     }
     ID3D11Buffer* cb = 0;
     ctx->VSGetConstantBuffers(e->wSlot, 1, &cb);
@@ -424,9 +502,9 @@ static void RainFrame(ID3D11DeviceContext* ctx)
     // cars' paint, colours inverted; the player's car's drops, shading, history: none)
     if (!g_rainCb && g_dev) {
         D3D11_BUFFER_DESC bd = {};
-        bd.ByteWidth = 912; bd.Usage = D3D11_USAGE_DYNAMIC; bd.BindFlags = D3D11_BIND_CONSTANT_BUFFER; bd.CPUAccessFlags = D3D11_CPU_ACCESS_WRITE;
+        bd.ByteWidth = 928; bd.Usage = D3D11_USAGE_DYNAMIC; bd.BindFlags = D3D11_BIND_CONSTANT_BUFFER; bd.CPUAccessFlags = D3D11_CPU_ACCESS_WRITE;
         static bool told;
-        if (FAILED(g_dev->CreateBuffer(&bd, 0, &g_rainCb))) g_rainCb = 0;
+        if (FAILED(NlBuf(__FILE__, __LINE__, &bd, 0, &g_rainCb))) g_rainCb = 0;
         else if (!told) { told = true; Log("rain constants made (the cars for the shaders)"); }
     }
     if (!g_rainCb) return;
@@ -474,12 +552,25 @@ static void RainFrame(ID3D11DeviceContext* ctx)
             int best = -1;
             float bs = 1e30f, bd = 0;
             bool byKey = false;
+            DWORD dcNow = GetTickCount();
+            bool dcOk = g_dcCarAt && dcNow - g_dcCarAt < 5000;   // (2.2.0-dev.345)
+            float dcp[3], dcR = 4.0f;
+            if (dcOk) {
+                float age = (dcNow - g_dcCarAt) / 1000.0f;
+                for (int j = 0; j < 3; ++j) dcp[j] = g_dcCarP[j] + g_dcCarV[j] * age;
+                dcR += 3.0f * age;
+            }
             for (int i = 0; i < g_pcN; ++i) {
                 if (grp[i] != i) continue;
                 const float* f = g_pcW[i];
                 if (!(f[15] == f[15]) || fabsf(f[5]) <= 0.3f) continue;
                 float d2 = Dist2(f + 12, pred), sc;
-                if (locked && hasKey[i]) sc = d2 - 1e12f;
+                if (dcOk) {   // (2.2.0-dev.345: DroneCam's car decides: the nearest to it, its own mesh first)
+                    float e2 = Dist2(f + 12, dcp);
+                    if (e2 > dcR * dcR) continue;
+                    sc = e2 - 0.6f * (float)(gN[i] < 10 ? gN[i] : 10) - (hasKey[i] ? 1e12f : 0.0f);
+                }
+                else if (locked && hasKey[i]) sc = d2 - 1e12f;
                 else if (locked) {
                     if (d2 > reach * reach) continue;
                     sc = d2 - 0.6f * (float)(gN[i] < 10 ? gN[i] : 10);
@@ -487,10 +578,11 @@ static void RainFrame(ID3D11DeviceContext* ctx)
                 else sc = (g_camKnown ? Dist2(f + 12, g_cam[3]) : 0.0f) - 100.0f * (float)(gN[i] < 10 ? gN[i] : 10);
                 if (sc < bs) { bs = sc; best = i; bd = d2; byKey = locked && hasKey[i]; }
             }
-            if (best >= 0 && !locked) { g_plAcq = g_frame + 1; g_plRepick = 0; Log("player car: found again (%s; %d car draws)", vpOk ? (spotKnown ? "by its place in the view" : "by a chase camera's place, not learnt yet") : "the nearest the camera", g_pcN); }
+            if (best >= 0 && !locked) { g_plAcq = g_frame + 1; g_plRepick = 0; Log("player car: found again (%s; %d car draws)", dcOk ? "by DroneCam's car" : vpOk ? (spotKnown ? "by its place in the view" : "by a chase camera's place, not learnt yet") : "the nearest the camera", g_pcN); }
+            { static bool dcWas; if (dcOk != dcWas) { dcWas = dcOk; Log("player car: %s DroneCam's car (its free camera)", dcOk ? "picked by" : "no longer picked by"); } }
             // a wrong pick (within 10 s of finding it again): another car sitting steadily at its place in the view while
             // the picked one is far from it: that one, after 20 frames
-            if (best >= 0 && spotKnown && g_plAcq && g_frame + 1 - g_plAcq < 600 && gErr[best] < 1e8f) {
+            if (best >= 0 && !dcOk && spotKnown && g_plAcq && g_frame + 1 - g_plAcq < 600 && gErr[best] < 1e8f) {   // (dev.345: not while DroneCam's car decides)
                 int alt = -1;
                 for (int i = 0; i < g_pcN; ++i)
                     if (grp[i] == i && i != best && gN[i] >= 3 && Dist2(g_pcW[i] + 12, g_pcW[best] + 12) > 9.0f && (alt < 0 || gErr[i] < gErr[alt])) alt = i;
@@ -626,7 +718,7 @@ static void RainFrame(ID3D11DeviceContext* ctx)
             if (ms > g_playerCpuRb) g_playerCpuRb = ms;
         }
         if (g_playerSeen && g_playerGpuFrame != g_frame + 1) ++g_playerNoGpu;
-        float c[228] = {};
+        float c[232] = {};   // (2.2.0-dev.215: + RN6)
         c[0] = g_rainC[0]; c[1] = g_rainC[1]; c[2] = kRainHalf; c[3] = g_rainC[2];
         c[4] = kRainRange; c[5] = g_rainCur >= 0 ? 1.0f : 0.0f;
         int n = 0;
@@ -698,9 +790,10 @@ static void RainFrame(ID3D11DeviceContext* ctx)
             c[224] = a > 0 ? cosf(a * 2) : -3.0f; c[225] = a > 0 ? cosf(a) : -2.0f;
             c[226] = g_p[P_PUD_LOW].v;
             c[227] = g_p[P_PUD_RIM].v;   // (dev.17: the soaked ground round a puddle)
+            c[228] = 0; c[229] = 0;   // 2.2.0-dev.215 (RN6): WetSlope (dev.252: gone, the user: it broke the wet ground (dry patches by the triangles); RN6 0 0: no limit)
         }
         D3D11_MAPPED_SUBRESOURCE m;
-        if (SUCCEEDED(ctx->Map(g_rainCb, 0, D3D11_MAP_WRITE_DISCARD, 0, &m))) { memcpy(m.pData, c, 912); ctx->Unmap(g_rainCb, 0); }
+        if (SUCCEEDED(ctx->Map(g_rainCb, 0, D3D11_MAP_WRITE_DISCARD, 0, &m))) { memcpy(m.pData, c, 928); ctx->Unmap(g_rainCb, 0); }
     }
 }
 // the constants (b13) and the map (t51), bound where wetness is used
@@ -754,7 +847,7 @@ static ID3D11DepthStencilState* g_rainDsLess;
 static bool g_rainCeilFailed;
 static void RainCeil(ID3D11DeviceContext* ctx, int cur, ID3D11ShaderResourceView* depth)
 {
-    if (g_p[P_SSR + 1].v <= 0 || g_rainCur < 0 || !g_rainRs || !depth || !g_air.normal || g_camFrame[cur] != g_frame + 1) return;
+    if (!RainMapWanted() || g_rainCur < 0 || !g_rainRs || !depth || !g_air.normal || g_camFrame[cur] != g_frame + 1) return;
     if (!g_rainCeilVs || !g_rainCeilCb || !g_rainDsLess) {
         if (g_rainCeilFailed || !g_compile) return;
         g_rainCeilFailed = true;   // (once)
@@ -765,7 +858,7 @@ static void RainCeil(ID3D11DeviceContext* ctx, int cur, ID3D11ShaderResourceView
         } else if (err) { Log("rain map: the ceilings' shader did not compile: %s", (const char*)err->GetBufferPointer()); err->Release(); }
         D3D11_BUFFER_DESC bd = {};
         bd.ByteWidth = 48; bd.Usage = D3D11_USAGE_DYNAMIC; bd.BindFlags = D3D11_BIND_CONSTANT_BUFFER; bd.CPUAccessFlags = D3D11_CPU_ACCESS_WRITE;
-        g_dev->CreateBuffer(&bd, 0, &g_rainCeilCb);
+        NlBuf(__FILE__, __LINE__, &bd, 0, &g_rainCeilCb);
         D3D11_DEPTH_STENCIL_DESC dd = {};
         dd.DepthEnable = TRUE; dd.DepthWriteMask = D3D11_DEPTH_WRITE_MASK_ALL; dd.DepthFunc = D3D11_COMPARISON_LESS;
         g_dev->CreateDepthStencilState(&dd, &g_rainDsLess);
@@ -800,7 +893,7 @@ static void RainCeil(ID3D11DeviceContext* ctx, int cur, ID3D11ShaderResourceView
     // ours (the map's view off both stages while it is the target)
     ID3D11ShaderResourceView* no = 0;
     ctx->PSSetShaderResources(51, 1, &no); ctx->VSSetShaderResources(51, 1, &no);
-    ctx->OMSetRenderTargets(0, 0, g_rainDsv[g_rainCur]);
+    OmSet(ctx, 0, 0, g_rainDsv[g_rainCur]);
     D3D11_VIEWPORT v = { 0, 0, (float)kRainRes, (float)kRainRes, 0, 1 };
     ctx->RSSetViewports(1, &v);
     ctx->RSSetState(g_rainRs);
@@ -817,7 +910,7 @@ static void RainCeil(ID3D11DeviceContext* ctx, int cur, ID3D11ShaderResourceView
     ID3D11ShaderResourceView* none[3] = {};
     ctx->VSSetShaderResources(0, 3, none);
     // back
-    ctx->OMSetRenderTargets(8, sRtv, sDsv);
+    OmSet(ctx, 8, sRtv, sDsv);
     ctx->RSSetViewports(nVp, sVp);
     ctx->VSSetShader(sVs, 0, 0); ctx->GSSetShader(sGs, 0, 0); oPSSetShader(ctx, sPs, 0, 0);
     ctx->IASetInputLayout(sIl); ctx->IASetPrimitiveTopology(sTop);
@@ -828,4 +921,175 @@ static void RainCeil(ID3D11DeviceContext* ctx, int cur, ID3D11ShaderResourceView
     IUnknown* rel[] = { sDsv, sVs, sGs, sPs, sIl, sDs, sRs, sVsrv[0], sVsrv[1], sVsrv[2], sMap[0], sMap[1], sCb };
     for (int k = 0; k < (int)(sizeof(rel) / sizeof(rel[0])); ++k) if (rel[k]) rel[k]->Release();
     for (int k = 0; k < 8; ++k) if (sRtv[k]) sRtv[k]->Release();
+}
+
+// 2.2.0-dev.360: a roof over the camera for the rain's sound (rainsound.inc: muffled in a tunnel, under a bridge): the
+// rain map round the camera (7 x 7 spots 1.5 m apart, the near ones weigh more) read by one pixel: the share of spots
+// with something above the camera (0.3 .. 80 m over it), and the lowest such thing over it; read back a few frames late
+// (never waits), every 4th frame. g_rnCover -1: unknown (no rain map: wetness off).
+static const char* kRainProbeSrc = R"HLSL(
+cbuffer C : register(b0) { float4 A, B; };   // A: the camera's texel x, y, texels a metre, its height | B: the map's top, range
+Texture2D<float> tMap : register(t0);
+float4 vs(uint id : SV_VertexID) : SV_Position { return float4(0, 0, 0.5, 1); }
+float4 ps(float4 p : SV_Position) : SV_Target
+{
+    float cov = 0, n = 0, low = 999;
+    [unroll] for (int j = -3; j <= 3; ++j)
+    [unroll] for (int i = -3; i <= 3; ++i) {
+        int2 t = int2(A.xy + float2(i, j) * 1.5 * A.z);
+        float d = tMap.Load(int3(clamp(t, 0, 1023), 0));
+        float h = B.x - d * B.y - A.w;
+        float w = 1 / (1 + (i * i + j * j) * 0.25);
+        bool c = d < 0.9999 && h > 0.3 && h < 80;
+        cov += c ? w : 0; n += w;
+        if (c) low = min(low, h);
+    }
+    return float4(cov / n, low, 0, 1);
+}
+)HLSL";
+static ID3D11VertexShader* g_rpVs;
+static ID3D11PixelShader* g_rpPs;
+static ID3D11Buffer* g_rpCb;
+static ID3D11Texture2D* g_rpTex;
+static ID3D11RenderTargetView* g_rpRtv;
+static ID3D11Texture2D* g_rpStage[4];
+static unsigned g_rpStageFrame[4];
+static int g_rpNext;
+static bool g_rpFailed;
+static float g_rnCover = -1, g_rnCeil = 999;   // (read by rainsound.inc)
+static bool g_rnWant;                          // (rainsound.inc: the rain sound plays)
+static void RainSndProbe(ID3D11DeviceContext* ctx)
+{
+    // the oldest finished one back
+    for (int k = 0; k < 4; ++k) {
+        if (!g_rpStage[k] || !g_rpStageFrame[k] || g_frame + 1 - g_rpStageFrame[k] < 2) continue;
+        D3D11_MAPPED_SUBRESOURCE m;
+        if (ctx->Map(g_rpStage[k], 0, D3D11_MAP_READ, D3D11_MAP_FLAG_DO_NOT_WAIT, &m) != S_OK) continue;
+        const float* f = (const float*)m.pData;
+        g_rnCover = f[0]; g_rnCeil = f[1];
+        ctx->Unmap(g_rpStage[k], 0);
+        g_rpStageFrame[k] = 0;
+    }
+    if (!g_rnWant || g_rainCur < 0 || !g_rainSrv[g_rainCur] || (g_frame & 3) || !g_camKnown) { if (g_rainCur < 0) g_rnCover = -1; return; }
+    if (!g_rpPs) {
+        if (g_rpFailed || !g_compile) return;
+        g_rpFailed = true;
+        for (int e = 0; e < 2; ++e) {
+            ID3DBlob *code = 0, *err = 0;
+            if (SUCCEEDED(g_compile(kRainProbeSrc, strlen(kRainProbeSrc), "rainprobe", 0, 0, e ? "ps" : "vs", e ? "ps_4_0" : "vs_4_0", 0, 0, &code, &err))) {
+                if (e) g_dev->CreatePixelShader(code->GetBufferPointer(), code->GetBufferSize(), 0, &g_rpPs);
+                else g_dev->CreateVertexShader(code->GetBufferPointer(), code->GetBufferSize(), 0, &g_rpVs);
+            } else Log("rain sound probe: %s", err ? (const char*)err->GetBufferPointer() : "did not compile");
+            if (code) code->Release();
+            if (err) err->Release();
+        }
+        D3D11_BUFFER_DESC bd = {};
+        bd.ByteWidth = 32; bd.Usage = D3D11_USAGE_DYNAMIC; bd.BindFlags = D3D11_BIND_CONSTANT_BUFFER; bd.CPUAccessFlags = D3D11_CPU_ACCESS_WRITE;
+        NlBuf(__FILE__, __LINE__, &bd, 0, &g_rpCb);
+        D3D11_TEXTURE2D_DESC d = {};
+        d.Width = d.Height = 1; d.MipLevels = 1; d.ArraySize = 1; d.Format = DXGI_FORMAT_R32G32_FLOAT; d.SampleDesc.Count = 1;
+        d.BindFlags = D3D11_BIND_RENDER_TARGET;
+        if (SUCCEEDED(NlTex2D(__FILE__, __LINE__, &d, 0, &g_rpTex))) g_dev->CreateRenderTargetView(g_rpTex, 0, &g_rpRtv);
+        d.BindFlags = 0; d.Usage = D3D11_USAGE_STAGING; d.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
+        for (int k = 0; k < 4; ++k) NlTex2D(__FILE__, __LINE__, &d, 0, &g_rpStage[k]);
+        if (!g_rpVs || !g_rpPs || !g_rpCb || !g_rpRtv || !g_rpStage[3] || !g_rainRs) { Log("rain sound probe: its parts not made (no roofs for the rain's sound)"); if (g_rpPs) { g_rpPs->Release(); g_rpPs = 0; } return; }
+        g_rpFailed = false;
+        Log("rain sound probe: the rain map over the camera read for the rain's sound");
+    }
+    if (g_rpStageFrame[g_rpNext]) return;   // (that one not back yet)
+    float texPerM = kRainRes / (2 * kRainHalf);
+    float cb[8] = { ((g_cam[3][0] - g_rainC[0]) / kRainHalf * 0.5f + 0.5f) * kRainRes, (0.5f - (g_cam[3][2] - g_rainC[1]) / kRainHalf * 0.5f) * kRainRes,
+                    texPerM, g_cam[3][1], g_rainC[2], kRainRange, 0, 0 };
+    D3D11_MAPPED_SUBRESOURCE m;
+    if (FAILED(ctx->Map(g_rpCb, 0, D3D11_MAP_WRITE_DISCARD, 0, &m))) return;
+    memcpy(m.pData, cb, sizeof(cb));
+    ctx->Unmap(g_rpCb, 0);
+    // save
+    ID3D11RenderTargetView* sRtv[8] = {}; ID3D11DepthStencilView* sDsv = 0; ctx->OMGetRenderTargets(8, sRtv, &sDsv);
+    D3D11_VIEWPORT sVp[16]; UINT nVp = 16; ctx->RSGetViewports(&nVp, sVp);
+    ID3D11VertexShader* sVs = 0; ctx->VSGetShader(&sVs, 0, 0);
+    ID3D11GeometryShader* sGs = 0; ctx->GSGetShader(&sGs, 0, 0);
+    ID3D11PixelShader* sPs = 0; ctx->PSGetShader(&sPs, 0, 0);
+    ID3D11InputLayout* sIl = 0; ctx->IAGetInputLayout(&sIl);
+    D3D11_PRIMITIVE_TOPOLOGY sTop; ctx->IAGetPrimitiveTopology(&sTop);
+    ID3D11RasterizerState* sRs = 0; ctx->RSGetState(&sRs);
+    ID3D11BlendState* sBl = 0; FLOAT sBf[4]; UINT sBm; ctx->OMGetBlendState(&sBl, sBf, &sBm);
+    ID3D11ShaderResourceView* sSrv = 0; ctx->PSGetShaderResources(0, 1, &sSrv);
+    ID3D11Buffer* sCb = 0; ctx->PSGetConstantBuffers(0, 1, &sCb);
+    // ours
+    OmSet(ctx, 1, &g_rpRtv, 0);
+    D3D11_VIEWPORT v = { 0, 0, 1, 1, 0, 1 };
+    ctx->RSSetViewports(1, &v);
+    ctx->RSSetState(g_rainRs);
+    ctx->OMSetBlendState(0, 0, 0xffffffff);
+    ctx->IASetInputLayout(0);
+    ctx->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_POINTLIST);
+    ctx->VSSetShader(g_rpVs, 0, 0);
+    ctx->GSSetShader(0, 0, 0);
+    oPSSetShader(ctx, g_rpPs, 0, 0);
+    ctx->PSSetConstantBuffers(0, 1, &g_rpCb);
+    ctx->PSSetShaderResources(0, 1, &g_rainSrv[g_rainCur]);
+    oDraw(ctx, 1, 0);
+    ID3D11ShaderResourceView* no = 0;
+    ctx->PSSetShaderResources(0, 1, &no);
+    ctx->CopyResource(g_rpStage[g_rpNext], g_rpTex);
+    g_rpStageFrame[g_rpNext] = g_frame + 1;
+    g_rpNext = (g_rpNext + 1) & 3;
+    // back
+    OmSet(ctx, 8, sRtv, sDsv);
+    ctx->RSSetViewports(nVp, sVp);
+    ctx->VSSetShader(sVs, 0, 0); ctx->GSSetShader(sGs, 0, 0); oPSSetShader(ctx, sPs, 0, 0);
+    ctx->IASetInputLayout(sIl); ctx->IASetPrimitiveTopology(sTop);
+    ctx->RSSetState(sRs); ctx->OMSetBlendState(sBl, sBf, sBm);
+    ctx->PSSetShaderResources(0, 1, &sSrv);
+    ctx->PSSetConstantBuffers(0, 1, &sCb);
+    IUnknown* rel[] = { sDsv, sVs, sGs, sPs, sIl, sRs, sBl, sSrv, sCb };
+    for (int k = 0; k < (int)(sizeof(rel) / sizeof(rel[0])); ++k) if (rel[k]) rel[k]->Release();
+    for (int k = 0; k < 8; ++k) if (sRtv[k]) sRtv[k]->Release();
+}
+
+// 2.2.0-dev.249 (CarBurst; the user: dev.248 lit the whole car under a lamp, the headlights still nothing): the cars'
+// headlights on screen as discs (u, v, radius in screen heights, facing 0..1): the traffic's (CarLights, lit ones), the
+// player's at night from its matrix (a car's usual places: 0.7 m out, 0.65 m up, 2.05 m forward); only those turned
+// towards the camera (the glare of a headlight seen from the front). The burst comes only from inside them
+static int StarHeadlights(float* out, int max)
+{
+    int n = 0;
+    auto add = [&](const float* p, const float* fwd) {
+        if (n >= max) return;
+        float tc[3] = { g_cam[3][0] - p[0], g_cam[3][1] - p[1], g_cam[3][2] - p[2] };
+        float d = sqrtf(tc[0] * tc[0] + tc[1] * tc[1] + tc[2] * tc[2]);
+        if (d < 0.3f || d > 300.0f) return;
+        float f = (tc[0] * fwd[0] + tc[1] * fwd[1] + tc[2] * fwd[2]) / d;
+        float w = (f + 0.1f) / 0.8f; w = w < 0 ? 0 : w > 1 ? 1 : w; w = w * w * (3 - 2 * w);
+        if (w <= 0.01f) return;
+        float u, v, u2, v2;
+        if (!ProjectUV(p, &u, &v) || u < -0.1f || u > 1.1f || v < -0.1f || v > 1.1f) return;
+        float up[3] = { p[0], p[1] + 0.4f, p[2] };
+        if (!ProjectUV(up, &u2, &v2)) return;
+        float r = fabsf(v2 - v);   // (screen heights: ~0.4 m round it)
+        if (r < 0.004f) r = 0.004f;
+        out[n * 4] = u; out[n * 4 + 1] = v; out[n * 4 + 2] = r; out[n * 4 + 3] = w;
+        ++n;
+    };
+    for (int c = 0; c < g_carN && n < max; ++c) {
+        float cp[4][4], cc[4][4], cd[4][4], cl[4][4];
+        if (CarLights(c, cp, cc, cd, cl) < 4) continue;
+        float fwd[3] = { sinf(cd[0][3]), 0, cosf(cd[0][3]) };
+        add(cp[0], fwd); add(cp[1], fwd);
+    }
+    if (g_playerSeen && g_frame + 1 - g_playerSeen < 30 && g_nightF > 0.3f) {
+        const float* m = g_playerMat;
+        float ax[3][3];
+        for (int r = 0; r < 3; ++r) {
+            float l = sqrtf(m[r * 4] * m[r * 4] + m[r * 4 + 1] * m[r * 4 + 1] + m[r * 4 + 2] * m[r * 4 + 2]);
+            for (int j = 0; j < 3; ++j) ax[r][j] = l > 1e-5f ? m[r * 4 + j] / l : (r == j ? 1.0f : 0.0f);
+        }
+        for (int sd = -1; sd <= 1; sd += 2) {
+            float p[3];
+            for (int j = 0; j < 3; ++j) p[j] = m[12 + j] + ax[0][j] * 0.7f * sd + ax[1][j] * 0.65f + ax[2][j] * 2.05f;
+            add(p, ax[2]);
+        }
+    }
+    return n;
 }

@@ -12,7 +12,7 @@
 // - written into the game's 1x1 exposure before every draw that reads it (257 of its shaders do; 1.98aa put its own back
 //   after the first: the rest of the frame read its jumping value: blinks); ours never reads it back: no feedback.
 static const char* kAeSrc = R"HLSL(
-cbuffer AE : register(b0) { float4 A0; float4 A1; };   // A0: dt, strength, tau brighter, tau darker | A1: EV, learn, anchor (the ini's), highlights kept (dev.58w)
+cbuffer AE : register(b0) { float4 A0; float4 A1; float4 A2; };   // (2.2.0-dev.213: A2.x = AeMaxUp, more at night / under a deck)   // A0: dt, strength, tau brighter, tau darker | A1: EV, learn, anchor (the ini's), highlights kept (dev.58w)
 Texture2D<float4> tScene : register(t0);
 Texture2D<float4> tGame : register(t1);
 Texture2D<float4> tPrev : register(t2);
@@ -21,49 +21,49 @@ float4 vs(uint id : SV_VertexID) : SV_Position { float2 uv = float2((id << 1) & 
 float W(float2 uv) { float2 d = uv - float2(0.5, 0.6); return exp(-(d.x * d.x / 0.18 + d.y * d.y / 0.16)) * (uv.y < 0.35 ? 0.4 : 1); }
 O ps(float4 pos : SV_Position)
 {
+    // 2.2.0-dev.390: one pass, a weighted histogram of log2 luminance (48 bins of 0.5 EV, -14 .. +10). The level is the
+    // mean of the middle (weighted 30 .. 90 %): the darkest shade and the sky both left out, no threshold to cross. The
+    // highlight guard reads the 97th percentile (the bright part of the frame, the sky, whatever its share) and may pull
+    // the exposure down by at most 1.5 EV (dev.58w's had no limit: a bright sky made dark ground darker still)
     uint w, h; tScene.GetDimensions(w, h);
-    float sw = 0, sl = 0;
+    float hw[48], hl[48];
+    [unroll] for (int i = 0; i < 48; ++i) { hw[i] = 0; hl[i] = 0; }
+    float sw = 0;
     [loop] for (int y = 0; y < 18; ++y) [loop] for (int x = 0; x < 32; ++x) {
         float2 uv = (float2(x, y) + 0.5) / float2(32, 18);
         float l = dot(tScene.Load(int3(uv * float2(w, h), 0)).rgb, float3(0.2126, 0.7152, 0.0722));
         if (!(l >= 0 && l < 1e6)) continue;
+        float lg = clamp(log2(max(l, 1e-4)), -14, 9.99);
+        int bi = (int)((lg + 14) * 2);
         float q = W(uv);
-        sw += q; sl += q * log2(max(l, 1e-4));
+        hw[bi] += q; hl[bi] += q * lg; sw += q;
     }
-    float m1 = sw > 0 ? sl / sw : 0;
-    sw = 0; sl = 0;
-    [loop] for (int y2 = 0; y2 < 18; ++y2) [loop] for (int x2 = 0; x2 < 32; ++x2) {
-        float2 uv = (float2(x2, y2) + 0.5) / float2(32, 18);
-        float l = dot(tScene.Load(int3(uv * float2(w, h), 0)).rgb, float3(0.2126, 0.7152, 0.0722));
-        if (!(l >= 0 && l < 1e6)) continue;
-        float q = W(uv);
-        sw += q; sl += q * clamp(log2(max(l, 1e-4)), m1 - 1.5, m1 + 1.5);
+    float lo = 0.3 * sw, hi = 0.9 * sw, ph = 0.97 * sw, cum = 0, mw = 0, ml = 0, p97 = 0;
+    [loop] for (int k = 0; k < 48; ++k) {
+        float c0 = cum, c1 = cum + hw[k];
+        float part = max(0, min(c1, hi) - max(c0, lo));   // (the share of this bin inside 30 .. 90 %)
+        if (hw[k] > 0) { mw += part; ml += part * hl[k] / hw[k]; }
+        if (c0 < ph && c1 >= ph) p97 = -14 + (k + (ph - c0) / max(hw[k], 1e-6)) * 0.5;
+        cum = c1;
     }
-    float m = sw > 0 ? sl / sw : m1;
-    // dev.58w: the bright part kept (the user: looking down at a dark street the sky went white): the points over 2 EV
-    // above the mean, unweighted (wherever they are); when they are a fair share of the frame (5 .. 20 %), the exposure
-    // held so their level comes out at most 2^0.5 (3.45 EV over mid grey: short of the tone curve's white)
-    float bn = 0, bl = 0;
-    [loop] for (int y3 = 0; y3 < 18; ++y3) [loop] for (int x3 = 0; x3 < 32; ++x3) {
-        float2 uv = (float2(x3, y3) + 0.5) / float2(32, 18);
-        float l = dot(tScene.Load(int3(uv * float2(w, h), 0)).rgb, float3(0.2126, 0.7152, 0.0722));
-        if (!(l >= 0 && l < 1e6)) continue;
-        float lg = log2(max(l, 1e-4));
-        if (lg > m1 + 2) { bn += 1; bl += lg; }
-    }
-    float bShare = bn / 576, mh = bn > 0 ? bl / bn : m1;
-    float keep = A1.w * smoothstep(0.05, 0.2, bShare);
+    float m = mw > 0 ? ml / mw : -6;
     float4 p = tPrev.Load(int3(0, 0, 0));
     bool first = !(p.w > 0.5) || !(abs(p.x) < 50 && abs(p.y) < 50 && abs(p.z) < 50);
     float4 gv = tGame.Load(int3(0, 0, 0));
     float dt = A0.x;
-    float anc = first ? A1.z : (A1.y > 0.5 ? lerp(p.x, m, 1 - exp(-dt / 60)) : p.x);
+    // the clear day's level: learned slowly (5 min) from scenes near it, 30 min from the rest (a tunnel or an alley no longer
+    // drags it within a minute: dev.58w's 60 s made a long shade its new normal)
+    float anc = first ? A1.z : (A1.y > 0.5 ? lerp(p.x, m, 1 - exp(-dt / (abs(m - p.x) < 1 ? 300 : 1800))) : p.x);
     float tgt = -2.95 - (A0.y * m + (1 - A0.y) * anc) + A1.x;
-    tgt = lerp(tgt, min(tgt, 0.5 - mh + A1.x), keep);   // (dev.58w: the bright part at ~2^0.5 at most, by AeHighlights)
+    float hg = min(tgt, 0.5 - p97 + A1.x);
+    tgt = lerp(tgt, max(hg, tgt - 1.5), A1.w);   // (dev.390: the bright part at ~2^0.5 at most, by AeHighlights; 1.5 EV down at most)
+    // 2.2.0-dev.213 (AeMaxUp): by day at most this many EV over a clear day's exposure
+    tgt = min(tgt, -2.95 - anc + A1.x + A2.x);
     float cur = first ? tgt : p.z;
     cur = lerp(cur, tgt, 1 - exp(-dt / max(tgt > cur ? A0.z : A0.w, 0.01)));
+    float gl = gv.w > 1e-6 && gv.w < 1e6 ? log2(gv.w) : 0;
     O o;
-    o.st = pos.x < 1 ? float4(anc, 0, cur, 1) : float4(m, 0, tgt, 1);
+    o.st = pos.x < 1 ? float4(anc, p97, cur, 1) : float4(m, gl, tgt, 1);
     // (its channels as they are, scaled: its unused ones stay 0)
     o.ex = (gv.w > 1e-6 && gv.w < 1e6 ? gv / gv.w : float4(0, 0, 0, 1)) * exp2(cur);
     return o;
@@ -107,14 +107,14 @@ static bool AeEnsure(DXGI_FORMAT gameFmt)
             if (err) err->Release();
         }
         D3D11_BUFFER_DESC bd = {};
-        bd.ByteWidth = 32; bd.Usage = D3D11_USAGE_DYNAMIC; bd.BindFlags = D3D11_BIND_CONSTANT_BUFFER; bd.CPUAccessFlags = D3D11_CPU_ACCESS_WRITE;
-        g_dev->CreateBuffer(&bd, 0, &g_aeCb);
+        bd.ByteWidth = 48; bd.Usage = D3D11_USAGE_DYNAMIC; bd.BindFlags = D3D11_BIND_CONSTANT_BUFFER; bd.CPUAccessFlags = D3D11_CPU_ACCESS_WRITE;
+        NlBuf(__FILE__, __LINE__, &bd, 0, &g_aeCb);
         D3D11_TEXTURE2D_DESC d = {};
         d.Width = 2; d.Height = 1; d.MipLevels = 1; d.ArraySize = 1; d.Format = DXGI_FORMAT_R32G32B32A32_FLOAT; d.SampleDesc.Count = 1;
         d.Usage = D3D11_USAGE_DEFAULT; d.BindFlags = D3D11_BIND_RENDER_TARGET | D3D11_BIND_SHADER_RESOURCE;
         float zero[4] = {};
         for (int k = 0; k < 2; ++k) {
-            if (SUCCEEDED(g_dev->CreateTexture2D(&d, 0, &g_aeSt[k]))) {
+            if (SUCCEEDED(NlTex2D(__FILE__, __LINE__, &d, 0, &g_aeSt[k]))) {
                 g_dev->CreateRenderTargetView(g_aeSt[k], 0, &g_aeStRtv[k]);
                 g_dev->CreateShaderResourceView(g_aeSt[k], 0, &g_aeStSrv[k]);
             }
@@ -123,13 +123,13 @@ static bool AeEnsure(DXGI_FORMAT gameFmt)
         g_dev->GetImmediateContext(&ic);
         if (ic) { for (int k = 0; k < 2; ++k) if (g_aeStRtv[k]) ic->ClearRenderTargetView(g_aeStRtv[k], zero); ic->Release(); }   // (AMD: not zeroed)
         d.Usage = D3D11_USAGE_STAGING; d.BindFlags = 0; d.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
-        g_dev->CreateTexture2D(&d, 0, &g_aeStage);
+        NlTex2D(__FILE__, __LINE__, &d, 0, &g_aeStage);
         if (!g_aePs || !g_aeVs || !g_aeCb || !g_aeStRtv[0] || !g_aeStRtv[1] || !g_aeStSrv[0] || !g_aeStSrv[1]) { g_aeFailed = true; Log("eye adaptation (ours): not made"); return false; }
     }
     D3D11_TEXTURE2D_DESC d = {};
     d.Width = 2; d.Height = 1; d.MipLevels = 1; d.ArraySize = 1; d.Format = of; d.SampleDesc.Count = 1;
     d.Usage = D3D11_USAGE_DEFAULT; d.BindFlags = D3D11_BIND_RENDER_TARGET;
-    if (FAILED(g_dev->CreateTexture2D(&d, 0, &g_aeOut)) || FAILED(g_dev->CreateRenderTargetView(g_aeOut, 0, &g_aeOutRtv))) {
+    if (FAILED(NlTex2D(__FILE__, __LINE__, &d, 0, &g_aeOut)) || FAILED(g_dev->CreateRenderTargetView(g_aeOut, 0, &g_aeOutRtv))) {
         if (g_aeOut) g_aeOut->Release();
         g_aeOut = 0; g_aeOutRtv = 0; g_aeFailed = true; Log("eye adaptation (ours): its output not made"); return false;
     }
@@ -153,23 +153,35 @@ static bool AeRun(ID3D11DeviceContext* ctx, ID3D11Texture2D* t, ID3D11ShaderReso
         if (ctx->Map(g_aeStage, 0, D3D11_MAP_READ, D3D11_MAP_FLAG_DO_NOT_WAIT, &m) == S_OK) {
             const float* f = (const float*)m.pData;
             bool ok = f[3] > 0.5f && f[0] == f[0] && fabsf(f[0]) < 50;
-            if (ok) { memcpy(g_aeDiag, f, 4 * sizeof(float)); memcpy(g_aeDiag + 4, f + 4, 4 * sizeof(float)); g_aeDiagOk = true; g_p[278].v = g_aeDiag[0]; }
+            if (ok) { memcpy(g_aeDiag, f, 4 * sizeof(float)); memcpy(g_aeDiag + 4, f + 4, 4 * sizeof(float)); g_aeDiagOk = true; g_p[278].v = g_aeDiag[0];
+                      float rg = g_aeDiag[1] - g_aeDiag[4], ft = (3.2f - rg) / 1.4f;   // 2.2.0-dev.506: the bright part over the level: ~3.5 EV in sun, ~1.5 under clouds
+                      ft = ft < 0 ? 0 : ft > 1 ? 1 : ft; g_flatF += (ft * ft * (3 - 2 * ft) - g_flatF) * 0.15f; }
             ctx->Unmap(g_aeStage, 0);
             g_aeStageFrame = 0;
-            if (ok && g_frame % 600 < 30)
-                Log("eye adaptation (ours): metered %+.2f EV (the clear day %+.2f), ours %.3f (target %.3f)",
-                    g_aeDiag[4], g_aeDiag[0], exp2f(g_aeDiag[2]), exp2f(g_aeDiag[6]));
+            if (ok && g_frame % 120 < 30)   // (dev.390: every ~2 s, was 10)
+                Log("eye adaptation (ours): metered %+.2f EV (the clear day %+.2f, bright part p97 %+.2f), ours %.3f (target %.3f, the game's %.3f)",
+                    g_aeDiag[4], g_aeDiag[0], g_aeDiag[1], exp2f(g_aeDiag[2]), exp2f(g_aeDiag[6]), exp2f(g_aeDiag[5]));
         }
     }
     LARGE_INTEGER q; QueryPerformanceCounter(&q);
     float dt = g_aeLastQ.QuadPart && g_qpf.QuadPart ? (float)(q.QuadPart - g_aeLastQ.QuadPart) / g_qpf.QuadPart : 0.016f;
     g_aeLastQ = q;
     dt = dt < 0 ? 0 : dt > 0.25f ? 0.25f : dt;
+    if (g_lnQuiet < 1.5f) dt = 0;   // 2.2.0-dev.346: a lightning flash (and 1.5 s after) does not move our exposure
     float deck = SkyDeck();
     float sp = g_p[274].v > 0.05f ? g_p[274].v : 0.05f;
-    float cbv[8] = { dt, g_p[273].v, 3.0f / sp, 1.0f / sp,
+    // 2.2.0-dev.495: the dusk's share (our sun 20 deg .. 8 deg under the horizon; the game's night share without our sun):
+    // the whole world darkens long before g_nightF rises, so AeMaxUp (+1 EV) held the blue hour dark (log: metered 4.5 EV
+    // under a clear day, ours capped at +1); with it the cap opens (+4 EV) and the strength goes to 0.8 at least (the night
+    // was left 2.6 EV under the day at 0.6)
+    float tw = g_sunActive ? (20.0f - g_lampSunEl) / 28.0f : g_nightF;
+    tw = tw < 0 ? 0 : tw > 1 ? 1 : tw;
+    tw = tw * tw * (3 - 2 * tw);
+    float aeS = g_p[273].v + (fmaxf(g_p[273].v, 0.8f) - g_p[273].v) * tw;
+    float cbv[12] = { dt, aeS, 3.0f / sp, 1.0f / sp,
                      g_p[275].v + (g_p[276].v - g_p[275].v) * g_nightF + g_p[277].v * deck,
-                     g_ssFullDay && deck < 0.2f && g_nightF < 0.05f ? 1.0f : 0.0f, g_p[278].v, g_p[426].v };   // (dev.58w: AeHighlights)
+                     g_ssFullDay && deck < 0.2f && g_nightF < 0.05f && tw < 0.05f ? 1.0f : 0.0f, g_p[278].v, g_p[426].v,   // (dev.58w: AeHighlights)
+                     g_p[549].v + 1.5f * deck + 10.0f * g_nightF + 4.0f * tw, 0, 0, 0 };   // (2.2.0-dev.213: AeMaxUp)
     D3D11_MAPPED_SUBRESOURCE m;
     if (FAILED(ctx->Map(g_aeCb, 0, D3D11_MAP_WRITE_DISCARD, 0, &m))) return false;
     memcpy(m.pData, cbv, sizeof(cbv));
@@ -189,7 +201,7 @@ static bool AeRun(ID3D11DeviceContext* ctx, ID3D11Texture2D* t, ID3D11ShaderReso
     // ours
     int nx = g_aeCur ^ 1;
     ID3D11RenderTargetView* rt[2] = { g_aeStRtv[nx], g_aeOutRtv };
-    ctx->OMSetRenderTargets(2, rt, 0);
+    OmSet(ctx, 2, rt, 0);
     D3D11_VIEWPORT vp = { 0, 0, 2, 1, 0, 1 };
     ctx->RSSetViewports(1, &vp);
     ctx->OMSetBlendState(0, 0, 0xffffffff);
@@ -207,7 +219,7 @@ static bool AeRun(ID3D11DeviceContext* ctx, ID3D11Texture2D* t, ID3D11ShaderReso
     ctx->PSSetShaderResources(0, 3, none);
     // the game's put back
     UINT nr = 0; for (int k = 0; k < 8; ++k) if (sRtv[k]) nr = k + 1;
-    ctx->OMSetRenderTargets(nr, sRtv, sDsv);
+    OmSet(ctx, nr, sRtv, sDsv);
     ctx->RSSetViewports(nv, sVp);
     ctx->OMSetBlendState(sBs, sBf, sMask);
     ctx->OMSetDepthStencilState(sDs, sRef);

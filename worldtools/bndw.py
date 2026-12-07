@@ -63,6 +63,24 @@ class Bundle:
         if nimp is not None:
             r.nimp = nimp
 
+    def add(self, tpl, rid, data, impoff=0, nimp=0):
+        """a new resource (block 0 only) shaped like resource `tpl` (its type, flags, alignment bits), id `rid`"""
+        assert not any(r.id == rid for r in self.res), 'id %016x already in the bundle' % rid   # rid: all 64 bits
+        raw = bytearray(tpl.raw)
+        struct.pack_into('<Q', raw, 0, rid)
+        r = Res.__new__(Res)
+        r.id, r.raw = rid, bytes(raw)
+        r.unc = [tpl.unc[0] & 0xf0000000, 0, 0, 0]
+        r.disk, r.offs = [0] * 4, [0] * 4
+        r.impoff, r.type, r.nimp, r.flags, r.stream = impoff, tpl.type, nimp, tpl.flags, tpl.stream
+        r.comp = [b''] * 4
+        r.new = [bytes(data), None, None, None]
+        # entries are grouped by stream (0, 1, 2, 3: the game loads them by group, data laid out in that order); a new
+        # one goes at the end of its own group (appended after stream 3 the game's load hung, 2026-12-07)
+        at = max([k + 1 for k, x in enumerate(self.res) if x.stream <= r.stream] + [0])
+        self.res.insert(at, r)
+        return r
+
     def write(self, path):
         n = len(self.res)
         blocks = [bytearray() for _ in range(4)]
@@ -85,6 +103,7 @@ class Bundle:
             struct.pack_into('<IIHBB', e, 56, r.impoff, r.type, r.nimp, r.flags, r.stream)
             ents.append(bytes(e))
         h = list(self.hdr)
+        h[4] = n
         pos = h[5] + n * ENT
         bases = []
         for b in range(4):

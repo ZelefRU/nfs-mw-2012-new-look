@@ -4,6 +4,2984 @@ Game: Need for Speed: Most Wanted (2012), Steam 1262560, NFS13.exe 1.5.0.0 (x86,
 `um scan`: no anti-cheat, ASI loader present (HD Effects' dinput8.dll), route = proxy DLL / native hooks.
 Loader: Ultimate ASI Loader (dinput8.dll from NFSMW2012 HD Effects). Our plugin: `scripts\NFSLight.asi` + `.hlsl` + `.ini`.
 
+## 2.2.0-dev.512 (2026-12-07) - the lamp shadow tour (Shift+F3) and the pack for players (tools/lscpack.py)
+- The user: make a ready-made cache for players. Count (lscpack --report-only): 9345 lamps lit at night, all 6 faces
+  for now's settings (flags 17 = small objects on + dev.494's +16, far 100 m) only 1053; 64k faces made before dev.494
+  (flags 1) and 14.6k with far 80 (before a lamp / group radius went to 100) no longer load.
+- lamptour.inc: Shift+F3 starts / stops. The list: lit lamps (BakeRowOf on) without 6 valid faces (LtFacesOk: header
+  pos 0.02, near, flags, far = LtFar as the lamp pass). DroneCam_SetFreeCam puts the free camera 9 m off the nearest
+  missing lamp, 3 m up, looking at it (held: DroneCam_HoldFreeCam); after 1.5 s (streaming) the disk is polled every
+  0.4 s till its 6 faces are there (13.5 s at most: "failed"), lamps that got theirs on the way are skipped. Stops by
+  itself when done, or after a minute with no face written (day: lamps off). Log: "lamp tour: ..." every 50 lamps, the
+  failed ones at the end. F3 alone: the lamp editor as before.
+- tools/lscpack.py: keeps per lit lamp only the faces valid for --flags (17) and --far (auto: the newest faces'),
+  writes _NFSLight/publish/lampshadows/NewLook_lampshadows_<date>.zip (NewLook_lampshadows/ for the scripts folder) and
+  scripts/NewLook_lampshadows_missing.txt. Zip deflate: ~40 % of the raw faces (~1.4 GB for all 9345 lamps).
+- Note: the faces depend on the far plane = max(LampRadius, groups' and lamps' own radius): raising any of them later
+  makes every face old again. Freeze them before the tour.
+
+## 2.2.0-dev.511 (2026-12-07) - far cones: a lamp with its own "glow in air" 0 (or "glow: cone" 0) has none
+- The user: lamps with "glow in air" 0 still show cones from afar. GlowBuild (the far glow list, FarCones 501-503) gave
+  every lamp with a cone its far beam; only a group without glow was left out. The near glow already skipped them
+  (upX: glowSet && glow <= 0).
+- Now the far beam needs !(glowSet && (glow <= 0.01 || beam <= 0.01)). The far glowing point stays.
+
+## 2.2.0-dev.510 (2026-12-07) - car paint: the coat a near mirror in the screen reflections, at full strength; the soft box off the sides (paint worker)
+- The user against DLSS 5 (64/65): ours blurred and dull, no contrast; DLSS near-mirror (the wall and the post dark in
+  the door, sky bands light, narrow sharp glints on the bonnet). View 54 (63): green on the doors too.
+- Causes: PS_SSR / SSRApply set the paint's gloss to 0.93: the hit's mip (1 - gloss) x 7 ~0.5, half of it from the
+  blurred half-size copy; and the paint's reflection x Reflections (0.8 in the user's ini).
+- The new paint (PaintNewHere): gloss 0.985 in both (mip ~0.1: the full-size frame), its reflection x max(Reflections, 1)
+  at the coat's Fresnel. The PS_Sun soft box only from R.y 0.25 (full at 0.7: roof, bonnet), so the sides keep what
+  the rays found (the city, dark) instead of a sky sheen.
+
+## 2.2.0-dev.509 (2026-12-07) - car paint under clouds: no veil on the sides (the soft box took the horizon as open sky); view 54 (paint worker)
+- The user (shots 59-62, red car, overcast): at "sky in the clear coat" 0.5 a pink-milky veil over the whole side, at 0
+  the deepest red; DLSS 5: dark ground and buildings in the sides, narrow light bands on the bends, no veil.
+- Found by the numbers: a side faces the horizon (R.y ~ 0); dev.505/508's soft box gave it 0.43 of the zenith (CIE at
+  the horizon) x Fresnel 4-6 % = ~0.07 x the roof's light, colourless, against a red's green / blue diffuse of ~0.04:
+  the veil. In a city the horizon is buildings.
+- Soft box: the sky only from R.y 0.08, full at 0.5 (roof, bonnet, the shoulder's bend), below that 3 % (dark ground /
+  buildings). The rest unchanged (Fresnel 4 %, colourless, ao^2, CarCoatSky x 2).
+- New view 54 (cars): the new paint's parts: red = its colour (the frame x K), green = the soft box x4, blue = the rest
+  added in PS_Sun (sun, lamps, coat lobes). The SSR reflection comes later (views 28-30).
+- Checked, not a veil: "volume (sky from above)" 1.7 only shades by facing (top 1.08, side 0.75, down 0.42); "keep
+  their sky light under a thick deck" keeps the paint's probe light (already the deck's).
+
+## 2.2.0-dev.508 (2026-12-07) - car paint under clouds: the sky a colourless glint by the coat's Fresnel; volume and niches (paint worker)
+- The user against DLSS 5 (white 47-50, red 51-56): dev.505's "sky in the clear coat" bleached the colour (red went
+  pink at higher values); DLSS keeps the base deep, a clear glint over it, strong only at grazing and on the roof /
+  bonnet; the bodies shaded by facing (bottoms dark), the ground mirrored dark low on the sides, denser niches.
+- PS_Sun soft box: the dome's luminance only (colourless), Fresnel 0.04 + 0.96 (1 - n.v)^5 (was at least 6 % x 2),
+  below the horizon 3 % of it (the dark wet ground; was 15 %), x ao^2; CarCoatSky x 2 (0.5 = 1) as before. It is
+  added (the colour is never lerped towards the sky).
+- Volume under the deck: dev.498's floor min(volume, 0.4) -> min(volume, lerp(0.4, 0.25, deck)); the paint's K x
+  lerp(1, ao, 0.5 deck) (niches denser). PaintDeckSides (607) marked changed.
+- PS_SSR: a paint ray going down that misses: the ground floor PanoSky(horizon) x 0.07 (was 0.15).
+
+## 2.2.0-dev.507 (2026-12-07) - wet asphalt: the sky's sheen at a glancing angle (WetSheen 734)
+- The user (shots 43-46, overcast and rain): the wet asphalt dark grey, no sky in it, no bright band far off; at a clear
+  dusk (38, 41) the puddles fine.
+- Cause: SsrApplyAt's wet Fresnel rose at a glancing angle only up to the gloss (1.42, against glare): with WetSharp 0.4
+  (the user's, its minimum) a wet road reflected at most 0.02 + 0.38 f5 (x Reflections 0.8): ~0.15 at 80 deg against
+  water's ~0.45. The misses' sky is not it: CarCubeGroundDeck is paint-only, PanoSky under the deck only goes grey,
+  the log's probe match x 1.0-2.2 (the seen sky 0.04-0.11).
+- Now (WetSheen, P52.y, def 0.7, WET ROADS after WetDarken): the film's Fresnel climbs to lerp(gloss, 0.98, WetSheen);
+  the roughness still blurs. Face on unchanged (0.02); far off a light band of the sky. 0: as before.
+(2026-12-07) - overcast: not one grey (OvercastDepth 733)
+- The user (dev.504, preset "DLSS 5 (uplift)"): under clouds everything grey. Pairs 43/44, 45/46 (44, 46 DLSS 5).
+- Measured: the histograms nearly the same (no more contrast overall, even 5 % less), the fine high-pass a little
+  lower; their mid-bright tones darker (display 0.45 -> 0.35 / 0.41, 0.65 -> 0.59 / 0.62: 0.3 .. 0.8 EV) with the darks
+  the same; their dark parts neutral (blue / red 1.07 and 1.02 against our 1.13 and 1.08) and less saturated (0.18 /
+  0.14 against 0.24 / 0.22). The log: the scene's range (p97 over the metered level) 1.5 EV under clouds, ~3.5 in sun.
+- New 733 OvercastDepth (0.6; COLOUR, after TodWhiteBalance; Gr10.x = it x flat x (1 - night); grade cb 176 B,
+  gc[44]): flat = smoothstep of (3.2 - range) / 1.4 from our metering's read-back (autoexpo.inc g_flatF, eased);
+  PS_Grade: log2 lum down by 0.6 x it over -4 .. -1 (mid grey -2.47: the middle and bright tones, the darks kept) and
+  the dark and middle tones' cast taken 0.7 x it towards the picture's own grey (grey world, 0.85 .. 1.15).
+  Needs our eye adaptation (AeMode 1) for the range; nothing in sun.
+- The DLSS 5 preset is the same: this works under it and under custom alike.
+- Untested in game.
+
+## 2.2.0-dev.506 (2026-12-07) - overcast: not one grey (OvercastDepth 733)
+- The user (dev.504, preset "DLSS 5 (uplift)"): under clouds everything grey. Pairs 43/44, 45/46 (44, 46 DLSS 5).
+- Measured: the histograms nearly the same (no more contrast overall, even 5 % less), the fine high-pass a little
+  lower; their mid-bright tones darker (display 0.45 -> 0.35 / 0.41, 0.65 -> 0.59 / 0.62: 0.3 .. 0.8 EV) with the darks
+  the same; their dark parts neutral (blue / red 1.07 and 1.02 against our 1.13 and 1.08) and less saturated (0.18 /
+  0.14 against 0.24 / 0.22). The log: the scene's range (p97 over the metered level) 1.5 EV under clouds, ~3.5 in sun.
+- New 733 OvercastDepth (0.6; COLOUR, after TodWhiteBalance; Gr10.x = it x flat x (1 - night); grade cb 176 B,
+  gc[44]): flat = smoothstep of (3.2 - range) / 1.4 from our metering's read-back (autoexpo.inc g_flatF, eased);
+  PS_Grade: log2 lum down by 0.6 x it over -4 .. -1 (mid grey -2.47: the middle and bright tones, the darks kept) and
+  the dark and middle tones' cast taken 0.7 x it towards the picture's own grey (grey world, 0.85 .. 1.15).
+  Needs our eye adaptation (AeMode 1) for the range; nothing in sun.
+- Built and installed as part of dev.507 (the wet-road worker built over it a minute later); this entry re-added
+  after it was lost in a concurrent MODLOG write.
+- Untested in game.
+
+## 2.2.0-dev.505 (2026-12-07) - car paint under clouds: the sky as a soft box in the coat, niches kept dark (paint worker)
+- The user against DLSS 5 (shots 43/44, 45/46, overcast rain): ours grey and flat, no gloss, no sky gradient on the
+  bonnet and roof, the shade under the lips and in the niches lost; DLSS: brighter lacquer, the dome's gradient.
+- The coat's sky (CarCoatSky 558) ran only for the old paint (!pNew); the new paint had the SSR alone, whose misses
+  under the deck read the darkened cube / a flat sky.
+- PS_Sun: the new paint under the deck adds the dome as a big soft box on the peeled normal: ovUp x 0.43 (1 + 2 R.y)
+  overhead, the road 0.15, 60 % grey, x Fresnel (min 6 %) x ao^2 (niches keep their shade) x deck x CarCoatSky x 2
+  (0.5 = 1), the night's sky-light factor. CarCoatSky marked changed.
+
+## 2.2.0-dev.504 (2026-12-07) - the DLSS 5 look: a Colour preset by the numbers, the cars stand out (CarSeparation 732)
+- The user: DLSS 5 (ReShade dlss5-feed, a neural "uplift") gives a more real picture: its colour grading, stronger
+  wheels, deeper shade on the buildings, the car apart from the scene. Pairs 32/33 and 36/37: 33 and 37 are DLSS 5
+  (its smeared, painted patches on the bumper, 35).
+- Measured (Python, display values): its dark parts neutral (blue / red 1.18 against our 1.39: our split toning and
+  cool shadows), 35 % less saturation in the dark parts and 25 % in the middle, the highlights rolled off (99th
+  percentile 0.99 -> 0.86), blacks lifted (25th percentile x 2.8 in the dusk pair), more mid-scale local contrast
+  (blur 16..64 px high-pass +7..9 %), less fine sharpening (1 px -13 %).
+- grade.inc: preset 5 "DLSS 5 (uplift)" (LookPreset max 5, kParamVer {61, 504, 1}): exposure 0, contrast 1, shadows
+  +0.45, highlights -0.3, saturation 0.8, vibrance 0, temperature +0.05, clarity 0.35, dehaze 0.1, sharpen 0.05,
+  vignette 0.12, split toning 0, bloom 0.12; film curve 0.5, reds 0.85, highlights to white 0.35.
+- New 732 CarSeparation (0.5; COLOUR, after clarity; Gr7.w): PS_Grade reads the cars' mask (t120, bound for the
+  grade draw, put back after): on a car its clarity + 0.4 x it, on a wheel + 0.8 x it and its dark parts (log2 under
+  -7 .. -3.5) lifted up to 0.6 EV x it; the background round a car (16 taps, 1 % and 2.5 % of the height) down by up
+  to 0.35 EV x it. The mask has no occlusion test (a post in front of the car counts as the car).
+- PS_Grade 605 -> 756 instruction slots. Glow in the air not touched.
+- Untested in game.
+
+## 2.2.0-dev.503 (2026-12-07) - fix: the picture flickered with the wet ground on (dev.501's WetAlbPass) (wet-material worker)
+- The user: with the wet roads on and WetGround over 0 the picture blinks nearly every frame.
+- Cause: WetAlbPass runs at the game's sun draw, when the game has already bound the G-buffer albedo as a texture for
+  it. Making that albedo our render target makes D3D11 unbind it from every texture slot; only t122-124 were put back,
+  so the game's sun light (and what reads the albedo after it) ran without it.
+- Fix: all 128 pixel shader texture slots saved and put back after the targets. Asi only. Not seen in game yet; if it
+  still blinks, WetDarkStone / WetDarkConcrete / WetDarkAsphalt all 0 turn the pass off (a test). Backups *.pre503.bak.
+
+## 2.2.0-dev.502 (2026-12-07) - colour (and sky weather) "custom" kept when going to a preset and back
+- The user: COLOUR's Look preset: custom -> a ready preset -> custom lost the custom values.
+- Cause: the custom memory (PresetMemory, ini LookCustom / SkyCustom, since 1.x) was right, but the key handler set
+  the preset's values (LookApplyPreset / SkyApplyWeather) BEFORE PresetMemChanged, so leaving custom stored the preset's
+  values as "custom". Now PresetMemChanged runs first, then the preset is applied. Same fix for the sky's weather preset.
+- The user's LookCustom in the ini and the profiles is their own set (no preset's), so nothing to restore.
+
+## 2.2.0-dev.501 (2026-12-07) - wet floors darker by material: brick / stone, concrete / kerbs, asphalt (wet-material worker)
+- The user (screens 23-25): on a wet day the asphalt wet, the brick strip and the kerb dry, bright, oversaturated; in the
+  rain the brick near black. Asked: wetness by porosity, brick / stone ~x0.6-0.75 and less shine than asphalt, concrete
+  a step of its own, one state for the scene.
+- Found: the user's ini has WetDarken 0 and GameWetness 0: nothing darkened a wet floor; the wet look was reflections
+  and the raised gloss only. A smooth asphalt reads wet from them; a rough brick hardly reflects: it stayed "dry" and
+  its colour full. The old WetDarken darkened the finished pixel (the game's fog in it too: why it was turned off).
+  In the rain the brick got the wet gloss (GlossFix, DryGloss 0.75 in the ini) and puddle mirrors of the dark
+  surroundings like asphalt (road = dark albedo): the likely cause of the near black. (Not proven in game.)
+- New PS_WetAlb (gamewet.inc WetAlbPass, right before the main sun draw with the season's pass): the albedo copied, a
+  wet floor's albedo x (1 - k x wet) before the game's light (lit, shadowed, fogged as any surface). wet = the ground's
+  one wetness (WetGround as the weather sets it, RN2.x / P12.y) x facing up x open to the sky x not in a cabin / under
+  the player's car / foliage (the depth's bend) / paint / green. Material from the G-buffer albedo (sqrt stored):
+  WetStone = saturation 0.16..0.3 (brick, ochre stone, coloured paving), WetConcrete = not stone, Lum 0.4..0.52 (light
+  grey), asphalt the rest. Settings (WET ROADS, after WetDarken): WetDarkStone 729 (0.3: x0.7), WetDarkConcrete 730
+  (0.2), WetDarkAsphalt 731 (0.1).
+- Less shine on brick / stone: Wetness (SsrApplyAt) mat x (1 - 0.35 stone), puddles x (1 - 0.6 stone); GlossFix the
+  same puddle cut and the wet gloss target x (1 - 0.3 stone).
+- Cost: PS_WetAlb 1001 slots (13 temps), a full-screen pass + one albedo copy a frame, only while the ground is wet.
+  shlist.inc + PS_WetAlb (kShN 115): NewLookCC.exe rebuilt and installed with it. Installed by a background wait for
+  the other installs' NewLookCC and NFS13 closed. Backups *.pre501.bak. Untested in game.
+
+## 2.2.0-dev.500 (2026-12-07) - brick paving: parallax in the joints + a close-up grain (matbrick.inc, surface worker)
+- The user (screens 23 / 24): the red brick strip and the kerb look flat, a repeating texture; the kerb blurred and
+  stretched close up. Asked for parallax (SPOM or simpler) and detail from the same textures.
+- Choice (SPOM_PLAN.md): POM without depth writing. True silhouettes (prism GS) cost 1.5-4 ms for 1-2 cm; SV_Depth would
+  put every joint in our sun maps' shadow (they hold the flat surface) and drop early-Z.
+- The bricks = the game's 3-layer tiled shader f0aaf6ee2b3884dc (the pick of 2026-11-02: Tiling1..3 brick colour /
+  normal, a per-brick Mask choosing the layer, Decal, AO, LightMap, puddles, planar reflection). New matbrick.inc: the
+  shader rewritten from its disassembly (bytecode taken from SHADERS1.BNDL) + POM: the three layers' heights (made from
+  their normal maps by matheight.inc's Frankot-Chellappa worker / height_auto cache; t14..t16, read with the layers'
+  own normal samplers s4..s6) weighted by the mask, up to 16 steps, fades out by ParallaxFadeM. Joints: sky light (AO)
+  x 0.65 at full depth.
+- Close-up grain (SurfDetail): where a texel covers over ~2 pixels, within 12 m: 3 octaves of periodic value noise
+  (2048 / 4096 / 8192 cells per uv, so it tiles with the texture) bend the normal (0.12 slope) and the colour / AO a
+  little. No new textures.
+- Settings: BrickDepthCm 727 (2 cm, 0..6), SurfDetail 728 (1, 0..2), MATERIALS under the parallax ones; both off with
+  Parallax (129) / the section.
+- Harness (scratchpad harness.cpp, RTX 3080, FL10): with both at 0 ours = the game's in all 4 targets (max diff 0);
+  on: no NaN. Full screen 5120x1440: game 0.26 ms, ours off 0.36, POM 1.31, grain only 0.40, both 1.48 (the game
+  running beside it; worst case: every pixel bricks, 3 layers mixed). In game the strips cover a few % of the screen,
+  one layer per brick: ~0.05-0.2 ms expected.
+- Not done: the kerb. Its shader is not among the picks (not the road/pavement 55f2f243 nor the bricks): Shift+X on
+  the kerb needed, then the same treatment.
+
+## 2.2.0-dev.499 (2026-12-07) - leaves: their edges smoothed over frames, sunlight through them (foliage worker)
+- The user: the trees' leaves shimmer and grain at their edges (the game's alpha test; its G-buffer has no MSAA, so no
+  alpha-to-coverage), no light through the leaves.
+- foliage.inc: FoliageAfterDraw's replay (the matte one) also writes our leaf mask (G-buffer size, R8G8: x leaf, y
+  FoliageTranslucency) as its 3rd target (FolBlend3), cleared at the frame's first leaf draw; it runs when either new
+  setting is on (FoliageMatte 0 then changes nothing: its blend factor 0).
+- FolTaaPass (725 FoliageTaa, 1; before PhotoPass / GradePass, the final picture): on the mask grown a pixel, blended
+  with last frame's result at its place (reprojected by the depth and the camera records, kept within this frame's
+  3 x 3 colours + 10 %), weight 0.85 x the setting; no history there: a light 3 x 3 blur. Cost: two copies of the
+  picture a frame + one full-screen pass that discards off the leaves.
+- FolTransPass (726 FoliageTranslucency, 0.5; SunPass, right after our sun draw, added to its target): a leaf our sun
+  maps see lit (g_ssUp) gets sun colour x SunStrength / pi x 2 x its albedo deepened, x (0.15 + 0.85 back-light^4) x
+  (0.35 + 0.65 its shade side), faded out by 250 m. Needs our sun shadows (SunShadows) and the day's sun.
+- Own runtime shaders (kFolPostSrc), no NewLook.hlsl change. Built in the same tree as dev.500 (bricks); untested in game.
+
+## 2.2.0-dev.498 (2026-12-07) - car paint: the city in the paint again, no black sills, sparks only round the highlight (paint worker)
+- The user's shots (white GT3: day, dusk rain, night): by day nearly matte, no sky or houses in it; at dusk bluish-grey
+  sides, the bumper's bottom and the sills pure black; the flakes noisy everywhere ("in sand").
+- Causes: (1) CarCubeGroundDeck at 0.1 (the user's ini): under the deck every off-screen paint ray met the cube's city
+  x 0.1, so the paint mirrored only sky and black; with the coat's o.k = 1 - F the grazing sides went darker, not
+  lighter. (2) PS_Sun's paint volume (sills 0.42) x PaintDeckSides (0.12 under a full deck): 5 % left. (3) The flake
+  sparkle (count / expected, squared, cap 80) over the whole broad af 0.3 lobe: a grain on every panel.
+- skyrefl.inc CcMake: the factor max(CarCubeGroundDeck, 0.3); the setting's range 0.3..1 (default 0.5), marked changed.
+- PS_SSR: a paint ray going down that misses: at least the horizon's PanoSky x 0.15 (never black).
+- PS_Sun: the paint's K = max(volume x deck sides, min(volume, 0.4)).
+- PaintNewLobes: the sparks' swing x sqrt(GGX a 0.15 share at the half vector) (only within ~10 deg of the mirror
+  way), cap 24, and x 0.35 at pixels over 7.5 mm (1.5 mm -> 7.5 mm); the mean light the same. PaintFlakes (199) marked
+  changed.
+- Not changed: the coat's Fresnel (4 % face on, physical; CarPaintReflections over 1 makes it a mirror, up to 30 %).
+
+## 2.2.0-dev.497 (2026-12-07) - shade under the cars: they no longer hang over the road (car-shadow worker)
+- The hub (the user's shots by day, at dusk in rain, at night): no darkening under the cars or at the wheels.
+- Why: ContactStrength (0) is forced off since dev.465 (it ghosted behind the car) and only follows the sun anyway;
+  the screen AO's 8 samples at half size barely reach under a body; SkyVis (sky occlusion) counts a sample hidden
+  by a nearer thing (the car's own bumper / side, dev.111) as unseen and gives it the open directions' mean: the road
+  under a car got the open sky. Only the reflections had a fix (RayCars / UnderPlayer, the player's car only).
+- New CarGroundAO (724, AO section, default 0.85; P52.x, 0 with the section off): CarGroundOcc in PS_Sun, for each
+  car box in RC (the player + up to 15 nearest traffic): a box 1.9 x 4.4 m, 0.2 .. 0.8 m over the point, and four
+  wheel boxes (0.24 x 0.66 m, 0.03 .. 0.62 m, at +-0.8 / +-1.35 m), each face turned to the point counted by Lambert's
+  polygon form factor (its exact share of the cosine-weighted sky): analytic, no noise, no history, so no trails.
+  Into ao (the sky light, the game's ambient / baked light, the reflected sky), and the lamps x (1 - 0.8 x it).
+  Only on what faces up (n.y 0.4 .. 0.73 faded in), not on the cars (paint / car mask / tyres), within 150 m.
+- Check: view 3 (AO mask) shows it; the setting at 0 to compare.
+- Untested in game. Built while NFS13 ran: install on its exit (tools/install_on_close2.ps1). Backups *.dev496.bak.
+
+## 2.2.0-dev.496 (2026-12-07) - clouds: thin ones in shade no longer darker than the sky (sky worker)
+- The user's day shot: a dark vertical smudge in the sky "like dirt"; night shot: green vertical stripes over the city.
+- The smudge is one of our clouds: a small thin one (a column: base 800 m, layer 6000 m) in shade. Its light there is
+  the sky's (ambient) x SK0.z (cloud brightness 0.25): 1/4 of the sky behind it, so a thin one read as a dark smear.
+  Cloud rig (day: sun 35 deg, the game's day colours from NewLook.log): powder is not it (no change without it).
+- Fix (clouds() Li): the ambient x lerp(clamp(1 / SK0.z, 1, 4), 1, powder): a thin part lit by the sky as bright as the
+  sky, dense parts as before. Rig: pixels darker than 0.8 x sky 2.8 -> 1.15 % and 3.1 -> 0.76 %; dense bellies keep
+  their shape; sunset mean +0.015.
+- The green stripes: our northern lights (SkyAurora 519 = 2.3 in the ini, default 1; SkyAuroraSpeed 6 = max), meant.
+  At night with cover under ~0.6 they show; the rain does not hide them (only a thick deck does). Not touched.
+- Built while NFS13 ran: tools/install_on_close2.ps1 waits for its exit (PID 69116). Backup sky.inc.dev494.bak.
+
+## 2.2.0-dev.495 (2026-12-07) - exposure and look: the dusk and the night brighter, shadows not crushed, finer clarity
+- The user (shots by day, at dusk in rain, at night in rain): flat by day, too cold and dark on the car and in the
+  shade at dusk, dark and murky at night with shadows black. Glow in the air not touched (the user's wish).
+- The log: at dusk metered 4.5 EV under a clear day while ours stood at AeMaxUp's +1 EV cap (g_nightF still ~0 over
+  the horizon); at night AeStrength 0.6 + AeNightEV left the night ~2.6 EV under the day.
+- autoexpo.inc: the dusk's share tw (our sun 20 deg .. -8 deg, smooth; the game's night share without our sun): the
+  cap + 4 EV x tw, the strength at least 0.8 x tw (lerp from AeStrength), the anchor not learned while tw > 0.05.
+- grade.inc TodWhiteBalance: the blue hour's cool 0.3 (was 0.6), tint 0.08 (was 0.15), none at night (was 0.4 of it).
+- PS_Grade: dehaze none on a dark picture (average lum 0.01 .. 0.06) and only a share of the veil off pixels darker
+  than 4 x it (was: the full veil, floor x 0.4: night shadows went black); clarity adds a 4 x finer level (x 0.6,
+  +-0.75 EV) to the big one; NightPurkinje x 0.5 (was 0.75) and its rod light held at 0.85 .. 1.15 of the pixel's
+  luminance (was 0.5 .. 1.6: warm dark places got darker by half).
+- Untested in game.
+
+## 2.2.0-dev.494 (2026-12-07) - phantom casters: the shadow-only far meshes are the phantom, not the dropped LODs
+- The user (2026-12-07): checked in game, the spillway phantom is gone ("всё отлично").
+- The user (dev.493, from downtown to the spillway): the same shadow. Log: 7.6-8.7k big casters, 73-200k shadow draws
+  left out per 1800 frames (the old rule took real terrain), yet the phantom stayed; the "never drawn in the picture"
+  suspects around the camera: 28 45 4547 R 366, -254 17 4668 R 361 / 641, 93.9 73.1 4953.5 R 381 (all at the spillway).
+- BigPhantom: a big caster (R > 20 m) known for 300 frames, never drawn in the G-buffer, the camera within R + 100 m:
+  left out of our sun maps, the caster list and the lamp faces. A caster the picture draws is always kept now.
+- LscFlags + 16 (was + 8): the lamp faces made by dev.491-493 drawn again.
+- (The log's "exception ... NewLook.asi+8f791" = PropScan in PropThread: inside its __try, harmless.)
+
+## 2.2.0-dev.493 (2026-12-07) - phantom casters: the table a hash (it thrashed), suspects logged
+- The user (dev.492): the spillway's phantom still there after flying away and back. Log: 512 entries full, 41306
+  "new" in 1800 frames (big casters evicting each other: an evicted one lost its picture sighting), 14-29k shadow draws
+  left out per 1800 frames.
+- Big* table: 16384 entries by key hash (8 probes); an entry is reused only when not touched for 1800 frames; full:
+  not tracked (counted). Log "(1800 frames)" line gains "not kept: full".
+- New log (300 lines max): "big caster around the camera never drawn in the picture (kept)": a shadow-only mesh whose
+  sphere holds the camera: the phantom's suspects when the rule does not take it.
+
+## 2.2.0-dev.492 (2026-12-07) - crash fix: a phantom caster left the caster list in the middle of the shadow pass
+- dev.491 crashed 70 s in (NewLook.asi+b62ee = SsFlush + 0xb6e, from SsAfterDraw): SsAfterDraw's ScRemove freed the
+  entry's SsRec while the pass's g_scList still held its slot; SsFlush drew from freed buffers.
+- Now the phantom's key goes into g_scDrop (256) and ScTick (frame start, the list empty) removes it.
+- dev.491's log (02:22): 28 phantoms left out, most at one placement (-45 21 4629, R 110-275 m, many meshes: the
+  terrain's chunks), "drawn by the picture 61 frames ago". To be checked by the user that real shadows stay.
+
+## 2.2.0-dev.491 (2026-12-07) - phantom casters: far LOD pieces the picture dropped leave our sun and lamp shadows
+- The user (dev.490): the spillway's phantom shadow still there by day (sun shadows on) and at night (lamps), also with
+  the lamp maps' disk off. So the game draws the far LOD piece (7A_C2_8A_10) in its widest shadow cascade every frame:
+  dev.490's "unseen" rule never fires; the lamp faces are made from that cascade too (dev.381-383's spillway case).
+- sunshadow.inc Big*: every placed shadow caster with R > 20 m is noted (key = WeInstKey, as in every pass; up to 512,
+  their index counts in a bit set). WeBefore: a draw with such a count, into the G-buffer (normal target bound, or 3+
+  targets), marks its sighting. A big caster the picture drew before but not for 60 frames, its sphere holding the
+  camera or within 60 deg of the view (and R + 150 m), is a phantom: left out of our sun maps (and the caster list) and
+  of the lamp faces (LsAfterDraw). Never drawn in the picture (a shadow-only mesh): kept.
+- LscFlags + 8: lamp faces on the disk made before are old, drawn again.
+- Log: "phantom caster left out: at x y z, radius R, N indices" once per caster; "phantom casters: ..." every 30 s.
+- Limits: start the game right at the spot and the LOD was never seen in the picture: kept till you go away and back.
+
+## 2.2.0-dev.490 (2026-12-06) - sun shadows: a far LOD piece of terrain no longer casts a phantom shadow up close
+- The user (Blender, unit 68): 7A_C2_8A_10 is a far LOD of the hillside lying over the near terrain; the game drops it
+  as the player comes near, but its shadow stays. Cause: the caster list (dev.318) keeps every still caster the game
+  drew for its shadows; the "gone" rule (unseen > 60 frames, closer than 40 m in front, camera outside R + 2) never held
+  for a mesh hundreds of metres wide.
+- ScTick: a caster with R > 20 m, unseen by the game's shadow draws for > 120 frames, the camera inside its sphere or the
+  sphere in front (horizontal fw > 0.7 l - R) within R + 100 m, leaves the list (counted as "gone"). It comes back if
+  the game draws it again (far away). Likely also the "phantom sharp shadows in the mountains" of the TODO.
+- Check: ShadowCasterCache (616) off should also remove it (not tested); now with it on the phantom should go within ~2 s.
+
+## 2.2.0-dev.489 (2026-12-06) - the lamp map saved in the background: no 150 ms stall every 3-10 s
+- The user (via the hub): the free camera jerks far from the car, the game seems to pause there. The log: a frame of
+  145-205 ms right after every "lamp map: 11331 lamps saved": every 10 s (the stats' tick, g_mapDirty) and every 3 s
+  with lamps by sample open (F3 + Ctrl+M), the effects on or off. MapSave wrote NewLook_lamps.txt (1.3 MB) and
+  BakeExport NewLook_bake_lamps.txt on the drawing thread.
+- Why so often: lampplace.inc's copies following their fitting counted a move of 1 mm / 0.2 deg (the passes'
+  matrices differ by that): dirty every pass. Now 1 cm / 0.5 deg.
+- MapSaveAsync (the periodic saves: the stats' tick, lamps by sample's 3 s): the lamps copied and the bake rows
+  worked out on the drawing thread (BakeRowOf), a thread writes both files (.tmp, then MoveFileEx: closing the game
+  mid-write keeps the old file); one at a time (busy: the next tick). MapSave (keys, menus, closing) waits for it, then
+  writes as before. Log: "lamp map: N lamps saved (in the background, X ms)".
+- Not changed: the baked light follows the camera (bake.inc, g_cam[3]); in the lamp editor (F3) it is off by design
+  (every lamp live).
+
+## 2.2.0-dev.488 (2026-12-06) - follow mode 4: lamps not drawn now blink in the game's step
+- Trace (dev.487): the selected lamp follows the glare exactly (0.73 s on, 0.73 s off, glare 3 cm from the lamp); the
+  ones out of step were lamps whose fitting is not drawn now (their group's blinking) and a re-learn after the mode was
+  cycled (dev.486 cleared the learnt glare).
+- Each sample times the game's blinking from its seen lamps (on / off lengths, last rise); its lamps not drawn now
+  blink with that timing (2 min after the last seen rise; then their group's). The learnt glare kept when cycling the
+  mode; learnt again only where it is drawn in under 5 % of the frames.
+
+## 2.2.0-dev.487 (2026-12-06) - follow mode 4: a frame-by-frame trace
+- The user: mode 4 learnt the glare (432, 1024 wide) but the lamp blinks out of step and smoothly, as its group's.
+  Trace of the selected lamp (mode 4, window open): 300 log lines "lamp trace": the fitting seen or not, every draw of
+  a glare key within 6 m (sample, distance, height to the lamp, texture width), game / OWN blinking, value, own value.
+  Glare draws of another texture width kept in the list (marked), not counted as lit.
+
+## 2.2.0-dev.486 (2026-12-06) - follow the game's light: mode 4, the game's glare
+- Probe (dev.485) at a blinking signal: the head and its passes drawn every frame, no constant changes; one more draw
+  (432 indices, 1024-wide texture, its own pixel shader) in ~50 % of the frames: the game blinks by drawing a glare.
+- Follow mode 4 "lit = the game's glare": the glare draw learnt by the probe (select a lamp of the sample, stand by it
+  5 s): a textured draw within 4 m in 15..85 % of the frames, not the fitting's own (widest texture of several);
+  saved "Z a b base tw". Its lamps lit while that draw (same texture width) is within 2.5 m (last 2 frames), dark while
+  the fitting is drawn without it, the group's blinking when the fitting is not drawn. Choosing mode 4 learns again.
+
+## 2.2.0-dev.485 (2026-12-06) - follow the game's light: a probe round the selected lamp
+- The user: mode 3 never lit, "the game's light here drawn 1657 frames ago": the game draws no light volume there.
+  Probe (the samples window open, a followed sample's lamp selected): every world draw within 4 m of it (key, pixel
+  shader, texture width, share of frames drawn) and the floats that change in its world constants (from its offset)
+  and pixel shader constants 0..3; logged as "lamp probe" every 5 s, 4 times (again for another lamp).
+
+## 2.2.0-dev.484 (2026-12-06) - follow the game's light: mode 3, the game's own light drawn there
+- The user: the yellow stays lit, the red's blinking looks like a glare on top. dev.483's log: the red head drawn with
+  the same texture all the time (#5adf8337, every sampled frame), the yellow's never with its own: the blinking is not
+  in these draws' textures. New mode "lit = the game's light here": while the fitting is drawn (within 15 m), the lamp
+  is lit when the game drew its own light volume at it (GlNote: MapLamp.glSeen, within 3 m) in the last 3 frames.
+
+## 2.2.0-dev.483 (2026-12-06) - follow the game's light: every sample at a draw key
+- The user's window: "no fitting of its sample drawn within 15 m (24 seen)" for a sample_5 lamp. The red and the yellow
+  samples share one draw key (201 0 0, one model); LpFollowDraw took the first sample at the key only, so every head
+  went to sample_4. Now each sample at the key judges the draw (LpFollowOne): its own texture size / format / pixels.
+  The log showed the red head drawn untextured (dark) and with sample_5's pixels #5adf8337 (lit): mode 1 fits both.
+
+## 2.2.0-dev.482 (2026-12-06) - follow the game's light: diagnostics
+- The user: still not lit. dev.481's log only had the first (untextured) pass of each object. Now every followed draw
+  within 40 m of the camera is logged every 60th frame (150 lines), and the samples window shows for the selected lamp
+  (one of the sample's) its fitting's distance, lit / dark and how many objects (lit) were seen last frame.
+
+## 2.2.0-dev.481 (2026-12-06) - follow the game's light: other models at the same draw key left out
+- The user: dev.480's follow did nothing. Log: the sample's draw key (201 indices from 0, base 0) is shared by other
+  models (256x256, 1024x256, 512x512 textures), all "dark", and the lamp took the nearest. Now a textured draw of
+  another texture size / format is skipped; passes merged within 0.3 m (was 5 cm); a lamp is lit if any seen object
+  of its sample within 0.5 m of the nearest one is lit.
+
+## 2.2.0-dev.480 (2026-12-06) - lamps by sample: "follow the game's light"
+- The user: tie the blinking of these lights to the game's texture showing; when the game draws none, the group's own.
+- Per sample (new row, under "compare vertex data"): off / lit = this texture / lit = another texture (made dark;
+  a sample made with no texture: lit = any texture). The game's draws followed: index count + start + base of the
+  sample's own draw and of every draw it was found in (kept as "W" lines). worldedit.inc WeBefore calls LpFollowDraw
+  for every world draw (also with the editor closed) when such draws exist (a hash table, g_folN): the object's place
+  and lit / dark (any pass lit = lit; the pixels' hash when the sample has one), per frame. LampBlink (newlook.cpp)
+  -> LpGameBlink for a sample's lamp: the nearest seen object of its sample within 15 m (last frame) sets lit / dark,
+  0.08 s fade; not seen for 0.5 s: its group's blinking (LampBlinkOwn). Log: "lamp follow:" lines (60).
+
+## 2.2.0-dev.479 (2026-12-06) - lamps by sample: texture pixels read without waiting; rarer checks
+- The user: dev.478 works but FPS fell a lot. LpTexHash copied a mip out and read it at once (the CPU waited for the
+  GPU) for every new texture seen. Now: the copy queued (8 at a time), read 2+ frames later with DO_NOT_WAIT
+  (LpTexTick); meanwhile the draw is looked at again in 5 frames. Hashed only when a sample compares pixels and has the
+  draw's texture size / format (LpTexWanted). Placement looks at each object every 60th frame (was 20).
+
+## 2.2.0-dev.478 (2026-12-06) - lamps by sample: "compare texture pixels"
+- The user: red lights still put on yellow ones: one texture size and format (64x64, 70), other colours.
+- LpTexHash: the pixel shader's slot-0 texture, a mip of at most 64 x 64 copied to a staging texture and read at once
+  (BC blocks / rows hashed), kept by pointer + description (4096). A new sample keeps it (thash; "H use hash" line) and
+  compares it by default (new row "compare texture pixels", under "ignore texture"); placement hashes only if a sample
+  asks. The test table shows both hashes. Samples made before: make them again.
+
+## 2.2.0-dev.477 (2026-12-06) - lamps by sample: the look from the textured pass; each sample's own look
+- The user: samples made with texture 0x0 (a sign: 256x256 fmt 70 in the test). An object is drawn in several passes,
+  its shadow / depth ones with no texture; the sample took whichever draw came first. Now it waits (30 frames after
+  the mesh is read) for a draw with a texture; none: untextured as before (traffic light heads unlit).
+- Placement: the per-object "seen" key holds its textured and untextured passes apart (the first seen held the other
+  off 20 frames: the test flipped blue / green as you looked around), and each hit is placed only if its own sample's
+  look fits the draw (before: any sample's look let all shape-fitting samples in). Test: an untextured pass of a
+  textured sample is not judged. Samples made before with 0x0: make them again.
+
+## 2.2.0-dev.476 (2026-12-06) - lamps by sample: "compare vertex data"
+- The user: red heads still fit the yellow sample (dev.475's neighbours: none within 2 m; the gantry's 4 heads are
+  the same pieces in one mesh, no texture in slot 0 while unlit; a texture when lit: blue/green flips in the test).
+- WeMesh.gsig (worldedit.inc): each piece's vertex bytes but the place, hashed per corner and summed (any order).
+  A new sample keeps its anchor's and neighbours' (asig, esig; "G use anchor e..." line). New row "compare vertex
+  data" (under "ignore texture"): the anchor's and neighbours' must match too (matching and test: blue if not).
+  Samples made before: "make the sample again". The test log and the creation log show the signatures (#xxxxxxxx).
+
+## 2.2.0-dev.475 (2026-12-06) - lamps by sample: a new sample's neighbours (red / yellow traffic light heads)
+- The user: a traffic light's red and yellow heads are the same piece (35v 52t + its lens), no texture in slot 0
+  (look 0x0), so both samples fit every head and the lamps went on one or the other. New row "its neighbours, m"
+  (under "new sample"; for the next sample made): touching only (as before) or + the object's pieces within 0.5 / 1 /
+  1.5 / 2 / 3 / 5 m (nearest first, not over 2 x that size), kept as more "E" pieces: a place fits only with them where
+  they were (the red head: two heads below it; the yellow: one above, one below). kLpExtra 8 -> 16.
+- Making a sample now logs all the object's pieces (vertices, triangles, size, distance from the anchor).
+
+## 2.2.0-dev.474 (2026-12-06) - lamps by sample: shape tolerance per sample
+- The user: a sign 4 cm smaller than the sample (5.64 x 4.85 vs 4.89) failed the shape fit. New row "shape tolerance,
+  cm" (under "ignore texture", K/L: auto, 1, 2, 3, 5, 7, 10, 15, 20, 30, 50, 75, 100). Auto = as before (1 % of its
+  size, at least 1 cm). LpTol(S) everywhere the tolerance was used (matching, touching pieces, test, its table); the
+  any-order search's early stop (64 x tol^2) grows with it. Saved as "D <cm>" after the sample's S line.
+
+## 2.2.0-dev.473 (2026-12-06) - lamps by sample: "ignore texture" per sample
+- The user: road signs are the same fitting with another texture (other text, 2048x2048 fmt 70 vs the sample's 1024x512
+  fmt 76): the test showed them blue (other look). New row "ignore texture" (under "sample", K/L or Enter): the
+  sample's texture size / format no longer compared, only the vertex stride (LpLookOk: auto placing, the draw's
+  pre-check and the test). Saved as a "T 1" line after the sample's S line (older builds skip it). g_bsVer bumped.
+
+## 2.2.0-dev.472 (2026-12-06) - lamps by sample: room for 256 samples (was 48)
+- The user asked for 128 or more. kLpMax 256 (lampplace.inc); the "full" message now gives the number.
+  Per-draw sample loops stay linear (256 cheap compares); NewLook_lamp_samples.txt format unchanged.
+
+## 2.2.0-dev.471 (2026-12-06) - world editor: room for 4096 model kinds (was 256)
+- The user: Ctrl+, (a model's baked light, every object of it) stopped working, "not below 100". Their
+  NewLook_world.txt had 256 kind lines: the list was full, a new model got no entry ("baked light 100%" in the log).
+- Now kWeKinds 4096. WeKindFind by an open-addressing hash of the sig (was a loop over all); the draw's test
+  (WeBefore) by a 65536-bit set + a hash of the kinds' index counts (WeKindCnt; dev.457's 4096-bit set + loop).
+  Both made again when the list changes (g_weKindVer: load, add, remove). A full list now says so.
+
+## 2.2.0-dev.470 (2026-12-06) - Low also turns off WET ROADS and car paint reflections; your values back after Low
+- The user: Low turns off the whole WET ROADS section (SecWet 249) and the cars' screen reflections (CarPaintReflections
+  109, "Отражения на краске машин", in CARS).
+- "Low only" rows (a value on Low, QK on the rest): 249, 109, and STREET LAMPS' switch 251 (was {0,1,1,1,1}: High
+  turned the lamps on even if the player had them off); the game-light rows of dev.468 are such rows too.
+  Going to Low stores every preset row's value (g_qualLowKeep; ini QualityLowKeep, written only while Low); leaving
+  Low for another preset puts those rows back as they were, then SecEnforce. Custom keeps its own memory as before.
+- Checked: REFLECTIONS lost nothing. dev.464 moved its car paint rows (CarPaintReflections, clear coat, flakes, paint
+  finish, sky probe, the new paint model...) to the new CARS section; the rest sit under collapsed sub-headings in Fine
+  (the Graphics tab shows the three main rows + "27 more in Fine").
+
+## 2.2.0-dev.469 (2026-12-06) - settings profiles can be renamed in the menu
+- The user: profiles renamed in game. New row "Profile: rename" (param 723 ProfileRename, an action: L) under the
+  other profile rows (Quality group, quality custom). L starts typing the chosen slot's name: the row of the slot shows
+  "N: name_"; letters of the keyboard layout now (ToUnicodeEx with the window thread's HKL, Russian too), Backspace,
+  Enter keeps (trimmed; empty = no name), Esc leaves it. Max ~60 bytes UTF-8.
+- Names now in scripts/NewLook_profiles/profileN.txt (UTF-8, one line), not [Profile] Name= in the ini (the ini API
+  would mangle UTF-8 through the ANSI code page). profile1.txt / profile2.txt written for the two existing slots.
+- While typing: Keys() returns at once (no other key works; DroneCam held), and g_profBlock holds EVERY key back from
+  the game (menukeys.inc: DirectInput state / events, window messages incl. WM_CHAR, the exe's GetAsyncKeyState),
+  kept till all keys are up after Enter / Esc, so neither reaches the game.
+
+## 2.2.0-dev.468 (2026-12-06) - presets: lighting kept, Low = game light; settings profiles; no section marks
+- The user: no marks by the sections' names in the left rail (the settings inside keep theirs). menuui.inc UiSettings.
+- Presets (sections.inc kQual): a keep value QK (-12345) - the preset neither sets nor checks that setting.
+  - Medium: no star filter / smear / car ray burst (562, 570, 578 = 0 on Low and Medium; as set above); bounce
+    light 0 (was already); "Stars / smear / burst: full res" (577) only Ultra / Extreme.
+  - The lighting is never changed by a preset: the LampShadowMaps row (39) gone.
+  - Low: STREET LAMPS off (SecLamps 251 = 0, 1 on the rest) and the game's own light on in full (448 road lamps,
+    449 park & wall lamps, 451 halos, 452 beams, 459 near lights, 552 glows, 444 baked lamps, 450 road's baked
+    light = 1 on Low, kept above). QualApply calls SecEnforce now.
+  - Grass (261) only on Ultra / Extreme.
+  - QualityCustom from older builds (other row count) is ignored, as before.
+- Settings profiles (new profiles.inc, params 720 ProfileSlot 1..5, 721 ProfileLoad, 722 ProfileSave): in the
+  Quality group, shown while the quality is custom. Files scripts\NewLook_profiles\profileN.ini ([NewLook] as the
+  main ini, [Profile] Name= optional, shown as the slot's text). L on "load": LoadIni from the slot + PresetMemLoad,
+  then the main ini saved. L on "save here": SaveIni into the slot. Changing the quality rebuilds the menu (rows).
+- The user's settings before the check restored (snapshot 5 Dec ~23:30): scripts\NewLook.ini; the 01:06 file kept
+  as NewLook.ini.bak_0106; profile 1 = before the check, profile 2 = 6 Dec 01:06. WetDebug left 0 (was 2: a debug).
+
+## 2.2.0-dev.467 (2026-12-06) - menu marks: red dot new, violet dot changed (since 2.1.0); no experimental marks
+- The user: no experimental marks; a small red dot on settings new since NewLook 2.1.0, a violet dot on changed ones,
+  and the same said in the setting's description.
+- MarkOf: kParamVer only (all its entries are 2.2.0 builds, after 2.1.0): c 0 red MK_DOT, c 1 violet. No stars, no
+  age colours, no squares (kExpParams no longer read; WEATHER's orange square and "(experimental)" in its hint gone).
+  Sections: red if any new setting, else violet. The view list's new views: a red dot.
+- The description window: "Новое после NewLook 2.1.0 (в 2.2.0-dev.N)" / "Обновлено после NewLook 2.1.0 (...)".
+
+## 2.2.0-dev.466 (2026-12-06) - quality presets redone; a fifth level EXTREME
+- The user: Low / Medium / High / Ultra brought up to today's settings, plus EXTREME (everything at its best, whatever
+  it costs); the user fine-tunes the values after.
+- sections.inc kQual: 26 -> 52 rows, v[5]. High = today's defaults exactly (a fresh ini reads "High"). New in it: the
+  kept casters (617), the far maps' sun step (185), the over-2-frames tricks (292, 294, 293, 297), the cloud reach (495),
+  SkyFast (256), the reflections' sky speed (283), the moon mask (513), the reflections' reach (66), SsrRay (165),
+  ReliefSky2 (298), the grass (262, 291), the lamps' full-quality count (473), screen / soft shadows' and full detail's
+  reach (458, 515, 468), the glow (490, 595), LampBestHalf (596), LampCarFull (589), FarCones (501), the seasons'
+  distances (319, 324, 694), StarFullRes (577). LensDropsOn (230) out: a look, not a cost.
+- Ultra: more reach, budgets and resolution (clouds 80 %, lamps at full size, lamp shadow maps 39 and the city's height
+  map 186 on), the over-2-frames tricks kept. EXTREME: those off too, clouds 100 % and quality 1, every reach and
+  budget at its top (lamp shadow objects 2000, kept casters 2500, snow 200 m). Shadow maps stay 4096 x 4 (each 64 MB:
+  D3D11's ~128 MB a texture).
+- kQualTop = 5 (P_QUALITY 0..5; menu.inc / menuui.inc clamps; bench: EXTREME measured too, under the same address-space
+  guard as Ultra). Russian: Низкие / Средние / Высокие / Ультра / ЗАПРЕДЕЛЬНЫЕ. kParamVer { 240, 466, 1 }.
+- QualityCustom's ini buffers 512 -> 1024 (52 values). A saved QualityCustom of 26 values is not read (custom memory
+  starts again).
+
+## 2.2.0-dev.465 (2026-12-06) - menu: no duplicates, capitals, no preview pictures, contact shadows gone
+- The user (dev.464 screenshots): main settings showed again inside their sub-headings (with a second MORE divider):
+  OrderGroup leaves a group's main settings out of its sub-headings (a sub-heading left empty is not shown).
+- No "MORE" caption: a thin line under the main settings only. Every name starts with a capital (UiCap: labels,
+  sub-headings; Latin and Cyrillic, after a child row's indent). A main row with no simple name ("Sun path") uses its
+  own translated label.
+- Preview pictures off (kUiPictures false; the user adds pictures in a later update): the window is "ОПИСАНИЕ".
+- Contact shadows (ContactStrength 0 .. ContactBias 10, H_CONTACT) out of the menu and forced off in SecEnforce: they
+  do not work (they ghost behind the car; off by default since then, see "Screen-space contact shadows ghost").
+- Renamed: "screen reflections" -> "экранные отражения", "the river" -> "water" / "вода".
+- Quality presets (Low .. Ultra + a new EXTREME): handed to a separate session (nl-quality).
+
+## 2.2.0-dev.464 (2026-12-05) - menu regrouped; a new section CARS
+- The user approved the regrouping (MENU_GROUPS.md) and chose a new section "Cars".
+- sections.inc: S_CARS (switch SecCars, param 719: not in the 242.. row, so SecP(s) gives a section's switch; every
+  P_SEC0 + s now SecP(s)). CARS: the paint finish (285-289, with the colour strips), the new paint model and its
+  parts, reflections on the car, light and shade on the car (from SKY), tyres. Its kill list: 605, 285, 586 (285 out
+  of REFLECTIONS' list). Main rows: finish, new paint model, paint reflections. In the sun pass lists.
+- Every section regrouped by what the player sees: main rows, then sub-headings by topic (34 new: far mountains,
+  clouds, night sky, haze, spray, grass, glow, where lamps shine, the game's lamps and effects, car rain in 5, spring /
+  autumn / winter, star filter / smear / bursts, ...), then performance ("quality (what it costs)" now reads
+  "производительность"), debug last (dim). The lamps' 40-row flat list is in sub-headings now. adv[] 96 -> 112.
+- Debug stays at each section's end (not one shared group: simpler; the user can ask). 551/552 (the game's glows,
+  spray) under Lamps > the game's lamps and effects. 621-623 (car shadow) stay in SHADOWS (its switch kills them).
+- ProfileOnly (491) up to 16 (15 is CARS now, 16 the grass). Bench: g_qbCost has CARS' entry.
+
+## 2.2.0-dev.463 (2026-12-05) - menu: On / Off rows, the paint colour strips back, all Russian, main settings apart
+- The user: every 0/1 setting should read ON / OFF; the paint finish's colour strips (old menu, 1.98c) back; translate
+  everything; the main settings set apart from the rest even in the Fine tab.
+- menuui.inc: UiIsBin / UiChoice: a setting of only 0 and 1 (step 1) with no own words reads On / Off (green / red),
+  in both row kinds and the preview's file name (a value picture). UC_STRIP: the hue / brightness / saturation strip
+  under PaintFinishHue / Bright / Sat when PaintFinish is set, with a marker at the value (rastered per pixel).
+- Fine tab: a group's main settings (the Graphics tab's rows) drawn larger with an accent bar, then a MORE divider,
+  then the rest; debug / test / noise sub-headings drawn dim. UiSmallRow returns its height.
+- Russian: 24 settings had no Russian (FarDeck*, SkyCloudBase/Thick/Dist, LampFarGlow*, FarCones*, LampSoft*, the
+  lamp priority rows, LampZones, LampHidden*, LampDebug, MoonMaskQuarter): labels + help in both languages
+  (lang_p2.inc). ~90 choice words (kUi in lang.inc); the built strings in ChoiceText (the clock, "now ...", units,
+  eye adaptation, lamp groups) in Russian when Ru(). The Language row's English label was mojibake: fixed.
+- NewLook_MenuDump(path): every group's rows as text (Russian missing marked) for checks without the game.
+- Still to do (the user's): the 2 / 3 key aliases (dev.453) out before the release (TODO.md); the regrouping of the
+  sections (a proposal first).
+
+## 2.2.0-dev.462 (2026-12-05) - traffic headlights fade in
+- The user (dev.461: better): a car coming out from behind the camera visibly switches its headlights on. Why: the
+  cars are known only from their main-view draws (carlights.inc); one behind the camera is not drawn, so it is new
+  when it shows, then lit after 0.25 s seen driving, at full strength at once.
+- Now: Car.litT; CarLights fades the light in over 0.4 s (smoothstep) from then. A car clearly driving (smoothed
+  speed over 6 m/s, steady, forward) is lit after 0.1 s (parked ones still 2.5 s, others 0.25). Re-found lit cars keep
+  their litT: no fade again.
+- The real fix would be the cars from the engine (the traffic manager's slots, dev.58z3): every car, seen or not.
+
+## 2.2.0-dev.461 (2026-12-05) - soft headlight shadows: no taps where the light gives nothing
+- The user: CAR LIGHTS heavy at night, COLOUR costly. Their night log (2560x1440): with CAR LIGHTS on the game's own
+  part of the frame grew ~3.9 ms (19.1 -> 25.8 ms GPU frame; the mod's passes +2.8: far lamps +0.8, refl. apply +0.5,
+  tiles, rain/trails). The game's headlight light is our copy (headlight.inc kHlSrc, HeadlightShadowSoftness 12):
+  16 shadow taps on every pixel of each light's volume, inside the cone or not.
+- Now: the light's reach first (in the cone, attenuation, n.l, the pattern, the colour); none: 0 without the taps (the
+  result was 0 there anyway). Then 4 outer disc taps; all lit / all shadowed: that, else the 16 (edges only).
+  One exit (fxc X4000 on an early return). fxc ps_4_0 both variants: clean.
+- COLOUR: the look pass 0.8 ms by day, to 1.25 at night (the smear LensStreaks 2.1 + StarFilter 2.05 at full res,
+  StarFullRes 1: ~12 full-size passes). Not changed: StarFullRes 0 puts them at half size (a setting).
+
+## 2.2.0-dev.460 (2026-12-05) - Debug: the game's passes' GPU time (GamePassesGpu 718, gpupass.inc)
+- The user: what of the GPU can go (the game's work the mod covers anyway). For the run the engine's token 27
+  (OMSetRenderTargets) handler is wrapped: a timestamp query before each target change, a disjoint query per frame (a
+  frame: the playback's buffer or read pointer going back), a ring of 6 frames read back without flushing. Segments
+  named by their targets (RT0 size / format / count, DS size) and the n-th time this frame; draws counted in the
+  permanent draw wrappers. 10 s as the mod is, 10 s with g_userOn off. NewLook_gamepasses.txt: per segment and by targets.
+
+## 2.2.0-dev.459 (2026-12-05) - the VS constant buffer binding: mirrored from Direct3D's own calls
+- dev.458 in game: after 10497 checks (~28 s) slot 1 differed from the engine's commands (another binder on the
+  immediate context), and the fast path stopped for good. Now VSSetConstantBuffers is hooked in code (HkVSSetCB, ~1k
+  calls a frame) and mirrors every binding on the immediate context (the engine's handler 1 no longer wrapped); the
+  engine's draw handlers (6, 14) still mark its draws. A mismatch forgets the slots till bound again; 50: off for good.
+
+## 2.2.0-dev.458 (2026-12-05) - into the engine: the VS constant buffer binding read from its commands
+- engtok.inc TkPermInstall (frame 300): handlers 1 (VSSetConstantBuffers), 6 (DrawIndexed), 14 (DrawIndexedInstanced)
+  of the engine's token table wrapped for good. 1 keeps the binding per slot (start, count, the pointers at the handler's
+  16-byte aligned place); 6 / 14 set g_tkDrawCtx while the engine's draw runs. TkVsCb: inside an engine draw, the slot's
+  buffer without VSGetConstantBuffers + Release (WeBefore, WeInstKey). Checked against Direct3D on the first 3000 and
+  then every 64th; one mismatch: not used again, logged. "engine: the last 30 s" lines in the log. TkCheck shared with
+  the command log (which now saves / puts back these wrappers as the table's entries).
+
+## 2.2.0-dev.457 (2026-12-05) - draws: the world editor's per-draw kind loop gone
+- The engine command log (dev.456): with the mod on a game draw costs 0.74 us in the engine's handler, off 0.41 (+5.2 ms a
+  frame on ~12.6k draws); the hooks' log: SsBeforeGameDraw ~2.1 (the sun shadow pass's real work) and WeBefore ~2.1 ms.
+  WeBefore looked through every model kind (the user's file: 256, 64 bytes each) on every draw for one with the draw's
+  index count (dev.433). Now the counts are a 4096-bit set made once a frame; only a draw whose bit is set looks through.
+
+## 2.2.0-dev.456 (2026-12-05) - engine command log: + 10 s with the mod off
+- The user: "first a measurement without the mod". EngineTokens 717 now takes two windows (TkMeasure): A 10 s as the
+  mod is (the one-pass record in it), B 10 s with g_userOn off (as Y; skipped if the mod was off, the lamp placement
+  or a bench runs), then on again. NewLook_engtok.txt: both tables and A - B per token (the mod's part under each).
+
+## 2.2.0-dev.455 (2026-12-05) - engine command log: works with MW2012FpsUnlock
+- dev.454 in game: "the interpreter is not as expected (05 90 90 ..): not touched". MW2012FpsUnlock's "command replay
+  guards" put a jmp at 0xd9abe3 to its stub (test / je / cmp edx, 0x45 / ja / mov eax, [edx*4 + 0x10e6c50] / jmp back):
+  the same table, a range check first. The check now accepts that (the jmp's stub loads from the table).
+
+## 2.2.0-dev.454 (2026-12-05) - Debug: engine command log (EngineTokens 717, engtok.inc)
+- ENGINE_RECON.md 1.4, the first step into the engine: for 10 s the 69 handlers of the engine's token table (0x10e6c50,
+  .data) point at TkWrap (one wrapper: the token is the dword before the read pointer, its argument length how far
+  the handler moved it; __thiscall, no stack arguments: called back as __fastcall), then are put back. The
+  interpreter's load (0xd9abe7) is checked first; nothing changes if it differs. NewLook_engtok.txt: per token a
+  frame's count, argument bytes, time; one whole playback pass (from the interpreter's start of a buffer to the next)
+  with its first 8 argument dwords, PSSetShader's shader named by PsNameOf.
+
+## 2.2.0-dev.453 (2026-12-03) - key aliases: 2 = Y, 3 = Ctrl+J
+- The user: "aliases: Ctrl+J on 3, Y on 2". Top-row 2 toggles the mod as Y does (not with Ctrl / Shift); top-row 3
+  opens / closes the world editor as Ctrl+J does (not with Ctrl / Shift). Y and Ctrl+J still work. Both digits are
+  read every frame (Pressed keeps its state). Free before: the mod uses 9 / 0 only in the photo mode, DroneCam only
+  F keys (its TrafficKey is F3, as the lamp editor since dev.336: noted, not changed).
+- Like every key of ours: nothing while the game is not in front (Keys: OurWindowActive), nothing while a name is
+  typed (digits go into it). 2 / 3 are not in MenuBlockKeys: the game still sees them with the menu open
+  (NFS13 has no default action on them that we know of; add 23 to MenuBlockKeys to hold them back).
+- Files: newlook.cpp (Keys, NL_VERSION). Asi only; installed by a background wait for the game's exit.
+
+## 2.2.0-dev.452 (2026-12-03) - the lamp map: 32768 lamps (was 8192)
+- The user: "add: the lamp map is full" (8192). kMaxMap 32768; the far glow's list (kGlowMax) and LampProbePick's
+  candidates with it. The undo (whole-map snapshots, 24 steps) kept under ~48 MB (oldest dropped, at least 4).
+
+## 2.2.0-dev.451 (2026-12-03) - lamps: blinking for a group; Ctrl+C takes the shadow fitting
+- GS_BLINK (256, GS_ALL 511): a group's lamps share the blinking (on / off, lit, dark, fade in, fade out; the shift
+  stays each lamp's own); Preset lBlink, lBOn .. lBOut saved as " B<on>:<lit>:<dark>:<in>:<out>" at the line's end.
+  In the window a group's blinking rows show the diamond; Ctrl+K/L: this lamp only.
+- LampClip + fit: Ctrl+C / V copies the shadow fitting too.
+
+## 2.2.0-dev.450 (2026-12-03) - lamps: blinking
+- MapLamp blink, bOn, bOff, bIn, bOut, bPh (saved " B<lit>:<dark>:<in>:<out>:<shift>"): a cycle fade in, lit, fade out,
+  dark (smooth ramps), shifted by bPh. LampBlink x the light: the near list (kept in it when dark: its slot and shadow
+  map stay), the far lamps, the far glow (rebuilt every 15 frames: steps far off). A blinking lamp is never baked.
+- The lamp window: a part "blinking" (props 20..25: on / off, lit, dark, fade in, fade out, shift, s; steps 0.03 ..
+  60 s); onto the selected lamps (MultiApply), Ctrl+C / V. Not a group setting.
+
+## 2.2.0-dev.449 (2026-12-03) - lamps by sample: any vertex order; the test drawn, a comparison
+- dev.448's test in the tunnel: the other lamps in the same mesh had the sample's counts (20 / 34) but 40..68 cm off:
+  their vertices listed in another order (LpFit pairs them by order). lpmath.inc LpFitAny: the order first, then
+  (pieces up to 256 vertices) both pieces' main axes, the 48 ways (axes' order, signs, mirrored too) with every vertex
+  to its nearest, the best refined twice by Horn on the nearest pairs. Used by the auto placing and the test.
+- The test's boxes were not drawn: TrPathPresent ran only for the traffic / lamp debug: + LpTestOn.
+- The box nearest the screen's middle drawn white and compared with the sample in the window: vertices, triangles,
+  size, texture size / format, vertex size, the shape's error against the tolerance, touching pieces, the verdict.
+  The log lines: + size and look.
+
+## 2.2.0-dev.448 (2026-12-03) - lamps by sample: "test sample"
+- The user: a tunnel's lamps never got the sample's lamps, no way to see why. A row "test sample" (Enter): nothing put
+  while it is on; every drawn object in the radius read, its pieces as boxes (trafficviz TvSeg, LampDbgFill):
+  green found, yellow same counts but the shape's error over the tolerance (the best error in the window), orange
+  touching pieces missing, grey about the sample's size with its look but other counts (split differently), blue
+  same counts, another look (texture size / format, vertex stride). Counts in the window, the first 80 in the log.
+
+## 2.2.0-dev.447 (2026-12-03) - lamps: their own light radius; the light outside the cone in fine steps
+- MapLamp.rad (saved " R<m>"): a lamp's own light radius over its group's / the Lamps' (LampRad). The window's
+  "light radius" row: Ctrl+K/L (or a custom lamp, or one with its own already) steps the lamp's own (+ the selected),
+  1 m steps, below 1 m back to the group's; without Ctrl on a group's lamp: the group's as before. Used by the near
+  list (upX.y), the far lamps, the air glow, the cone handle, the bake; g_lampRadMax widens the shadow maps' reach
+  and LampReachAll. Copied / pasted with Ctrl+C / V.
+- spill (outside the cone) float %: SpillStep 0 0.2 0.5 1 1.5 2 3 4 5 6 8 10 12 15 20 25 30 40 .. 100 (was 5 %
+  steps: the user: 5 % of a strong spot far too much). Saved with fractions (map, groups, templates, samples).
+  The far lamps' F[11]: 2 x spill in 0.1 % (PS_FarLamps fs * 0.001, was x 0.05).
+
+## 2.2.0-dev.446 (2026-12-03) - clouds: the march no longer runs out on a near cloud's edge (sky worker)
+- New: an offline cloud rig. src/nlcloudrig.cpp (build_cloudrig.bat -> build/NewLookCloudRig.exe) runs sky.inc's real
+  clouds + resolve + the sky draw's SampleCR upsampling on a fixed sunset view with the player's settings (NewLook.ini:
+  cover 0.4-0.5, quality 0.5, res 0.8, base 800, thickness 6000, reach 20 km, SkyFast 0/1), the same noises, N frames.
+  tools/cloudrig.py: `run <name> [sky.inc variant] k=v`, `ref name=..` (march 4x finer, no step budget, 64 visits),
+  `cmp <names> ref=..` (holes / darks vs the reference, grain, flicker, sharpness) + PNGs in rig/. Also GPU ms of the march.
+- Found on it: the light dots in a far cloud seen past a near one's thin edge are the march's step budget (maxIt) used
+  up: with no budget they all go. Where it went (diagnostic): 46 % empty in-cloud steps (the cheap shape says cloud,
+  the eroded density none), ~20 % going back a big step at each re-entry, 4 % lit. The ray zig-zagged along the edge.
+- Fix (clouds()): never back past where it last went out (tOut); the budget counts a step's cost (lit 1, cheap big
+  0.25, empty in-cloud 0.35; at most 4 x maxIt steps). Rig (5 views x SkyFast 0/1): holes as with no budget at all
+  (e.g. 3.4 -> 1.2 %, 9.2 -> 3.7 %), grain and flicker a little down, no blur, darks unchanged. Cost at 1280x720 x 0.8:
+  SkyFast 1 -0.08 .. +0.2 ms, SkyFast 0 +0.1 .. +0.5 ms (rays now reach the far clouds and light them).
+- Rejected on the rig: in-cloud empty steps growing (x1.5, x2 ..): grain doubled.
+- Installed (the game closed). Backup sky.inc.dev445.bak.
+- The user (in game): the grain is gone. Cloud-edge grain topic closed.
+
+## 2.2.0-dev.445 (2026-12-03) - clouds: dev.443 / dev.444 taken back (sky worker)
+- The user (dev.444): the clouds' quality much worse at any settings (mushy, smeared, coarse). sky.inc = dev.442's
+  (sky.inc.dev442.bak: dev.439 anti-ringing + dev.440 outlier easing). Lessons: the long history (0.06) blurs the
+  clouds; stretching the in-cloud step from the start ((t1 - t) / (maxIt - k), 30 km / 160 = 190 m) coarsens every long
+  ray, not only those that would run out.
+- Still open: the grain on edges / in the gaps. Known: SkyFast hides the gap grain (budget running out is involved);
+  SkyCloudHalf 1 worse. Next: an offline harness (the cloud shader on a test view, compared frame by frame) before any
+  more in-game rounds; a stretch only once the remaining budget is short; or a larger maxIt for long rays.
+- Installed (the game closed). Backups *.dev444 none: sky.inc.dev443.bak holds dev.443.
+
+## 2.2.0-dev.444 (2026-12-03) - clouds: the in-cloud step stretched to finish the layer (sky worker)
+- The user (before testing dev.443): with SkyFast the grain in the gaps (one cloud seen through another) goes, an even
+  grain over the clouds comes. SkyFast grows the in-cloud step with distance: so the gaps' grain IS the budget
+  (maxIt) running out mid-layer (dev.441's guess), not the jitter; dev.441's fill of the rest was wrong (grainy).
+- clouds(): in cloud, grow = max(grow, (t1 - t) / (maxIt - k) / small): the steps left always reach the layer's end;
+  a smooth length (no per-pixel jumps). Its coarser steps' grain is for dev.443's longer history to average.
+- Built over dev.443 (same pending install: the waiter copies the build at NFS13's exit). Backups *.dev443.bak.
+
+## 2.2.0-dev.443 (2026-12-03) - clouds: the 2x2 turn accumulates over many frames (sky worker)
+- The user (dev.442): SkyCloudHalf 1 is worse (blockier, grain stronger), so a history alone at 0.5 is not it either.
+  The grain is the march's: a per-pixel, per-visit jittered start over sharp detail-eroded edges.
+- resolve() (the 2x2 turn, SkyCloudHalf 0): the history on again for the main view (`cs->hist = cHalf || mainV`;
+  1.98j had it off): new = lerp(history, this frame, 0.2 on the pixel marched now, 0.06 elsewhere); the history
+  clamped to the 3x3 march's weighted mean +- 1.5 sd (+ a small pad; was min / max + 25 %); next to the city (a marked
+  march pixel round it) this frame's alone (1.98j's smear). dev.440's outlier easing removed (in its place).
+- Risk to check: ghosting while turning fast / the clouds shaking (1.98j). sky.inc + NL_VERSION; sky shaders compiled
+  offline. Background install on NFS13's exit. Backups *.dev442.bak.
+
+## 2.2.0-dev.442 (2026-12-03) - clouds: dev.441 taken back; the grain's real cause found (sky worker)
+- The user (dev.441): the grain much stronger (the extrapolated rest's mean light dark / grainy); at layer 3500 m the
+  grain too. sky.inc back to dev.440 (sky.inc.dev440.bak).
+- Real cause: the cloud history is used ONLY with SkyCloudHalf 1 (sky.inc `cs->hist = cHalf`, 1.98j turned the 2x2
+  turn's history off: shaking clouds, the city smeared up). The user's ini has SkyCloudHalf 0: the screen shows the raw
+  march, its start jittered anew each visit (up to a 300 m big step): thin parts and clouds seen through gaps hit / miss
+  pixel by pixel. Why dev.439 / dev.440 (history-side fixes) did nothing.
+- Next (waiting for the user's test with SkyCloudHalf 1): either recommend 1 (default) or a fix for 0 (no per-visit
+  jitter without a history, or the 2x2 turn with resolveHalf's history).
+
+## 2.2.0-dev.441 (2026-12-03) - clouds: a ray whose steps run out finishes the layer (sky worker)
+- The user (dev.440): no change; speckle where one cloud is seen through another. So not the history (dev.439 / 440
+  stay, harmless). Their ini: cloud base 800 m, layer 6000 m (default 3500).
+- Cause: the march's budget (maxIt = lerp(72, 160, quality)) vs a low ray through a thick layer (up to 30 km, 40 .. 80 m
+  a step in cloud): the steps ran out mid-layer and the rest was dropped: the sky through the cloud, where it ran out
+  differing pixel to pixel (quality changes the steps with the budget: no help from it).
+- clouds(): the samples' mean density (x CloudReach) and light are kept; after the loop, if t < t1 and T >= tEnd, the
+  rest of the layer (t1 - t) x 0.5 at that mean density adds its light and transmittance. No setting.
+- sky.inc + NL_VERSION; sky shaders compiled offline. Backups *.dev440.bak.
+
+## 2.2.0-dev.440 (2026-12-03) - clouds: no grain where one cloud is seen through another (sky worker)
+- The user (dev.439): the edges fine where clouds do not overlap; grain / speckle stays where one cloud is seen through
+  a gap in another (4 shots). Their ini: SkyCloudHalf 0 (the 2x2 turn: each pixel marched every 4th frame, x0.25 into
+  the history), SkyFast 0.
+- Cause: the march's big empty steps (300 m, jittered each visit) after leaving the near cloud hit the far cloud's thin
+  edge on one visit and miss it on the next: a binary per-pixel flicker the 4-frame x 0.25 average could not hide.
+- resolve(): the 3x3 march mean (2-1 weights, the city's marked pixels out); an outlier (its distance from the mean
+  over the neighbourhood's range, alpha + light) nz: m eased toward the mean x0.7 nz and blended into the history at
+  lerp(0.25, 0.1, nz). A smooth gradient (near the mean) as before. resolveHalf (SkyCloudHalf 1) unchanged.
+- sky.inc + NL_VERSION; sky shaders compiled offline. Installed (the game closed). Backups *.dev439.bak.
+
+## 2.2.0-dev.439 (2026-12-03) - clouds: no islands of dark / light dots on their edges (sky worker)
+- The user's shot (sunset, pink clouds): patches of fine dark and light dots on the clouds' edges, like dithering, the
+  density "subtracted and added"; the same at any quality / SkyFast.
+- Cause (from the code): SampleCR (sky.inc, Catmull-Rom from 9 bilinear taps) has negative lobes; it resamples the
+  cloud history every frame (resolve / resolveHalf) and upsamples the quarter-size clouds in the sky draw. At a sharp,
+  grainy edge (the jittered march) it over- / undershoots; the history fed the overshoot back into itself frame after
+  frame (the neighbourhood clamp's pad let it stay): stable speckled islands.
+- Fix: SampleCR's result held within the min / max of its 4 nearest texels (anti-ringing, as bicubic TAA does);
+  sharpness kept elsewhere. +4 loads per call. No setting.
+- sky.inc + NL_VERSION; sky shaders compiled offline (main x3, resolve, clouds; ps_4_0). The sky is compiled by the
+  asi at start (not in NewLookCC). Background install on NFS13's exit. Backups *.dev438.bak (sky.inc, newlook.cpp).
+- If dots stay: the march's jitter itself at low density (the resolve's pad 0.25 / 0.1 of the range) is next.
+
+## 2.2.0-dev.438 (2026-12-03) - CPU: statistics only on sampled draws, small caches, /GS-
+- dev.437 measured: 74 -> 82 FPS. The user: faster after loading, slower later: the game's draws grow as the city
+  streams in (2.5k -> 12.7k a frame), ours a draw times that.
+- HtScope (the log's "ours round the game's draws") timed every 16th draw x16 (k), none of the others; HT_CALL too.
+- PsRecOf: the last shader's record kept (asked 4-5 times a draw). LampInMap: a found lamp near a map lamp cached
+  8 frames (MapNearestGrid twice a frame each). The "final pass seen" log check: GetTickCount once a frame.
+- build.bat /GS- (the stack cookie checks: 1 % of the drawing thread).
+
+## 2.2.0-dev.437 (2026-12-03) - CPU: from the drawing thread's profile
+- The profile (dev.436, 74 FPS): the drawing thread busy, ours 57 % + Direct3D from ours ~24 %, the game ~8 %.
+- VSSetShader hooked (cv 11): the immediate context's VS kept (g_curVs; ClearState / ExecuteCommandList(false) -> 0);
+  DrawVs uses it, Direct3D asked every 256th draw to check (4 differences: tracking off, logged).
+- The sections' timers (HsScope: LS, RAIN, CAR, SS) only on draws their work can happen on (ShadowDrawNow: the sun
+  shadow map's depth bound, cached by the targets' number; a car's VS by carBits).
+- IlFind: a 512-slot cache by layout (cleared when one is added). ScBufWritten: resources not VB/IB remembered
+  (the constant buffers' UpdateSubresource asked GetType + GetDesc each time).
+
+## 2.2.0-dev.436 (2026-12-03) - CPU profile: the drawing thread
+- dev.435's profile sampled the thread calling Present: 74 % waiting in ntdll, ours 1.5 %, d3d11 0.3 %: the game draws
+  from another thread. g_drawTid (the first immediate draw of a frame, DrawScope); CpuProfile samples both:
+  NewLook_cpuprof.txt (draws), NewLook_cpuprof_present.txt (Present); the log line names each thread.
+
+## 2.2.0-dev.435 (2026-12-03) - CPU: lamps by sample only in F3; the hidden-lamp test faster
+- The user: Lamps by sample's auto placing loaded the CPU with the menu closed: g_bsOn (= its window, Ctrl+M) kept the
+  world editor's machinery (constant copies, keys, LpOnDraw) on for every draw. Now g_bsOn = window open AND view 24.
+- LampHiddenYield: TzRead's fmodf per pixel -> x - 2 trunc(x / 2); a 4 x 4 coarse grid (furthest, any sky): a lamp
+  over > 16 tiles told hidden from it; else the tiles scanned out at the first not hiding it (was: all, then compared).
+  The same answers.
+
+## 2.2.0-dev.434 (2026-12-03) - CPU: targets' number kept when the game's are put back; CPU profile (716)
+- The user: ~56 FPS, GPU ~56 % busy, F3 (view 24) faster: CPU-bound, ours round the game's draws ~11 ms (passes 3,
+  the rest the draw hooks over 12.8k draws). The hooks' own timing is mostly its rdtsc pairs (~0.1 ms a hook).
+- g_rtGen from a counter that never repeats (g_rtGenNext); HkOMSetRT remembers the game's binding (RtNoteGame); OmSet
+  putting exactly those views back gives the game's number again: MainTarget / DrawDsv / GrassEarly's answers kept.
+  Before, every car-mask / late cut-out / paint / grass replay inside the G-buffer made them ask Direct3D again.
+- CpuProfile (716, STREET LAMPS debug): cpuprof.inc samples the render thread ~1 kHz for 10 s -> NewLook_cpuprof.txt
+  (our offsets; others by module + our caller); tools/cpuprof.py maps them with the build's PDB.
+- build.bat: /Zi + /DEBUG /OPT:REF /OPT:ICF /PDBALTPATH:NewLook.pdb (no local path in the asi), the PDB kept per version.
+
+## 2.2.0-dev.433 (2026-12-03) - CPU: the model kinds' draw signature ~7 ms -> near 0
+- The user: FPS held at ~60 with FpsUnlock, the mod on or off. The log: CPU-bound, draw hooks 12.8 ms a frame, WeBefore
+  7.06 of it: with model kinds saved (NewLook_world.txt "kind" lines) every draw's sig was worked out, PsNameOf walking
+  all the shaders' names each time. Now: the PS name's hash cached by the shader pointer (256 slots, cleared when names
+  are added), and with the editor closed the sig is made only for draws whose index count some kind has.
+
+## 2.2.0-dev.432 (2026-12-03) - the yellow tier lights the ground; cut-off at full size too; graph: all lamps' GPU ms
+- The user: the yellow lamps lit nothing (a band between green and red). The shaders skip pixels past P7.z = LampReach
+  + LampRadius. LampReachAll(): max(LampReach, 714, the groups' reach + radius) + the biggest radius; P7.z and the
+  zones' upload use it (the groups' own reach past LampReach had the same cut before).
+- The user: LampCutoffSoft softened the inside, the circle stayed sharp: LampOne (the strongest lamp at full size in
+  the sun pass) had no cut-off: its light ran to the tiles' edge (the cut-off's radius). Now the same fade there.
+- LampGraph: "all" = PR_LAMPS + PR_LFULL first on the GPU line; the panel 440 wide.
+
+## 2.2.0-dev.431 (2026-12-03) - the list's yellow tier; soft cut-off; F3: group light radius instead of static
+- The user: 162 green, 0 cut and 597 red with LampsMax 256: the room left was not used; yellow should follow green
+  outwards, the nearest first, then red. LampCutFarReach (714, now "yellow (list's rest) up to", def 0, step 10):
+  map lamps past their green reach up to it are candidates, ranked after every green one (sc = -dist) unless priority
+  0; in the list: yellow dot (upYel); the list's far crossfade at the yellow reach (near and far loops). A candidate
+  with no room: state 7 (red when the far pass lights it, else a dim brown dot); was 3. Graph: "cut" -> "mid".
+- LampCutoffSoft (715, def 1 = as before): LampCutoff's fade cf = saturate((L/c - 1) / it), smoothstep; LampMisc5.z.
+- F3 lamp window: prop 16 "static" -> "light radius, m": its group's (LampGroupRadius), 1 m steps, 0 = the Lamps';
+  in the colour part under the power. The static shadows stay in the files, out of the window.
+
+## 2.2.0-dev.430 (2026-12-03) - lamp reaches by colour, group radius to 150, priority 0 never out, seen test off
+- STREET LAMPS top: LampReach (28, green), LampFarReach (457, now "red (cheap light) up to") under it, + LampCutFarReach
+  (714, def 1000): a cut lamp (in reach, no room in the list, yellow) gets the far pass's cheap light only this near.
+- LampGroupRadius (161) 60 -> 150 m; the lamp shadow maps' far (lsFar) cap 80 -> 150.
+- Priority 0 (a lamp's own or its group's): never out: no hidden test (LampHiddenYield), no seen test; was: only never
+  cut by LampsMax.
+- LampSeenCull (713) def 0, dark looks 3 -> 6 (the user: among trees the lamps blinked like fairy lights).
+- LampGraph: the CPU ms on a third line (did not fit).
+
+## 2.2.0-dev.429 (2026-12-02) - LampSeenCull: lamps lighting nothing seen left out; graph modes, lamp costs
+- The user: from above the ground the lamps under it (tunnels) were all in the list (256 green) and cost, though none
+  of their light reached the picture. LampHiddenYield needs the whole sphere (up to LampHiddenR) behind the scene;
+  a buried lamp's sphere pokes through the ground (which faces away from it: n.l < 0, no light, still worked out).
+- LampSeenCull (713, def 1, STREET LAMPS / posts after 505): PS_LampSeen, one pixel a lamp (VS_LampProbe's 256 x 1),
+  8 x 8 points (shifted each frame) of the light sphere's screen rectangle on the frame's depth + normals: in reach,
+  facing it (slack 0.15), not in its shadow map's shadow (its slot; none when t34 is not bound): lit count. Read back
+  2+ frames later (3 stages). 3 dark looks in a row: left out (blue dot, also out of the far pass), still looked at
+  (the dark ones first, up to 128, then the rest in turn); lit again: back, col x a fade 0 -> 1 in ~6 frames. Eye
+  within its reach + 5 m or its centre behind the eye: lit (not looked at). Off in the lamp editor.
+- LampGraph 712: 0..2, 2 = without white (the four on their own scale); a second line: GPU ms of the lamp light pass
+  (list), full size, glow, far; CPU ms of the near and far loops (g_lcpuNear / g_lcpuFar, smoothed).
+- "lamp debug" log line: + lighting nothing seen, looked at, came back, CPU ms.
+- Pass profile (Ctrl+Shift+B), night items: far ones (457 -> 0), hidden give way (505), lighting nothing seen (713),
+  list of 128 / 32 (164).
+
+## 2.2.0-dev.428 (2026-12-02) - lamp debug rows in their own sub-heading; LampGraph: lamp count graph
+- STREET LAMPS: the debug rows (504 LampDebug, 712, 624 LampKnockDebug, 593 LampPenTiles, 446/447 DbgSkipPS/VS) moved
+  to a "debug" sub-heading (H_DEBUG) at the section's end.
+- LampGraph (712, def 0): lampgraph.inc, bottom right, a GDI graph copied over the back buffer (as CompileStatusDraw):
+  lamps by dot state, a sample every 4 frames, 170 kept: white all with a dot, green list, yellow cut, red far, blue
+  hidden; the numbers now on top, the scale (rounded up to 10) top right. LampsUpload makes the states when it is on
+  (dbg = LampDebug || LampGraph) and counts them before the Shift+U block (g_lgNow, g_lgFrame).
+
+## 2.2.0-dev.427 (2026-12-02) - road lamps with a zone channel get the cheap far light outside their zones
+- dev.426's log (Shift+U at ~200 m): 20 street_lamps on the deck over the tunnel (471-522), channel 1, tied, fade 1,
+  not knocked: "cheap light: zone channel". The far pass left every channel lamp out (dev.51: "tunnels, left to the
+  near pass"), so past the near reach they had no light at all and no dot (park lamps, channel 0, turned red).
+- Now a channel lamp is left out of the far pass only when it stands inside a zone acting on it (channel 0 or its own).
+  (The far shader has no zones: such a lamp's cheap light is not cut at a tunnel's mouth.)
+
+## 2.2.0-dev.426 (2026-12-02) - Shift+U logs why cut lamps (yellow dots) got no cheap light
+- The user: a road lamp green -> yellow (cut) has no light on the ground at all (park lamps go yellow -> red, lit).
+  g_lampFarWhy per lamp from the far pass (zone channel, group off, beyond reach, under 30 m, out of view, knocked,
+  nothing to light, hidden); at Shift+U "lamp map: cut (yellow) / no dot lamp ..." lines (60 at most: the far pass's reason, group, tied, fade,
+  game lamp gone, orphan) and the counts; "no dot" = road lamps going green -> yellow -> gone (the user), not red.
+- The light under the road deck (tunnel at 2242 12 2321): the parked under-bridge leak (TODO "Fixes to come back to"):
+  the deck is not a sun caster, so not in the lamp faces; LampHiddenYield only decides when the lamp above is listed.
+  dev.425's LampMapWait did not touch it.
+
+## 2.2.0-dev.425 (2026-12-02) - LampMapWait: a lamp's light held back till its shadow map is drawn
+- The user: a street lamp over a road deck lit the tunnel under it for a moment. LampMapVis gave a face with no map yet
+  full light (st 0 -> 1), and LsSlotOf gave a lamp with a slot but no face drawn "no map" (-1): all of its light,
+  through decks and walls, for the frames its 6 faces took (lampshadow.inc said so since dev.52: "its light leaks").
+- LampMapWait (711, STREET LAMPS / shadows after LampShadowMaps, def 1) -> LampMisc5.y: such a face gives 0; LsSlotOf
+  gives the slot alone (every face dark) when none is drawn. 0 = as before.
+
+## 2.2.0-dev.424 (2026-12-02) - Ctrl+, Ctrl+.: baked light for every object of the selected one's model
+- worldedit.inc WeKind: a draw's kind = index count + vertex size + its PS's name (WeSigOf, per draw in WeBefore when
+  kinds exist or the editor is open). The selected object's draws' kinds noted (up to 16); Ctrl+, Ctrl+. step their
+  baked light -/+25 %; WeBakedK: a piece's / the object's own dim first, else its kind's. Saved as "kind <sig> baked k
+  indices n vertex n ps name" lines in NewLook_world.txt. No undo for kinds (Ctrl+. back). Copies on with kinds alone.
+- A piece (MMB) cannot be told apart by kind: the whole model's draws.
+
+## 2.2.0-dev.423 (2026-12-02) - WeKeepFx really keeps the effects; in the top group by Quality
+- dev.422 did nothing: WeToggle itself turned the mod off (g_userOn = false, back on close). With WeKeepFx 1 it no
+  longer touches g_userOn (a static notes whether it did, so closing puts back only what it changed).
+- The row moved from STREET LAMPS to the menu's first group (language, Quality), main tab too.
+
+## 2.2.0-dev.422 (2026-12-02) - setting: the effects stay on in the world editor (Ctrl+J)
+- WeKeepFx (710, STREET LAMPS under the posts, def 0): FxRefresh's g_enabled no longer off with g_weOn when it is 1.
+  0 = as before (the game's own picture while editing).
+
+## 2.2.0-dev.421 (2026-12-02) - an object's own baked light on props lit by InstanceAdditiveAndAO (fans, doors, lamp fittings)
+- The props the user tried (Ctrl+J dump we_c9d605f4f0b90ea4_3) have no AdditiveIntensities: o3 = albedo x
+  gObjectCB.InstanceAdditiveAndAO.xyz (cb1). skyrefl.inc AiNote also notes that variable (AiSh.inst); AiBefore scales
+  its .xyz (.w the AO kept) by the object's own factor only (Ctrl+J , .), never by the global BakedLight.
+- RoadKeep-style check (the lightMapIntensity shaders) leaves inst out.
+
+## 2.2.0-dev.420 (2026-12-02) - dev.419's immutable read-back no longer waits (dev.419 hung the game in Shift+U)
+- skyrefl.inc AiReadImm (a blocking staging Map inside a draw) gone; worldedit.inc WeCbImm: the buffer joins the
+  constant-buffer copies and the read-back at Present (dev.53's), WeCbNow gives 1 a few frames later.
+
+## 2.2.0-dev.419 (2026-12-02) - an object's own baked light (Ctrl+J , .) works on props with immutable materials
+- skyrefl.inc AiBefore: a material constant buffer made IMMUTABLE (fans, doors, the subway's lamp fittings) has no CPU copy
+  (WeCbNow != 1): the swap of AdditiveIntensities was skipped, "baked 0" did nothing on them. Now, for an object with its
+  own factor, the buffer gets a copy of ours (WeCbImm), filled by the existing read-back at Present (never waiting),
+  then swapped as usual. (A first try read it back at once in the draw: the game hung in Shift+U: gone.)
+- AiBefore also ran only with g_enabled, which Ctrl+J turns off: an object's own factor was never seen while editing.
+  Now with Ctrl+J open only the object's own factor is applied (the global BakedLight not).
+- Lamp fittings: the metal pieces (MMB) to baked 0, the glass piece kept.
+
+## 2.2.0-dev.418 (2026-12-02) - glow cut works in Ctrl+J, keys Shift+, Shift+.; the lamp gizmo over the glare
+- dev.417's glow cut was never seen: it ran only with the effects on, and Ctrl+J turns them off (g_userOn too). Now
+  it runs while Ctrl+J is open or the mod is on. Keys: Shift+, (less glow: the cut + 0.1) and Shift+. (more); ; ' freed
+  (' is DroneCam's free camera). Plain , . stay the baked light.
+- The lamp editor's gizmo, dots and pointer: PS_Editor drawn a second time (PS_EditorOv, the same code: EditorMain(i, ov))
+  into a target of our own (RGBA8, the scene's size: hit = its colour, alpha 1), laid over the back buffer in
+  DrawOverlay before the menu: above the game's bloom and our lamps' glow / lens (the user's shot: a lamp's glare hid
+  the gizmo). The HDR pass draws it as before (the scene dimmed 0.7 outside it).
+- Files: NewLook.hlsl (EditorMain, PS_EditorOv), shlist.inc (113), newlook.cpp (g_edOv, AirPass, DrawOverlay, NL_VERSION),
+  worldedit.inc (keys, WeGlowBefore). NewLookCC rebuilt (shader list).
+
+## 2.2.0-dev.417 (2026-12-02) - world editor: an object's glow cut (; ') - the glass glows, the metal not
+- dev.415's dump of the subway lamp fitting (object 7185865a5c4b21ce, 7 PSs): its additive (emissive) target =
+  albedo x IlluminanceTexture.y x AdditiveIntensities.x x LightmapColour (no lightmap): the whole fitting glows by its
+  glow mask, which covers the metal too (less than the glass). , . (baked light) scales AdditiveIntensities.x: the glass too.
+- New: Ctrl+J, ; / ' on the selected object or piece (MMB): its glow cut 0..0.9 (step 0.1; ; = less glow). Its draws bind
+  a copy of their IlluminanceTexture remapped saturate((m - cut) / (1 - cut)): weak glow (the metal) goes, the strong
+  (the glass) stays. The copy: read back once, BC1/BC3/RGBA8 decoded on the CPU, mips by 2x2 means, R8G8B8A8; at most
+  64 (mask, cut) pairs. The log: "world editor: glow cut": the mask's .y in 5 bands (to see whether glass and metal differ).
+- Saved in NewLook_world.txt as " glowcut 0.5".
+- Files: worldedit.inc (WeEdit.glow, WeGlowSrv, WeGlowBefore/After, keys), newlook.cpp (hooks, NL_VERSION).
+
+## 2.2.0-dev.416 (2026-12-02) - lamps by sample: the lamp turns with its fitting; Shift+P reloads samples
+- The user (subway box fittings, a rectangular lamp aiming down): the copies' rectangles did not turn with the fittings.
+  A lamp's turn has no roll (LampAimAxes: its width axis level), and a copy's turn came from its aim alone, which for a
+  lamp aiming straight down says nothing about the turn. Now a sample lamp keeps its width axis in the fitting's units
+  too ("U k x y z" lines in NewLook_lamp_samples.txt; new samples and "update from lamp" write it); a copy's turn is
+  taken from it (LpAim: yaw from the width axis while it is not steep, pitch from the aim along that yaw).
+- Copies follow their fitting while the window is open (as template lamps do): a copy within 15 cm of its place is put
+  on it, with the aim and turn (samples with a width axis); not the selected lamp(s). Untie a copy to keep it as it is.
+- Shift+P reloads NewLook_lamp_samples.txt too (the user deleted X lines by hand; the left-out places stayed in memory).
+- Samples made before: select the original lamp, "update from lamp" once (Enter, its fitting in view) to record the axis.
+- Files: lampplace.inc (LpAim, LpPlace, LpSave/LpLoad U, LpMakeFinish), newlook.cpp (Shift+P, NL_VERSION).
+
+## 2.2.0-dev.415 (2026-12-02) - world editor: the selected object's pixel shaders logged (research)
+- The user: a subway lamp fitting's metal glows with the glass; Ctrl+J , . (its baked light) does nothing on it, and the
+  Shift+U capture has the whole fitting in the additive G-buffer target. To see how it is lit: while Ctrl+J is open, the
+  selected object's every pixel shader is logged once ("world editor: object ... drawn with ps": its name, the textures
+  bound, whether it has the baked-light constant we scale) and disassembled to NewLook_textures\picked\we_<key>_<n>.txt.
+- Files: worldedit.inc (WeDumpPs), newlook.cpp (NL_VERSION).
+
+## 2.2.0-dev.414 (2026-12-02) - lamps by sample: "update from lamp" row, sample names
+- New row "update from lamp" (after "new sample"): select a sample's lamp (original or a copy), move / aim / set it up, Enter
+  while its fitting is in view. For 45 frames the drawn places are scanned; the nearest one within 3 m gives the lamp's
+  place and aim in the piece's units. They become the sample lamp's (the old place kept, up to 4: "O" lines in
+  NewLook_lamp_samples.txt), settings go onto every copy at once; copies at an old place move to the new one as their
+  fitting is drawn (window open; works with auto placing off too). A copy within 1 m of its place (moved by hand) is left.
+- Enter on the "sample" row: type its name (as groups: letters, digits, Space/- = _, Enter done, Esc keeps).
+- Files: lampplace.inc, newlook.cpp (SmpNameStart, NameEditTick g_nameSmp).
+
+## 2.2.0-dev.413 (2026-12-02) - lamp editor: "outside cone, %" (a spot's light outside its cone)
+- The user: two lamps in one place (a cone down + an all-round one) cost double: light per pixel, 2 of the 64 shadow map
+  slots, 2 of the 4 soft-shadow places. Now one spot keeps a share of its light outside the cone.
+- MapLamp.spill (0..100 %, 5 % steps; lamp map token " O<n>"; group GS_SPILL = 128, presets' 22nd field lSpill;
+  Ctrl+C / V; templates "$" per lamp before the name; samples' L line 28th field). Editor row 19 "outside cone, %"
+  ("вне конуса, %") in SHAPE under the cone; K/L 5 %; a group's lamp: the group's (Ctrl: this lamp).
+- Shaders: LC.w = the zone mask + spill x 0.5 (LampSpill = frac(LC.w) x 2); LampWindow f *= lerp(sp, 1, c^2) (LampShade
+  incl. PS_LampsA/B, LampOne / PS_LampFull); LampTileCone skips such spots; the air glow's cone = lerp(sp, 1, cone);
+  far lamps F[11] = cos + 2 x round(spill / 5). 0 = exactly as before.
+- Not done: the far glow dots (FarCones' "dimmer from behind") ignore it; spots with spill > 0 are not baked (exported
+  with on 0, always live): NewLookBake.exe knows only the cone (TODO).
+
+## 2.2.0-dev.412 (2026-12-02) - window mode (NewLook.ini [NewLook] WindowMode=1)
+- The user: the game in a window. NFS13Fix / FpsUnlock (which had Borderless) are off. HkCreateDeviceSC /
+  HkCreateSwapChain make the game's swap chain Windowed, SetFullscreenState(TRUE) (slot 10) is swallowed, the game's
+  window gets WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX sized to the game's resolution plus its frame,
+  centred on the work area (the top kept on screen); put back once a second if the game takes the frame off.
+  Read once at start ("window mode:" log lines). 0 / no key = as before.
+
+## 2.2.0-dev.411 (2026-12-02) - lamps by sample: a piece's vertices counted by place (dev.409: 1 a piece)
+- The user: "the piece there has 1 vertices". WeMeshBuild's kept vertices were told apart by the union-find root
+  after the triangles had joined the piece: one root a piece. Now by the same-place root taken before (pr[]).
+
+## 2.2.0-dev.410 (2026-12-02) - lamps by sample: the piece at the cross = the smallest box holding the aim point
+- The user: "too small or too big" on a ceiling lamp panel. The nearest box was taken: a big piece's box (the ceiling)
+  holds the aim point too. Now the smallest piece whose box (+5 cm) holds it, else the nearest; anchors from 3 vertices;
+  the log says the object, the aim in its units, the piece and the pieces round it ("lamp samples:" lines).
+
+## 2.2.0-dev.409 (2026-12-02) - lamps by sample (Ctrl+M in the lamp editor, lampplace.inc + lpmath.inc)
+- The user: hundreds of subway fittings set by hand; they are pieces of one big model (Ctrl+J: one object, MMB a piece),
+  turned every way. A sample = the selected lamps + the piece under the cross (the nearest piece box to the aim point,
+  the anchor = the piece with the most vertices among it and the pieces touching it, boxes within 5 cm, not over 2x its
+  size) + up to 8 touching pieces (triangles, vertices, centre). Its look: the draw's first texture size / format and
+  vertex stride.
+- Window open: every keyed draw with a sample's look (each object every 20th frame) has its mesh read with the pieces'
+  vertices kept (WeMesh gv/gc/gvo/gnt, first used first; g_bsKeepGeo, freed on close). A piece with the same counts
+  whose vertices fit after a turn (Horn quaternion, LpFit, RMS < max(1 cm, 1 %)) and the touching pieces in place = a
+  match (LpHit, per mesh, again when the samples change). Within the radius (80, 20..300) its lamps go there: left out
+  places (Shift+J on a sample lamp, LpExclude) skipped, a sample lamp within 15 cm = done, a hand lamp within 1 m =
+  fitted (or left: row 3), else a new lamp. Lamps keep " M<s>:<k>" in the map file.
+- Rows: auto, sample, radius, hand lamp near, new sample (Enter), take the lamp's settings onto its copies (aim kept),
+  untie, remove in radius (Enter x2, auto off), delete sample (Enter x2). Sample lamps: magenta ring (bit 17).
+- Samples: NewLook_lamp_samples.txt. Math checked offline (2000 random turns exact; a shuffled order rejected).
+- Not yet: outline of the matched pieces, pieces whose vertex order differs (log: "pieces tried / not fitting").
+
+## 2.2.0-dev.408 (2026-12-02) - lamp editor: arrows along a turned cone lamp; middle button 2 cm off the surface
+- The user: a lamp turned with its rings kept the world's x/y/z arrows. Now any lamp with an aim (a cone too, not only a
+  width / height, dev.151) has them along its own axes: red = its side (from the turn), green = its back (-aim),
+  blue = the third (EditorUpdate's axes and PS_Editor's `own`). A point lamp (no cone, no shape) keeps the world's.
+- The middle button's new lamp: 2 cm toward the camera from the surface in the cross (was 30 cm: put far off the object
+  looked at, the user). Start of the template rework (PLAN_lamp_templates2.md).
+
+## 2.2.0-dev.407 (2026-12-01) - WetDarken (709, 0 by default): the wet darkening off; WetDebug a list
+- The user (dev.406): no change (the haze fade by our air's transmittance did nothing: the haze there is the game's
+  fog, not ours); everything right with WetDebug 2 (the wet darkening off): keep it so.
+- WetDarken (709, WET ROADS, P51.w): scales SsrApplyAt's darkening (0.35 wet, 0.1 puddle); 0 by default: the wet look
+  from the reflections and the raised gloss alone. (dev.405's lone-pixel cut and dev.406's fade stay under it.)
+- WetDebug (708): a list 0..12 (none, then one part each: 1 GlossFix .. 2048 haze fade) instead of 0..4095;
+  WET_DBG turns it into the bit for the shader (P51.z) and C++.
+- Untested in game.
+
+## 2.2.0-dev.406 (2026-11-30) - the wet darkening fades into the haze (a wet road stood out dark through it)
+- The user (dev.405): no dots on the trees now; but a wet road looks drawn over the haze: the whole road darker,
+  standing out; gone with WetDebug 2 (darkening off) and 256; view 52 with 2: pink -> blue (the darkening).
+- Cause: the darkening k multiplies the finished pixel, the game's own fog in it too (we don't model it).
+- PS_SSRAir (WetDbgEnd, merged only): k = lerp(1, k, a^2), a = our air's transmittance at the pixel: near full, deep
+  in the haze none. WetDebug 2048: as before. AirMerge 0 (PS_SSRApply): unchanged.
+- Note: WetDebug 512 (wetness 0, the full path) shows the dry gloss reflections everywhere: a debug artefact.
+- Untested in game.
+
+## 2.2.0-dev.405 (2026-11-30) - the wet darkening only where the wetness holds together (the foliage's dots)
+- Found with dev.404's WetDebug: the dots go with every value holding bit 2 (the wet darkening, o.k) and with no other
+  part; view 51: no bad numbers; view 52: pink speckles (darkening + wet) over the trees: lone leaf pixels facing up
+  pass every wetness test and were darkened 35 %.
+- SsrApplyAt: the darkening x (the least of PS_SSR's shared wetness of the 4 neighbours / this pixel's): a road keeps
+  it, a lone wet leaf pixel loses it (needs the share at 100 %: P39.w & 64 and P39.x). k never below 0.5.
+- WetDebug 1024: the cut off (compare). View 51 yellow: k or c out of range; view 53 blue: the cut.
+- Untested in game.
+
+## 2.2.0-dev.404 (2026-11-30) - WetDebug: the wet road's parts off one by one + views 51-53
+- The user: the dark dots in the foliage through the haze still there after dev.400-403; they go with the wet ground
+  off, not with the reflections; asked for all the debugging at once.
+- New hypothesis: a bad number (NaN / Inf) in SsrApplyAt's full path (taken only where wetness is possible: with the
+  wet ground 0 SsrNone sends those pixels out early): in PS_SSRAir o.c = air + c a: NaN = a black pixel over the haze.
+- WetDebug (708, WET ROADS, P51.z), bits added up: 1 GlossFix (C++ WetGlossPass), 2 wet darkening (o.k), 4 wet
+  reflection (o.c x (1 - wetVis)), 8 streaks, 16 PS_SSR's shared wetness, 32 rain map (RainMapWanted), 64 ground map
+  (GroundOn), 128 bad numbers out (SsrApplyAt's c / k, the air's), 256 SsrApplyAt off, 512 wetness 0 in SsrApplyAt
+  (the full path still runs).
+- Views (reflections group): 51 red = bad number in the reflections' output, green = in the air's, blue dim = the full
+  wet path ran; 52 red = wet darkening x3, green = reflection added x4, blue = wetVis; 53 red = foliage cut (dev.401),
+  green = up-facing cut (dev.402), blue = shared from PS_SSR. Magenta in 52/53: a bad number. WetDbgEnd in
+  PS_SSRAir / PS_SSRApply; PS_Air: 51 and 128 too. The bad-number test by the exponent bits (asuint), not isnan.
+- shstat: PS_SSRAir 6197, PS_SSRApply 5455, PS_Air 761. Shift+U replays only the sun pass: these views by screenshot.
+  Untested in game.
+
+## 2.2.0-dev.403 (2026-11-30) - no wetness on leaves anywhere (GlossFix, PS_SSR, the debug view)
+- The user (dev.402): the dots stay; they go with the wet roads off, not with the reflections. Shift+U (21, dev.402):
+  the wetness still speckled over the trees: leaves' normal maps face up and so does their depth's normal now and
+  then; dev.401 / 402 tested only SsrApplyAt.
+- A pixel whose distance bends from its 4 neighbours' by over 8 % of it (full at 25 %) gets no wetness: GlossFix (the
+  game's gloss raised before its light: tGDepth, each neighbour's ray from the dome's interpolant), PS_SSR's Wetness
+  (WetBendK: RelAtPx; also the share SsrApplyAt reads) and the rain debug view (27).
+- shstat: PS_SSR 3941, PS_WetGlossMul 2736. Untested in game.
+
+## 2.2.0-dev.402 (2026-11-30) - wet only where the pixel itself faces up (dots and dashes in the haze)
+- The user (dev.401): the dots stay; asked if the reflections are drawn over the haze. No: with AirMerge the air goes
+  over the reflections in one pass (dest k a + c a + air).
+- Likely cause: SsrApplyAt takes the wetness shared from PS_SSR (P39.w & 64: half as wide), read by this pixel's
+  place: a wet floor's texel spilt onto the leaves, railings and ledges beside it: the 35 % wet darkening and a
+  reflection as dots and 2-pixel dashes. Now after the wetness (shared or not): x saturate((min(WetUp, n.y + 0.25) -
+  0.65) x 5): the depth's normal and the G-buffer's must both face up (far off the depth's is noise); tyres as before.
+- Untested in game.
+
+## 2.2.0-dev.401 (2026-11-30) - reflections: no wet dots on the trees' leaves
+- The user found the dark dots in foliage / along railings were the reflections (gone with them off); Shift+U: the
+  wetness view speckled over the trees: leaf pixels facing up count as wet floors (a reflection and the 35 % wet
+  darkening on single leaves).
+- SsrApplyAt: the rims' depth test (neighbours' distances) now always runs (its edge still by P25.w); a pixel whose
+  distance bends from its neighbours' by over 8 % of it (full at 25 %: a leaf; a floor, even a far road, a few %)
+  gets no reflection and no wet darkening (paint, the river left alone). dev.400's shafts blend stays.
+- shstat: PS_SSRApply 5369 slots, PS_SSRAir 6092. Untested in game.
+
+## 2.2.0-dev.400 (2026-11-30) - shafts: no dark dots in foliage and on railings
+- The user (dev.399): shafts fine, dark dots stay in the trees and along railings / cars in the haze.
+- Cause: a leaf's short ray lies in the buildings' shade (dark haze since ShaftsContrast), the wall's long one behind
+  it goes through lit air: right, but sparse leaves make it a crawl of dark dots.
+- ShaftFetch: where the 4 half-size texels' distances spread (far / near > 1.15, full at 1.65) their plain bilinear
+  value (sky texels left out) is mixed in, up to 70 %. No cost to speak of (PS_Air 745 slots). Untested in game.
+
+## 2.2.0-dev.399 (2026-11-30) - shafts: no dark rim on foliage; seen at a light haze too (ShaftsAir)
+- The user (dev.398): shafts there, but only in thick haze; a dark pixel rim / speckle through the haze round trees.
+- Rim: AirAt took the half-size shafts by HalfFetch: on foliage the tree's texel (a short ray, often in the camera's
+  shade) gave the wall between the leaves its value. ShaftFetch: only texels within 3 % of the pixel's distance;
+  none of the 4: the nearest in distance of the 4 x 4 around.
+- ShaftsAir (707, AIR, 0..4, default 1; P51.y): ShaftAir: an air of the shafts' own over the first 600 m (density
+  0.0006 x it by the haze's height), lit only by the sun x the shafts (wide HG 0.45 x 0.5 + the glow's HG 0.75 x 0.12
+  x SunGlow): AirAt returns insc (1 - hT) a + its light, alpha hT a. Not under a deck, faded with the sun below 2 deg.
+- shstat: PS_Air 710 slots, PS_SSRAir 6045. Untested in game.
+
+## 2.2.0-dev.398 (2026-11-30) - SunRays reach the air (t123); shafts stand out in the haze (ShaftsContrast)
+- The user (dev.397, sunset behind clouds): no rays; SunRays changed nothing; wants shafts in the air from buildings.
+- SunRays: with AirMerge the air is drawn in PS_SSRAir after CarRainBind, which binds the scene (g_hrt[6]) to t80:
+  the rays' result was replaced. Now t123 (free in PS_Air / PS_SSRAir; the season binds it later), t80 cleared.
+  Behind a cloud the sun's own sky is masked (transmittance), so in that shot only far gaps counted: little anyway.
+- ShaftsContrast (706, AIR, 0..1, default 1; P51.x, a new cb row): AirLight's shadowed air keeps lerp(60 %, 15 %) of
+  the sky's light (not under a deck), and the lit air gets the sun's light by a wide forward lobe (HG 0.45) x 0.35:
+  shafts seen away from the sun too, building shadows dark in the haze. 0 = dev.397.
+- Untested in game.
+
+## 2.2.0-dev.397 (2026-11-30) - sun shafts that work (our maps + clouds) and rays through the sky's gaps (SunRays)
+- The user (via the hub): "rays from the sun through clouds and so on": the shafts were hardly ever seen.
+- Why: MarchShafts read only the game's sun map (t22), and SkipGameShadows (on by default) leaves it empty inside our
+  cascades: near the camera everything was "lit", no shafts. The clouds counted only at the camera (the glow's cs).
+  PS_Half skips the sky and anything past 3 km: no rays on the sky at all.
+- Shafts (19): with our maps bound (SsMaskPass ok) PS_Half marches 16 steps to 600 m (u^2: denser near), each lit by
+  our cascades (ShaftVisOurs: one SsCmp in the finest that holds it, past them the game's map) x CloudShadow there,
+  weighted by the haze's density at its height; P50.w. PS_ABlur smooths the shafts (y) too (5x5 on one surface,
+  then 70 % history held in the 3x3's range); the air pass reads the smoothed target (t25: hrt[9 + cur]).
+  AirLight: the camera's cloud factor dropped when the shafts hold the clouds; under a deck the sky light no longer
+  dimmed by the shafts (lerp(0.6, 1) -> lerp(lerp(0.6, 1, deck), 1)). halfPs also on for g_shOurs.
+- SunRays (705, AIR, 0..3, default 1): PS_Rays at a quarter of the frame (R16F), in AirPass before the reflections'
+  apply: 32 taps along the screen towards the sun (Project of the sun's direction; none when it is behind or over
+  57 deg away); a tap counts where it sees the sky (scenery in the way: the dark gaps between rays), x our clouds'
+  picture's transmittance (SkyCloudNow, sky.inc: the main view's, drawn this frame; t80 here), x exp2(-14 a) + 0.2
+  exp2(-3.5 a) by its angle a from the sun. PS_Air / PS_SSRAir (t80, P50.y): + SunLc x warm x rays x 0.3 x strength
+  x sun up (smoothstep -2 .. 0.6 deg: the held low sun of dev.394 keeps them to the horizon) x (1 - 0.85 deck) x
+  (0.35 + 0.65 haze / 3); over scenery x (1 - exp(-d / 300)). Not at night (g_nightF >= 0.98) or with AIR off.
+- shlist 112 (+ PS_Rays): NewLookCC rebuilt and installed. shstat: PS_Rays 114 slots, PS_Half 4001, PS_ABlur 525.
+- Untested in game. Cost to measure (aim: shafts ~+0.1, rays ~0.15 ms at 5120x1440).
+
+## 2.2.0-dev.396 (2026-11-30) - grass clumps: no waves on lawns seen at a slant (a few pixels)
+- The user: a raised lawn seen from the road, a couple of pixels of it: "grass / no grass" twitching in waves.
+- psClump: the screen's lawn-mask cut only where the eye looks down on the ground point steeper than ~9 deg (sin 0.15);
+  flatter or from below the lawn is a sliver whose pixel the point lands on flipped with the least move: the map's cut.
+- Untested in game. (dev.390 was this session's number; others took 390-395 meanwhile.)
+
+## 2.2.0-dev.395 (2026-11-30) - wet streaks keep the tiles' relief (WetStreakRelief)
+- The user (dev.393 shots, rain at night on paving): the streaks look good in places but on the tiles they "kill the
+  volume and relief": each pixel's own reflection (a tile's bevel, a joint) was averaged into the streak and the sharp
+  detail (tSsrDet) faded under it.
+- SsrApplyAt: the streak shorter where the G-buffer normal turns fast (nVr = |ddx n|^2 + |ddy n|^2, x 40: down to 0.35);
+  the streak S multiplied by this pixel's reflection against its +-2 px neighbours along it (luminance ratio, 0.25..3);
+  tSsrDet kept in full. All by WetStreakRelief.
+- Setting 704 WetStreakRelief (1, 0..1), LightCB new row P50 (x; yzw free), WET ROADS & PUDDLES count 33.
+- dev.394 was another session's; this one includes it. Built while the game ran: installs on its close. Untested.
+
+## 2.2.0-dev.394 (2026-11-30) - the low sun lights the scene until its disc sets (shafts, long shadows)
+- The user (seafront at sunrise / sunset): the sun's disc well above the sea, but no sunlight on anything, no shafts.
+  Log at that moment: our sun 2.3 deg up, its light (0.17 0.03 0.00) x its share 0.20: ~0.5 % of noon.
+- Two causes in sunshadow.inc (SunColour on): the strength ~ (sin height / sin noon)^SunLowDim (1.35, like the game's
+  key light) on top of the shader's own N.L: the low sun was taken twice (2.3 deg: 2 % of noon even on a wall facing
+  it); and the light's share smoothstep(0, SunRiseDeg 8, height): 0.2 at 2.3 deg.
+- Now: under 15 deg the strength is held at 15 deg's and dimmed only by the air mass, exp(-0.06 (air(h) - air(15)))
+  (2.3 deg: 0.43 of it, 0 deg: 0.14); the colour as before (red to orange). The share: new setting key SunEdgeDeg
+  (index 136 kept, was SunRiseDeg 8; the old ini value is ignored), default 0.5 deg: the light goes as the disc's
+  centre reaches the horizon (our sun's height is 0 at SunsetHour / SunriseHour, the disc on the same direction).
+  Light at 2.3 deg about 25x before, at 5 deg ~4x, from 15 deg up unchanged. Shafts, haze glow, the sky's disc and the
+  shadows follow (they all take P19 x P18.w).
+- No hlsl change. Untested in game.
+
+## 2.2.0-dev.393 (2026-11-30) - wet roads: lights' reflections drawn out into vertical streaks (WetStreaks)
+- The user picked QUICKWINS.md #5 (after dev.391's tone map).
+- SsrApplyAt (PS_SSRApply / PS_SSRAir): on wet ground (wetVis > 0.05, n.y > 0.7, not paint / the river / debug views)
+  the reflection gathered along the screen's vertical: 8 taps below to L, 4 above to 0.4 L (tSsr bilinear), weights
+  exp2(-2.5 |t|) with the centre 1; a tap left out on a car (tCarMask) or another surface (its distance off by 2.8 x).
+  L = WetStreaks x screen height x 0.15 x smoothstep(0.03, 0.4, 1 - gloss) x sqrt(0.1 / N.V) (to 1) x wetVis: puddles
+  (gloss ~0.95) stay mirrors, wet asphalt (WetSharp ~0.6) streaks, longest at a grazing view. The sharp detail
+  (tSsrDet) faded under a streak (1 - L / 24 px).
+- Setting 703 WetStreaks (0.7, 0..2), LightCB P47.w (the last free part), WET ROADS & PUDDLES (count 32).
+- Cost (estimate): 12 bilinear + 12 mask reads on wet pixels only, ~0.1-0.2 ms at 5120x1440 in rain; dry ~0.
+- dev.392 was another session's (tunnel lamps); this one includes it. Installed (the game closed). Untested in game.
+
+## 2.2.0-dev.392 (2026-11-30) - a tunnel's lamps no longer light a car on the ground above
+- The user (Shift+U at 2070 23 2034): now and then a lamp's light on the car through the ground. The lamps there:
+  group 29/30 in a tunnel at y 13-14.6, their maps closed above (the ceiling 0.07-0.9 m over each: all six faces
+  checked). Only the pixel's 4 strongest lamps get the soft map shadow; the rest got the hard one only when over 3 % of
+  the strongest's light: by a street lamp on the grass, every tunnel lamp was under it, unshadowed, and they added up.
+- NewLook.hlsl LampShadeX (the rest): a lamp over 1 m below the pixel always gets the hard map shadow; one with no
+  map there and that weak gives nothing (not the strongest).
+
+## 2.2.0-dev.391 (2026-11-30) - the tone map keeps bright colours (HueTone); night Purkinje shift; white balance by the sun
+- The user picked QUICKWINS.md #2 + #4 (the audit of the same day).
+- huetone.inc + PS_HueTone (new shader, shlist kShN 111; NewLookCC rebuilt and copied): right before the game's tone
+  mapping draw (a g_tonePS draw whose target is its float source's size: not the HDR downsample) its source is drawn
+  into our copy so that after the game's per channel 1 - exp(-c w) the brightest channel is as the game's and the
+  others keep their share (sky.inc SkyKeepHue for the whole frame), near white towards white (HueToneWhite); our copy
+  bound in the source's slot for that draw only (HtAfter in AfterDraw). Exposure: the 1x1 the draw itself reads (after
+  ExpoGrab / AeRun). 0 = the game's exactly. Behind g_enabled and Look. The split view: left half untouched (Hu0.z).
+- sky.inc: SkyKeepColour (SK13.x) left to it while it runs (HtRanLately), not twice on the sky.
+- PS_Grade: NightPurkinje (Gr7.z = it x g_nightF): dark pixels (display-linear lum 0.004..0.12) towards the rods'
+  light (scotopic weights), tinted cool, x 0.75. grade.inc: TodWhiteBalance adds to the temperature / tint by
+  g_lampSunEl: warm 0.6 at 2..4 deg fading by 22 (x (1 - 0.7) under a cloud deck, WxCloudNow), cool 0.6 + tint 0.15 in
+  the blue hour (0..-5 deg), 0.4 of it at night.
+- Settings 699 HueTone (0.6), 700 HueToneWhite (0.35), 701 NightPurkinje (0.5), 702 TodWhiteBalance (0.5); COLOUR
+  (look), its count 64.
+- Cost (estimate): one full-size read + write before the tone map, ~0.15-0.2 ms at 5120x1440; the grade ~0.
+- Built while the game ran: installs on its close (install_on_close2.ps1). Untested in game: check NewLook.log
+  "tone map colour: the game's tone draw ... used 1" (else the slots / sizes are not as expected).
+
+## 2.2.0-dev.390 (2026-11-30) - our eye adaptation: histogram metering, a bounded highlight guard, a steady anchor
+- The user: some scenes overexposed (a shaded alley with a bright hazy sky: milky far scenery and sky with COLOUR on,
+  fine with it off), others too dark.
+- autoexpo.inc (AeMode 1): one pass, a weighted histogram of log2 luminance (48 bins of 0.5 EV, -14..+10, the same
+  32 x 18 centre-weighted points). Level = the mean of the weighted 30..90 % (was: the mean with every point held within
+  1.5 EV of it): deep shade and the sky both out.
+- Highlight guard (AeHighlights 426): the 97th percentile at 2^0.5 at most, at any share (dev.58w only acted when > 5 %
+  of the points were 2 EV over the mean: the hazy sky in the alley was not, so nothing held it), and it pulls the
+  exposure down by 1.5 EV at most (no limit before: a bright sky over dark ground made it far too dark).
+- The clear day's level (AeAnchor) learned over 5 min from scenes within 1 EV of it, 30 min otherwise (was 60 s from
+  anything by day: a minute of shade became the new normal, then too bright; a minute of open road, too dark).
+- Diagnostics: the state's free channels hold p97 and the game's log2 exposure (the menu's "x of the game's" read 0
+  there); the log line every ~2 s with p97 and the game's value.
+- Also seen: the user's LensStreaks = 3 (max), width 4, threshold 0.6: every sky pixel over 0.6 smeared into a veil;
+  part of the milky look. Not changed (theirs); asked to compare with it 0.
+- Untested in game.
+
+## 2.2.0-dev.389 (2026-11-30) - grass clumps: no flicker in small beds, less over the kerbs
+- The user (dev.388): tops over the kerbs; in small beds part of the grass comes and goes ~4 times a second.
+- vsClump: the map's scatter moves on a 4-frame cycle, values at a threshold flipped. Existence looser (map
+  fraction 0.1), the share from the map's level max(Lh, 2) (bilinear, 4 x 4 texels), its hash x 0.6; bushes' roomy 0.9.
+- psClump: the tested ground point 0.2 x bend to the foot (was 0.5); a surface seen nearer but 0.1 under .. 0.5 m over
+  the point (a kerb) tested by its mask too (was the map); the "hangs in the air" cut only when seen past it.
+- Untested in game.
+
+## 2.2.0-dev.388 (2026-11-30) - grass clumps: no cards hanging in the air over a raised lawn's wall
+- The user (dev.387 shot, looking down at a raised lawn by the paving): cards still over the paving below.
+- psClump: the ground point's seen surface past it and lower by > 0.2 m (dh from the depth along the eye's ray): the
+  point hangs in the air -> no lawn (cut). Farther, not lower: the mask as before; nearer: hidden, the map.
+- Untested in game.
+
+## 2.2.0-dev.387 (2026-11-30) - grass clumps: the lawn's edge cut by the screen's mask, no twitch
+- The user (dev.386 shots): the cut at the paving in steps (the map's ~0.4 m texels), still over it, a little twitch.
+- psClump: a pixel tested at its ground point (under it; a card's top half way to its foot): the screen's lawn mask
+  (maskB, t4) where that point is seen (feet depth t5, +-0.25 m + 1 %), else the map; cut under 0.5. PS t0/t4/t5 bound
+  for the clump draws, cleared after each.
+- vsClump: existence looser (map fraction 0.25 / 0.6: the pixel cut does the edge); no size from the share (it moved
+  with the map: the twitch).
+- Untested in game.
+
+## 2.2.0-dev.386 (2026-11-30) - grass clumps: steady places, bushes on a world grid, cut at the lawn's edge
+- The user (dev.385 shots): clumps flicker at the lawn's edges, hang over paving, bushes too bright, everything comes
+  and goes with the distance; "a constant grid of places".
+- vsClump: where a clump stands from the lawn's map only (L <= 1, share from tD): the blades' screen foot test is gone
+  (it changed frame to frame at the edges). One hash for every ring (lk 8): GrassClumps 2 ring l a cell of sC x 2^l
+  whose clump is the first ring's at the cell's corner (a subset of the nearer ring's), inner and outer handover the
+  same key (lk + 41): a clump passes to the next ring unchanged. Cards wider by the distance (LB.x = 0.5 R0, x1..6).
+- Bushes: a layer of their own (LB.z 1): a 3 m world grid to min(R, 120 m), GrassBushes of its cells where the lawn
+  is wide (level 2 all lawn, share 1); none among the grass rings any more. Their albedo x 0.7, hue to the ground 0.45.
+- psClump: pixels over no lawn cut by the lawn's map (t0 level 0, its fraction under 0.45 at the foot .. 0.15 at the
+  top). PS t0 / s0 bound for the clump draws (s0 saved and restored).
+- Untested in game.
+
+## 2.2.0-dev.385 (2026-11-30) - grass: clumps everywhere (mode 2), the shade side's light
+- The user (dev.384 shots): "nice"; wants all the grass as clumps (modes blades / cards / mixed) and the clumps' side
+  away from the sun was dark on the sunlit ground.
+- GrassClumps (695) 0..2: 0 blades, 1 mixed (as dev.384), 2 every ring clumps: ring l a cell of sC x 1.41^l, the grass
+  cards x 1.41^l wide (LB.x), each ring its own hash (lk 8 + l) and the blades' inner handover (LV.x). Bushes stay
+  their size (rarer far: a share of the bigger cells).
+- New 698 GrassClumpLight (0.5): psClump draws the normal to up by it (LB.y -> o.r.y); 1 = lit as the ground.
+- Untested in game.
+
+## 2.2.0-dev.384 (2026-11-30) - grass clumps near the camera (GrassClumps 695-697)
+- The user: fewer grass, but real tufts, weeds and small bushes. Plan and asset pipeline: GRASS_PLAN.md.
+- Assets: Poly Haven CC0 scans (assets_src/polyhaven, 2K .blend) composed into 5 patches of 0.8 m (grass short / mid /
+  tall, weedy, bush), each baked from 3 angles (tools/grass_bake.py, Blender 3.6) -> 3 crossed cards (6 triangles a
+  clump; tools/grass_export.py) -> scripts/NewLook_grass/: grass.bin (NLGR v1), grass_c.dds (BC3 albedo + alpha, mips
+  keep the alpha coverage), grass_n.dds (BC3 card normal + AO), LICENSES.txt.
+- grass.inc: ClEnsure (once, from GrassDraw: the files, an immutable cb of the corners + kinds, its own vsClump /
+  psClump compiled from kGrassDrawSrc + kGrassClumpSrc, anisotropic sampler) and the first ring (to GrassNear) drawn
+  as clumps instead of blades: a cell of 0.35 m / sqrt(GrassClumpDensity), the blades' lawn map, screen foot test,
+  ground colours, wind, car push and tyre trail, once a corner (12 a clump). Type: bushes where the lawn's level 2 is
+  all lawn (GrassBushes x 6 % of the cells), weedy in noise patches (to 30 %), else grass short / mid / tall by the
+  blades' patch noise. psClump: atlas hue drawn to the ground's (k 0.45 grass, 0.2 others), cards seen edge-on faded
+  (|N.V| < ~0.35), G-buffer as psBlade + the mask (o4). Rings 1+ stay blades; winter none (as before).
+- Settings: 695 GrassClumps (1; 0 = blades), 696 GrassClumpDensity (1), 697 GrassBushes (0.3); MATERIALS, grass group.
+- No files / a failure: logged "grass clumps: ...", the blades as before. tools/grasstest.py compiles the grass HLSL
+  (vs/ps_4_0) offline. Untested in game: check NewLook.log "grass clumps: ready" and ProfileOnly 15.
+
+## 2.2.0-dev.383 (2026-11-30) - LampShadowSmall 2: a test without the widest sun cascade
+- dev.382's log: the user toggled LampShadowSmall off for ~1 s only; and off = the widest cascade alone, so it could
+  not show whether the coarse surface 0.5-1.5 m over the spillway's floor (LsProbe, lamp 7694) comes from there.
+- LampShadowSmall (461) 0..2: 2 = the lamp faces take only the nearer cascades' draws (posts, poles; the widest left
+  out). LscFlags + 4 for it (the faces drawn again on the change, dev.382). Menu value text for 461.
+
+## 2.2.0-dev.382 (2026-11-30) - lamp maps drawn again when their casters' settings change
+- The user: LampShadowSmall off "changed nothing" (the spillway's shadows out of thin air). The faces already made
+  stayed (only a moved lamp or a new slot drew them again; the disk's check only for loads). LscTick: LscFlags()
+  (LampShadowSmall, LampShadowCutouts) changed: every slot's faces invalid and drawn again, the copies out dropped.
+- LsProbe: a face on the disk made with other flags / near / far is reported old, not read.
+
+## 2.2.0-dev.381 (2026-11-30) - lamp editor: what the selected lamp's map has toward the cross (debug)
+- The user: lamp shadows "out of thin air" on the spillway (from LampShadowMaps: off = gone); not the gantries
+  (LampShadowCutouts changes nothing), not the masts (fitting changes nothing). Offline (lamp 7679's six faces, its
+  neighbours' as receivers) no lid over the channel was found: the visible floor's real place is needed.
+- lampshadow.inc LsProbe: the selected lamp's slot, the face toward the cross (g_aim), its file from the disk (read
+  again every 2 s), the nearest depth in 3 x 3 texels on that ray: "BLOCKED d m from the lamp at x y z" or "open".
+  The lamp window shows it (red when blocked); NewLook.log "lamp N map toward the cross: ..." at most once a second
+  when it changes, with the lamp's and the cross's points.
+
+## 2.2.0-dev.380 (2026-11-30) - car mask: the car's ground shade left out (the bare rectangle on slopes)
+
+- The user (via the hub, shot + Shift+U capture 04:46): a rectangle of bare road behind / in front of the car on slopes
+  and near buildings: no snow, no wetness, no other overlays there. The capture's 12_albedo has it (PS_Season left it
+  alone): a flat quad wider than the car, out of the road where it falls away.
+- Cause (read, not measured): CarMaskAfterDraw (water.inc) replays every car draw into the car mask t120; the car's ground
+  shade (a flat quad drawn with the car) went in too; PS_Season, the wetness, the snow map etc. skip mask pixels.
+- water.inc CarMaskAfterDraw: a car draw is left out when its mesh is flat (bounds: thinner than 6 cm, wider than 1.5 m;
+  MeshOf read-back, a few frames to know) or it blends by multiplying (Src ZERO / DEST_COLOR / DEST_ALPHA) without
+  writing depth. Logs once per pixel shader: "car mask: left out a car draw (ps ...): flat, multiplied, depth written".
+- Built while the game ran: installed on its close. Not seen in game yet.
+
+## 2.2.0-dev.379 (2026-11-30) - snow mesh: no running onto the road up close, no flowing after cars
+
+- The user on dev.378 (2 shots, one place near / far): better, still moves; up close the snow "runs onto" the road
+  (near: the road all snow; far: road with patches); driving, it "flows after me like a liquid", after the traffic too.
+- Causes (read, not measured): close up the asphalt's bright grains read per pixel as not road (a share ~0.7, 30 % of the
+  snow left) and close samples now weigh most; cars' roofs / bonnets where the car mask lags read as not-road ground; the
+  ruts regrew in 2 minutes (the leaves' kSnRegrow): the snow crept back in behind the car.
+- VS_MshScatter: a sample above the level's ground by 15 cm+ is dropped (VS t4: near ground.inc's map, far its own kept;
+  snowmesh.inc binds it, saves VS t4); the road from the albedo of 5 taps 3 px apart. PS_MshKeep: at most 4 full samples a
+  frame, the mean over up to 512 (was 96). MshDepthK: road as smoothstep(0.3, 0.7). New MshBack: ruts back over 20 min.
+- Not seen in game yet.
+
+## 2.2.0-dev.378 (2026-11-30) - snow mesh: no sheets up poles / trees; the map settles, same near or far
+
+- The user on dev.377 (3 shots): better, but it still moves a little, "pulls itself over everything" (tall white
+  sheets up flagpoles, tree crowns, a fence; straight-cut mounds on a lawn), and changes as the camera comes near / goes
+  away (road patches change shape).
+- NewLook.hlsl VS_MshScatter: only ground facing up by 0.85 (was 0.6); not the trees' leaves (t125 depth > 0); each sample
+  weighted by how finely the pixel sees the texel (its footprint along the ground / the view's cosine; 0.02..1): a far or
+  grazing view barely counts. PS_MshScatter: heights weighted. PS_MshKeep: a weighted running mean (up to 96 full
+  samples; was a tenth a frame): the map settles and stops moving. PS_MshKeepF: weights.
+- VS_MshMesh: a vertex standing out of its 4 neighbours by > 0.3 m + 0.6 texel (a pole, a fence's top, a crown seen as
+  ground) is not drawn (its triangles go; was: stretched sheets); the ground known but the map not: valid with no snow
+  (the edge tapers; was: cut straight along triangles).
+- Not seen in game yet.
+
+## 2.2.0-dev.377 (2026-11-30) - snow mesh: no flicker / spikes / crawl; out to 200 m
+
+- The user on dev.376 (2 shots): "it flickers, sharp corners, it moves as if noisy"; white blocky squares and spikes on
+  the asphalt; "make the distance limit up to 200 m".
+- Causes: the road share in the snow map raw per texel (white markings = not road; the mean jumping as other screen
+  pixels fell in it, kept at a quarter a frame); whole triangles killed at 1.5 cm (jagged square edges); the drift's
+  finest octave faded by the distance to the camera (the heights crawled as it moved).
+- NewLook.hlsl: PS_MshKeep a tenth a frame (was 0.25); new PS_MshSmooth (5 x 5; road = max(mean, 0.6 max): markings
+  are road); VS_MshMesh reads the smoothed map, the drift octave fixed per level (MshS2.y), fade width MshS2.w, a tile
+  inside the ring's hole skipped; roads 0.95 less snow (was 0.85); PS_MshMesh cuts per pixel (interpolated depth < 2 cm,
+  outside inner..outer). Scatter writes the world height (3rd target); new PS_MshKeepF (the far level's heights: ground.inc's
+  keep rule). SeasonCB + SN10; MshMapAt falls back to the far map (t50).
+- snowmesh.inc rewritten as two levels (MshLevel g_msl[2]): near = the ground map's place (0.25 m) to min(R, 56 m); far
+  = own 512^2 of 1 m (corner in 16 m steps round the camera, own heights RG32F, made only if blendable) from 56 m to R.
+  Far maps kept only when SnowMeshDist > 57. Fade width max(6, R/10). Log: "snow mesh: N + M tiles".
+- SnowMeshDist max 60 -> 200 (menu mark 377). shlist 108 -> 110 (NewLookCC rebuilt, copied). season.inc ByteWidth 116 rows,
+  PS t50.
+- Not seen in game yet. Cost unknown: far ring at 200 m = ~13 x 13 tiles of 32 m (hole skipped in the VS).
+
+## 2.2.0-dev.376 (2026-11-30) - snow, step 2: real snow on the ground (a mesh)
+
+- The user: "yes, make v1" (real drifts as geometry, after the study in dev.375).
+- New snowmesh.inc + NewLook.hlsl VS/PS_Msh* (shlist 102 -> 108; NewLookCC rebuilt). In winter, from GrassDraw (like
+  the blades, into the game's G-buffer + depth before its sun draw):
+  - the snow map (SnowMapDraw): 512^2 of 0.25 m, the ground map's place; every 4th pixel of the ground facing up (not
+    a car), before the mesh: x road (PS_Season's albedo test, lawn, paving), y lawn, z weight, w G1 alpha; b: G3;
+    ADD sums, then kept (a quarter of the way to what is seen; unseen kept). RGBA16F, 6 targets (12 MB).
+  - the mesh (SnowMeshDraw): 8 m tiles (33 x 33 vertices at the texels' centres) within SnowMeshDist; height = the
+    ground (ground.inc kept map) + 1 cm + depth; depth = PS_Season's snow amount (amount, roads x SN7.x, lawns, up-facing,
+    RainOpen, near trees, drift noise) ^2 x SnowMeshDepth x (0.4..1 drift) x (0.12 in a fresh rut .. 1: SnBack) x
+    (1 - 0.85 road), faded over the last 6 m; normal from the neighbours (ground + depth). A triangle with a corner of
+    no snow (< 1.5 cm) or not known is discarded (PS). Writes the G-buffer (snow albedo, matte, the ground's G1 alpha and
+    G3), the grass mask x = 2 + depth: the blades' depth pass and the picture's clearing run for it too (nRing -1).
+  - PS_Season: a mesh pixel (mask x 2, depth equal) takes road / lawn from the snow map (SeasonCB SN9 + t49), S = 1,
+    keeps the mesh's normal.
+- grass.inc GrassAfterDraw: in winter with the mesh any terrain draw notes the G-buffer (no lawn needed: GrassDraw ran
+  only with a lawn in view). ground.inc: the ground map made also for the mesh (wet ground off).
+- Settings (WIND & SEASON, after the snowfall): 692 SnowMesh (1), 693 SnowMeshDepth (0.25 m), 694 SnowMeshDist (40 m).
+- Not verified in game. Known limits: ground never seen from the camera = no mesh there (holes fill as you look);
+  the mesh casts no sun shadow (receives); a 2.5 cm step where the mesh ends; only the player's car makes ruts.
+
+## 2.2.0-dev.375 (2026-11-30) - snow, step 1: the weather snows in winter; no flakes under roofs
+
+- The user (snow study, items 1 + 2): fix the flakes under bridges and the snow under roofs with WET off; the weather
+  should snow in winter, not rain.
+- newlook.cpp: SnowWinter() (Season 2), WxRainFall() (the weather's rain, 0 in winter), g_wxSnow / WxSnowK(). In winter
+  g_wxRain stays the weather's fall (clouds, haze, timing as before) but nothing rains: streaks / splashes (P30, P33.y),
+  the lens, the car's drops (carrain.inc: none landing in winter, also with the weather off), the rain sound, lightning.
+- weather.inc: in winter the ground wets to 0.6 x the kind's wetMax (slush), puddles do not fill (they drain).
+- season.inc: the snowfall SN7.z = WinterSnowfall x WxSnowK (the weather's fall x 2, max 2; 1 with the weather off): no
+  flakes in clear weather, more in a downpour / storm kind.
+- PS_Leaf: a flake under the rain map's top (- 0.3 m) is discarded (was only darker): no snow under bridges / roofs /
+  in tunnels.
+- rain.inc RainMapWanted(): the rain map (and RainCeil) also built in winter with the wet ground at 0 (PS_Season's
+  RainOpen had no map: snow lay under bridges).
+- Not verified in game.
+
+## 2.2.0-dev.374 (2026-11-30) - weather: it keeps a direction (worse / clearing), repeats rarer
+
+- The user: "storm, rain, drizzle, drizzle, rain, now drizzle again": wants some order, repeats allowed but rarer.
+- weather.inc WxNextKind: g_wxTrend (+1 worse, -1 clearing; a kind's badness = clouds + 2 x rain): ways on in it
+  x (1 + 5 t), back x (1 - 0.9 t), the kind just left x (1 - 0.8 t), staying 0.25 x (1 - 0.6 t) of the rest and never
+  twice running; it turns where no way goes on, and by chance 4 % + 25 % x (1 - t). WxMoved keeps the memory at each
+  switch (Ctrl+Shift+W too); picking a kind by hand clears it. WeatherTrend (691) = t, default 0.75; 0 = as before
+  (but no double stays). The "Weather now" row shows "(getting worse / clearing up)".
+
+## 2.2.0-dev.373 (2026-11-30) - weather: what comes next and when, shown
+
+- The user: storm -> drizzle went fast, then nothing for a long time: show the time left and the next kind. The log
+  showed it working: rain 2.7 min, drizzle 4.1 min, then drizzle again (a kind stays a phase more ~1 time in 5) at
+  WeatherPhase 2.5 min x the kind's length x 0.6-1.4.
+- weather.inc: g_wxNextK, the kind after this one, picked when this one starts (at the switch: taken unless it was
+  turned off since); WxNextText: "in 3:12: rain" / "in 3:12: the same one more phase" / in our clock's hours with
+  WeatherHours. Shown after the "Weather now" row's value (with "by itself"), in the SOUND window's weather line;
+  logged at each switch ("after it: ...").
+
+## 2.2.0-dev.372 (2026-11-30) - weather kinds: the ground (wetness, puddles)
+
+- The user: "add the ground's wetness, the puddles' size and the rest to the weather editor".
+- weather.inc: each kind + 13 values (kWxF 26 -> 39; the menu rows 678..690 under "the kinds", WxPi maps a value to its
+  row; old NewLook_weather.txt lines keep the defaults for them): the ground damp anyway (wetMin: dew in fog / mist),
+  wets up to (wetMax), soak / dry x, the puddles fill up to (pudMax) / fill x, small / big puddle size x, how many big
+  ones x, the water in them x, pavements / roofs wet x, the soaked rims x, wet reflections' sharpness x.
+- Owned by the weather too: 182 PuddleSize, 178 PuddleBigSize, 177 PuddleBig, 167 WetOther, 306 PuddleRim, 175 WetSharp
+  (the kind's x on the values set by hand). g_wxK 16 -> 29 (flowing over WeatherChange).
+- Defaults: fog / misty dawn / grey mist damp (0.15-0.3) and slow to dry; drizzle and light rain wet the ground to
+  0.75-0.8 with puddles to 0.3-0.35, smaller; downpour / storm / showers fill faster, bigger puddles, wider rims; a
+  clear or golden evening dries faster.
+- rainsound.inc (the user: dripping still heard in clear weather): the "drops after rain" layer only right after the rain,
+  fading over ~3 min from its end (was: as long as the ground stayed wet).
+
+## 2.2.0-dev.371 (2026-11-30) - weather kinds editable, 5 new kinds, next weather now, phases by the game's clock
+
+- The user: "item 3 with every possible setting" (TODO.md 6: the weather's own tab).
+- weather.inc: kWxDef (17 kinds, 26 values each) -> g_wxKinds (+ scripts\NewLook_weather.txt: id + values a line,
+  loaded at the first WeatherTick, saved a second after a change). The WEATHER section's new sub-heading "the kinds":
+  WxEdit (648) picks one, 649..674 its values (comes by itself, clouds, rain, showers' share and cycle, drop size, fall,
+  wind, gusts, haze, dawn haze, fog, cirrus, cloud type (<0 by the cloudiness), rain bellies, cloud speed, sun warmth +,
+  haze blue, cloud brightness, lightning, how common, how long, its hours from / until / in x / out x: these replace
+  WxTod's fixed hours), 675 this kind back to defaults, 676 go to it now, 677 all back. As the lamp groups.
+- New kinds (12-16): showers (cumulus; rain on an uneven cycle, darker clouds in it, some lightning), light rain under
+  broken cloud, golden evening (17-22 h only), pink dawn haze (4-9 h only), grey mist (night / morning). Linked into
+  the walk from clear / misty dawn / fair / cloudy / overcast / fog / drizzle / after the rain (next[] 5 -> 6).
+- Rain from the kind's own cloudiness (c0 = min(0.84, its cloud) - 0.14 .. c0): light rain and showers under broken
+  cloud; by hand and the rainy kinds as before (0.84).
+- Owned by the weather now too: SunWarmth (14), HazeBlue (20), SkyCloudBrightness (94), SkyCloudSpeed (96): the kind's
+  x / + on the values set by hand (put back when the weather goes off). g_wxK 8 -> 16 (+ bellies, speed, warmth, haze
+  blue, brightness, lightning, type weight / value), all flowing over WeatherChange.
+- WeatherNext (646) / Ctrl+Shift+W: the next kind now (one of its ways, never itself). WeatherHours (647): a phase lasts
+  that many of our clock's hours (x the kind's), waiting while the clock stops; 0 = real minutes as before.
+- lightning.inc: g_wxLnK (the kind's lightning) x the strike rate. WeatherKind (237) max 12 -> 17.
+
+## 2.2.0-dev.370 (2026-11-30) - cars passing by: dropped
+
+- The user (after dev.369): "works crooked, drop it fully". rainsound.inc: PassByTick no longer called (the code kept
+  as a record), the menu rows RainLayerPass (644) / RainPassTest (645) out of the WEATHER sound list (35 -> 33); the
+  rain_pass_NN clips out of scripts\NewLook_rain (kept in _NFSLight/rain_pass_removed_dev370). The rain's dip under a
+  pass (g_pbDuck) stays 0. tools/rain_prep2.py still makes them: delete rain_clips/rain_pass_* after a re-run.
+
+## 2.2.0-dev.369 (2026-11-30) - passing cars 3-5x louder; the rain dips under a near one
+
+- dev.368's log: the pass voices really play (samples run, speakers 0.7), but at 0.2-0.4 (the test at 0.2 = RainSound)
+  against the rain's 4 voices a layer at ~0.15-0.2 each: the pass's wet hiss is the rain's own sound, so it drowned.
+  The user heard neither the test nor the cars.
+- PassByTick gets 5 x RainSound x RainLayerPass (the test: 1.0 at the default 0.2); a car's gain 1.5 / (1 + (miss-4)/6)
+  (was 3.0 at x1): ~+10 dB for the cars, +14 dB for the test. The master limiter catches the peaks.
+- g_pbDuck: a pass voice within 6-30 m (by its volume) dips every rain layer but the car roof's by up to 40 %.
+
+## 2.2.0-dev.368 (2026-11-30) - passing cars: what the voice really plays; a test button
+
+- The user still hears no passing cars, though the log has 31 passes (3-9 m off) in one run.
+- rainsound.inc PassByTick: each pass voice logs twice (at its start and a second in): the volume set (gain x road
+  wetness x volumes), the speakers' matrix length, how far off, the samples played, the master volume.
+- A voice whose car index is the test (-1) sits 6 m in front; NaN positions fall back to 5 m off.
+- RainPassTest (645): plays the next rain_pass clip in front at RainSound x RainLayerPass, any weather; back to 0 at
+  once. To tell "the clip / the voice is silent" from "it fires at the wrong moment / masked".
+
+## 2.2.0-dev.367 (2026-11-30) - passing cars louder
+- dev.366's "none heard" was my misreading: the dev.365 run's log has 50+ "a car passes" (6-9 m off, 40-210 km/h):
+  they fired but drowned (one voice at x0.45 against the rain's layers of 4 voices each). Gain now
+  3 / (1 + max(0, miss - 4) / 6) (was 0.9 / (1 + (miss - 3) / 5)): ~x4.
+
+## 2.2.0-dev.366 (2026-11-30) - passing cars: the debug (none heard)
+- The user (dev.364): splashes stay put now; no pass-bys heard. The log: the clips loaded, not one pass started.
+- rainsound.inc PassByTick: goes over g_carN (not all kCars slots); the nearest traffic car's numbers (distance, speed
+  relative, the nearest point in s / at m) and why it gets no sound (dry road, slow, going away, not yet, too far, had
+  one lately) in the SOUND window ("traffic: ...") and the log every 10 s ("rain sound: passing cars: ...").
+  (dev.365 is another session's lamp-editor build.)
+
+## 2.2.0-dev.365 (2026-11-30) - lamp editor: "breakable" and "always on" as rows (K/L), for the group, in Ctrl+C
+- The user: Breakable and Always ON in the new menu's lamp editor as settings, not only key combinations; for the
+  group; carried by Ctrl+C / Ctrl+V.
+- Lamp props 17 "breakable" and 18 "always on" (kLampPropN 19), shown under "group" (kLampOrder; menuui.inc and the
+  old menu.inc). The text lines with them under the rows in the window are gone.
+- breakable, K/L: yes <-> no (never out), as Ctrl+B. A group's lamp: the group and all its lamps (new GS_BRK = 64,
+  Preset.lBrk, saved after prio / stat in NewLook_lampgroups; a lamp put in the group later takes it); Ctrl+K/L:
+  this lamp only; the other selected lamps too (MultiApply). GroupNew does not take it from the lamp (GS_ALL & ~GS_BRK).
+- always on, K/L: a group's lamp: the group's on 1 <-> 2 (as Ctrl+E; the selected lamps' groups too, custom ones
+  their own); Ctrl+K/L: the lamp's own mark (as Ctrl+Shift+E), the selected ones too.
+- Ctrl+C takes both (breakable as shown: an auto "yes" pasted as yes), Ctrl+V puts them.
+
+## 2.2.0-dev.364 (2026-11-30) - more wet tyres, cars passing by; splashes stay on the ground
+- The user: the sound better now (tuned by them); new recordings in rain_src/new; the splashes on the ground ride along
+  with the camera while driving.
+- rain_prep2.py: three more driving videos -> tyres (4 now); "Машины проездают мимо по мокрой дороге" (7 freesound
+  luukasr one-shots) -> rain_pass_NN.wav (mono 32 kHz, levelled by the loudest 0.3 s). 29 MB of clips.
+- rainsound.inc PassByTick: a traffic car (carlights.inc g_car; not the player's: 4 m round g_playerMat) passing
+  within 9 m at 8+ m/s relative gets a pass-by clip started so its loudest point (found at load) meets the nearest
+  approach; it follows the car (X3DAudio, as the thunder), gain by the miss distance, pitch by the speed, x the road's
+  wetness; up to 6, a car once in 6 s. RainLayerPass (644). The SOUND window counts them; the log too.
+- NewLook.hlsl VS_Splash: placed in the world (a random spot in a 16 m tile for half, 50 m for the rest, the tile's
+  copy nearest the camera; kept within 0.6-25 m) instead of cam + an offset (which moved with the camera for its
+  0.14 s: ~4 m at 100 km/h).
+
+## 2.2.0-dev.363 (2026-11-30) - roof / window rain only from the car; each rain layer's volume
+- The user (the SOUND window): what is the background? medium = "Rain on roofs", amb had "Rain against window":
+  use them only for the car's sound (camera close), or give a switch to try.
+- rain_prep2.py: both -> carroof (5 files now: two car roofs, glass drops, Rain on roofs, Rain against window); amb
+  = Raining Ambience only; medium has no files of its own: rainsound.inc plays the heavy ones there. RnStart picks 4
+  of a layer's files at random.
+- RainRoofAround (635, off): on = the car-roof layer also all round (x0.6) as before. RainLayer* (636-643): each
+  layer's own volume 0..3 (light, medium, heavy, town, after, tunnel, tyres, car roof). WEATHER > sound.
+
+## 2.2.0-dev.362 (2026-11-29) - SoundDebug window; the camera-on-car test stricter
+- The user: the background rain sounds like the roof one; can't see what plays (RnStatus lived only in the
+  MenuDebugInfo=1 window).
+- SoundDebug (634, WEATHER > sound): a SOUND window under the menu (menuui.inc UiDebugWindow): thunder status, the
+  rain layers playing and their levels, speed, roof, camera on the car, rain / wetness. The log: "rain sound: + layer
+  (its files)" / "- layer", "the camera on / off the car (m from its middle, m up)".
+- The camera on the car: within 2.2-2.7 m of the car's middle AND under 1.1-1.5 m above it (was any camera within
+  ~2.4-3.2 m: the close chase camera may have played the car-roof layer all the time).
+
+## 2.2.0-dev.361 (2026-11-29) - the rain's sound: the user's recordings, eight layers
+- The user downloaded and named 14 recordings in _NFSLight/rain_src/new (one name over MAX_PATH: read through \?\).
+  tools/rain_prep2.py: kind by name, MONO 16-bit seamless loops <= 30 s (the steadiest window, 2 s crossfade),
+  32 kHz (24 for amb / tunnel), levelled to rms 0.125: light 2, medium 1, heavy 2, amb 2, after 1, tunnel 1,
+  tyres 1 (the user's video, 16-76 s, 250 Hz highpass: no engine), carroof 3 (two roofs, the glass): 22 MB.
+  "Raining on roofs" was in twice (the same file): used once, as medium. Old loops -> rain_clips_old_dev360.
+- rainsound.inc: 8 layers, each on 4 mono voices (front L/R, rear L/R) from different points / files. Light, medium,
+  heavy crossfade by the rain (+ speed: louder, brighter, heavy); amb under all (muffled under a roof); after: the rain
+  gone, the ground wet (g_wxWet: RainSoundTick takes it); tunnel: by the roof probe; tyres: speed x road wetness, pitch
+  0.75-1.15, lowpass 4-18 kHz; carroof: the camera within ~2.4 m of the player's car (g_playerMat), the open rain
+  halved then. RnStatus lists the layers playing. RainSound help text updated.
+- Licences of the user's recordings: unknown / mixed (freesound, BigSoundBank): check before a public release.
+
+## 2.2.0-dev.360 (2026-11-29) - the rain's sound follows speed, wind and roofs
+- The user: driving, the rain never changes: plainly laid on top. Steps 1 + 2 agreed; no made-up sound (the user
+  finds more recordings: street rain light / medium / downpour, wet tyres at 30-50 and 80-120 km/h, pass-bys; maybe
+  rain heard under a bridge, drops on a car's roof, puddle splashes -> _NFSLight/rain_src/new).
+- rainsound.inc: the loops steered only: speed (g_camVel, 45 m/s = full): x1.45 louder, the lowpass 9 -> 20 kHz,
+  pitch +5 %, the heavy layer + 0.35, the front x1.25 / the rear x0.8; the weather's gust x0.9-1.1; a slow random
+  breath per layer +-12 %; voices start anywhere in their loop; a roof: x0.2, lowpass down to ~1.4 kHz.
+  RnStatus: a menu status line (levels, speed, roof, breath); "rain sound: under a roof / in the open again" logged.
+- rain.inc RainSndProbe (air pass, after RainCeil, every 4th frame, only while the rain sound plays): one pixel reads
+  the rain map round the camera (7 x 7 spots 1.5 m apart, near ones weigh more): the share with something 0.3-80 m over
+  the camera, the lowest such; a 1x1 R32G32 target copied to 4 staging textures, read back without waiting.
+  g_rnCover -1 without the rain map (wetness off): no roof then.
+
+## 2.2.0-dev.359 (2026-11-29) - far thunder: its own highs back
+- The user: all fine, but far thunder too much bass, the highs cut. thunder.inc: far ones' lowpass at least
+  11 kHz - 300 Hz a km (was 15000 / (1 + 0.5 km) + 1000: 3-4 kHz at 7-8 km), pitch >= 0.99, the sub share by part
+  (ThPart.lfe: far 0.2, the cloud's rumble 0.3, the rest 0.45 as before).
+
+## 2.2.0-dev.358 (2026-11-29) - thunder: the user's own recordings, a rare very strong one
+- The user (headphones): the Commons clips unfit (a dog barking, rain under them, parts eaten); downloaded and named
+  16 recordings in _NFSLight/thunder_src/new, each to be used whole; the old ones not used any more.
+- tools/thunder_prep2.py: kind by the user's file name (near 4, mid 5, far 6, rare 1: "very strong, sharp, close: use
+  very seldom"), mono (3D), the file's own rate, 25 Hz highpass, the silence before the onset trimmed, 0.5 s fade at
+  the end, levelled by the loudest second above 120 Hz. The old clips moved to _NFSLight/thunder_clips_old_dev357.
+  Sources/licences of the new ones unknown (the user's choice): check before a public release.
+- thunder.inc: kind 3 rare_: a near strike under 1.2 km, 1 in 8, at most once in 2 minutes, pitch 1; the cloud's
+  rumble only under near ones (x0.35); pitch 1.03 - 0.01 km, x0.97-1.03 (was 1.1 - 0.035 km). ThunderTestClip max 15.
+
+## 2.2.0-dev.357 (2026-11-29) - four bad thunder clips out; thunder x3.5 louder with a master limiter
+- The user's listening test (menu numbers, 0-based): 9 mid_04 only bass, 11 mid_06 cut / no highs, 17 far_02 very bad,
+  21 far_06 odd: removed (scripts/NewLook_thunder, thunder_clips, CREDITS; thunder_prep.py DROP keeps them out):
+  20 clips (near 6, mid 8, far 6). Past the last number the test wraps to 0 (meant so; ThunderTestClip max now 19).
+- "Quiet overall, 3-5 times louder": kThGain 3.5 on every thunder voice (and the test), the level by distance
+  1 / (1 + 0.15 (km - 0.4)) (was 0.25), LightningThunder max 3; XAudio2's FXMasteringLimiter (CreateFX from
+  xaudio2_9.dll, release 4, loudness 1000) on the master voice so the peaks don't clip ("sound: the master limiter on").
+
+## 2.2.0-dev.356 (2026-11-29) - thunder test: every recording one by one
+- The user (dev.355): thunder heard more often, the last two tests none; wants every variant played to check each.
+  (Their log: both started at normal levels: #13 mid_09 -20 dB, #14 near_06 -11 dB; near_01's first second is
+  -31 dB: its 0.4 s pre-roll before the clap.)
+- ThunderTestClip (632, the recording's number, order near_, mid_, far_) and ThunderTestPlay (633, a switch back to
+  off at once): plays it as it is (no distance filter, pitch 1, front L/R/C 0.6 + LFE 0.45, at the thunder volume),
+  logs "thunder test: N of M: name, length, loudest second dB", steps to the next. In WEATHER > sound; the menu's
+  thunder status line shows the played and the next one (also with the weather off).
+
+## 2.2.0-dev.355 (2026-11-29) - thunder clips fixed (the far ones were infrasound); rain only in the world
+- The user (dev.354): only one test thunder of many sounded right, the rest "low frequencies far off, like noise"; the
+  rain heard on the loading screen already.
+- dev.354's log: every part started, levels fine. The clips: the far_ versions of mid ones were ~100 % under 20 Hz
+  (thunder_prep.py "smeared" the onset by convolving with a 0.35 s window: a ~3 Hz lowpass) - and a far one is the
+  cloud's rumble of every near / mid strike; the mid ones 60-90 % under 150 Hz, levelled by their rumble.
+  thunder_prep.py: a 30 Hz zero-phase highpass on load and after the far versions, the loudness measured above 120 Hz
+  (rms 0.2, the gain capped so the limiter squashes little), the far versions' onset softened by the gain (not a
+  filter), their lowpass 900 Hz (was 600). 24 clips again (far_01..08, the bad far_03 / far_06 now good).
+- thunder.inc: the clap's lowpass 15000 / (1 + 0.5 km) + 1000 (was 9000 / (1 + 0.8 km) + 600: 3-5 kHz at 1-3 km), the
+  rumble's 4000 / (1 + 0.3 km) + 500 (was 2500 / (1 + 0.5 km) + 300).
+- rainsound.inc: silent unless the world was drawn (g_lastFrameSun) in the last 0.5 s; fades in / out.
+
+## 2.2.0-dev.354 (2026-11-29) - thunder debug; the recordings re-levelled
+- The user (dev.353): rain sounds; thunder still not always, "cut badly?"; wants a debug to see what happens.
+- The recordings: dev.352 levelled each by its peak: the loudness 20 dB apart, some all but silent, and some cut on the
+  clap itself. tools/thunder_prep.py now levels by the loudest 1 s (rms -> 0.25, peaks over 0.9 softly limited) and
+  starts 0.4 s before the onset; far_03 / far_06 (bad cuts) removed: 22 clips (near 6, mid 10, far 6) in
+  scripts/NewLook_thunder.
+- thunder.inc debug: each strike numbered (#N); the log tells each part's start (clip, from where in it, its own level
+  in the first second, the volume and the speakers' share, the estimated heard level, "<- QUIET" under -40 dB), "left
+  out: late", "ended", "dropped" (slots full / lightning or effects off / volume 0 / camera unknown), "none for this
+  strike" (why), and the foreground mute's changes. ThStatus: a menu status line (menu.inc / menuui.inc, while
+  lightning and weather are on): volume, delay, device, each strike waiting (in s) / playing / silent, the last event.
+
+## 2.2.0-dev.353 (2026-11-29) - thunder: delay setting, no synthesis, no lost thunders; the rain's sound
+- The user (dev.352): thunder not always; wants 1 s a km or a setting; the synthesis out entirely; and a rain sound
+  (the game has none in rain).
+- Not always: the log showed every strike queued; with 6 slots a new strike threw out the oldest made one, and the
+  recordings' jobs were made at once: rapid test strikes threw out ones still waiting. Now 12 slots, a waiting one goes
+  last. Louder by distance (1 / (1 + 0.25 (km - 0.4)); was 0.9 / (1 + 0.45 ..): mid ones at x0.3-0.5).
+- LightningThunderDelay (630, 1 s a km, 0..3; real ~2.9): the clap after km x it, the cloud's rumble after its extra
+  distance x it x 0.6 + 0.3-0.8 s.
+- The synthesis gone: thunder_synth.h deleted (a copy in the session scratchpad th/), the worker thread too; thunder.inc
+  keeps ThPt / ThRand, 2 parts a strike (the clap, the cloud's rumble). No recordings: no thunder (logged).
+- The rain's sound: rainsound.inc (RainSound 631, 1, 0..2): stereo loops scripts/NewLook_rain/rain_light_*.wav,
+  rain_heavy_*.wav (tools/rain_prep.py from _NFSLight/rain_src: the steadiest 36 s, 2 s equal-power crossfade loop, rms
+  levelled, 32 kHz), the light layer smoothstep(R / 0.25) x (1 - 0.45 smoothstep((R - 0.5) / 0.5)), the heavy one
+  smoothstep((R - 0.35) / 0.65), R = the weather's rain; each layer a front voice and a rear one (another file of the
+  kind, or the same from its middle), stereo devices: the rear one on the front at 0.6; levels glide (1.5 / s); voices
+  dropped when silent. Menu: WEATHER, a "sound" sub-heading (631, 629, 630; WEATHER count 21).
+- The loops for now from 2 recordings already here (no new downloads): rain_light_01 from Light Rain Distant Thunder
+  (CC0, 34-72 s), rain_heavy_01 from Thunderstorm after hot summer day 01 (PD, 73-111 s); rain_prep.py also highpasses
+  them (2 poles, 120 Hz: far rumble out). More: put the linked recordings into rain_src and run it again.
+- Not done: no muffling under a roof / in a tunnel (the rain map is GPU-only); no game-volume link.
+
+## 2.2.0-dev.352 (2026-11-29) - thunder from real recordings
+- The user (dev.351): the thunder too synthetic; asked for free recordings with variations. 11 recordings from
+  Wikimedia Commons (PD, CC0, CC BY, CC BY-SA; 4 downloaded by the user into _NFSLight/thunder_src: Commons rate-limited
+  curl), cut by tools/thunder_prep.py (events over the floor, the rain between rumbles expanded down to -18 dB, faded,
+  peak 0.89; mid ones also as far versions: 3-pole 600 Hz + 0.35 s smear; Light Rain Distant Thunder by hand 22.5-34 s,
+  900 Hz): 6 near, 10 mid, 8 far, 24 kHz mono 16-bit, 17 MB, CREDITS.txt (authors, licences, changes). Kept in
+  _NFSLight/thunder_clips, installed to scripts/NewLook_thunder (copied by hand: install_on_close2.ps1 does not).
+- thunder.inc: loads them at XAudio2's start (log "thunder: N recordings"); a strike picks by its nearest point's
+  distance (near < ~1.5 km, mid < ~5, far; borders +-0.4 km random; in-cloud never near), not the last one of its kind;
+  pitch 1.1 - 0.035 km (x 0.96-1.04), XAudio2 lowpass 9 kHz / (1 + 0.8 km) + 600 Hz; from the nearest point at d / 343;
+  near / mid ones + a far clip from the cloud part (x0.45 / 0.6, pitch 0.88-1, lowpass by its distance, later by 0.6 x
+  the extra distance + 0.3-0.8 s). Per-part start, voices made as their parts start. No files: dev.351's synthesis.
+- Release: the NewLook_thunder folder with CREDITS.txt must go into the package (CC BY / BY-SA attribution).
+
+## 2.2.0-dev.351 (2026-11-29) - thunder: made from the strike's channel, placed in 3D
+- The user: the sky lights up now, all good; wants thunder from the strike's place, surround.
+- No thunder in the game's files to borrow (no weather in MW 2012): synthesised. thunder_synth.h (no game code; a
+  standalone test in the session scratchpad th/thtest.cpp writes WAVs): every ~4 m of the channel an N-wave 3-20 ms
+  (longer x (1 + d / 2.5 km)), strongest at right angles to the channel, arriving at d / 343 m/s, again for each return
+  stroke; + a low growl after the pulses' loudness, the air's 2-pole lowpass by distance, the ground's reflection, 2
+  echoes, a comb/allpass reverb tail; level by the nearest point (0.9 at 0.4 km .. ~0.15 at 10 km) x the strike's
+  strength; tanh soft clip; 24 kHz 16-bit, 3 mono parts (the channel's thirds along its longest extent), each placed.
+- The channel for the sound: the bolt (its cloud part at full strength) + 2-3 never-drawn strands 2-6 km through the
+  cloud from the top (in-cloud strikes: 3 from a point at the cloud base): the long rumble.
+- thunder.inc: XAudio2 2.9 + X3DAudio from xaudio2_9.dll (GetProcAddress, nothing linked), mastering voice on the
+  default device (its channels: stereo .. 7.1), 3 source voices a strike, X3DAudio matrix in the camera's frame each
+  frame (turns with the view), LFE 0.45; the synthesis on a worker thread (~0.1-1 s), the start at the sound's arrival
+  (late: the start skipped); up to 6 strikes; silent while the game is not the foreground window.
+- LightningThunder (629, 1, 0..2; 0 off) under "lightning". Log: "thunder: XAudio2 2.9 on ..", "thunder: made in ..".
+- Not checked in the game; untuned by ear. Backups *.dev350T.bak.
+
+## 2.2.0-dev.350 (2026-11-29) - lightning: the sky lit at last (the deck's fog over the dome)
+- The user (dev.349): the haze lights up, the sky still not. Cause: the game's sky dome has depth: it comes to PS_Sun's
+  far-scenery branch (> 3 km), and under a thick deck (a storm) FarDeckFog (517) lays the deck's grey fog over it
+  (f = FarDeckFog x SunDeck, 0.6): that hid sky.inc's SK18 glow; dev.349's add in AirAt was for no-depth sky only.
+  Now that fog takes the flash: S += FlashAirSky(view) x f (FlashAirSky moved before PS_Sun). Far mountains too.
+
+## 2.2.0-dev.349 (2026-11-29) - lightning: the sky lit in the air pass; softer flash shadows
+- The user (dev.348): shadows there but very coarse; the sky still not lit; strikes all different (good).
+- The sky: sky.inc's glow (SK18) and the haze's (AirLight) did not show in the game (cause not found: something after
+  the sky draw covers it, or that sky is not sky.inc's main). Now AirAt adds FlashAirSky (P47.z, P49.yzw) to the sky's
+  pixels (no depth or > 60 km) itself: the air pass comes after the sky. If it now glows twice as bright, sky.inc's
+  term is live too and one of them goes.
+- FlashShadow: the rain map filtered (sLin), the penumbra 1.5 + 0.2 x distance (was 0.6 + 0.08); the part from one spot
+  0.65 x dl (was 0.8: shadows too black).
+
+## 2.2.0-dev.348 (2026-11-29) - lightning v3: the sky lit through the haze, flash shadows, two kinds of strike
+- The user (dev.347): the bolts are great, but a strike just washes the whole world white, every time the same, and the
+  sky is not lit. Cause of the sky: the storm's haze (AirLight in PS_Air / PS_Sun's far branch) covers the dome and the
+  far scenery, and it had no flash: sky.inc's glow was under it. Now AirLight adds the flash (P47.z) to the air's light,
+  most towards the strike (0.3 + 0.7 side^3 + 1.2 dl side^16): the rain haze and the dome light up.
+- Shadows: PS_Sun FlashShadow marches the rain map's heights towards the flash (20 taps, ~130 m, soft by distance, as
+  PS_CityShadow); FlashLight: the part from one spot (dl = P49.yzw's length) shadowed, the rest from the lit deck above.
+- Two kinds (lightning.inc): in the cloud (45 %: no bolt, 3-7 softer pulses over up to 1.2 s, each from another spot of
+  the deck ~25 deg round, light mostly from above: dl 0.3, ground x0.4, sky x1.3) and to the ground (the bolt, dl 0.9);
+  each strike its own strength x0.45-1.25 (tests 0.75-1.25). The test strike picks a kind too (log: "cloud"/"ground").
+- The bolt: its top 150-400 m into the cloud base (SkyCloudBase 496, at least 500 m over the camera; was 900-1500 m over
+  the camera, under the clouds), its part in the cloud faded (to 3 %), half the strikes 1-2 crawlers 1.5-4 km along the
+  base; kBoMax 256 -> 384 (branches were left out), BoltCB BoP[384].
+- sky.inc / FlashSky: the tight spot x dl (in-cloud ones broad). SK18.yzw / P49.yzw = g_lnDir x g_lnDl (newlook.cpp).
+- Checks: shstat PS_Sun 99 temps (19730 slots), PS_Air 13, PS_SSRAir 27, PS_Bolt; sky entries compile; NewLookCC 102.
+
+## 2.2.0-dev.347 (2026-11-29) - lightning v2: the bolt, the glow spot, the far scenery; rain drops no longer keep the flash
+- The user (dev.346): the flash works, the settings too; but with the rain shown the falling drops get lighter at a
+  strike and fade slowly, as if from a brightness that fades smoothly. Cause: the drops (PS_Rain, the car's drops,
+  puddles) light from PanoSky, i.e. the sky panorama (PS_SkyPano: lerp 0.35 a frame of the seen sky) and the sky probe
+  (faces blended over frames): both took the flash in and let it go over many frames. Now the panorama is not written
+  while a flash is on and 0.25 s after (newlook.cpp, g_lnSky / g_lnQuiet), the probe gets SK18.x = 0 (sky.inc), and
+  PanoSky adds the flash itself (FlashSky: LightCB P47.z = g_lnSky, P49.yzw), so it comes and goes with the strokes.
+- The bolt (LightningBolt 628, 1, 0..3; 0 none): lightning.inc BoMake at the strike: from the cloud base (900-1500 m
+  over the camera) at the strike's distance down to 60 m under the camera, midpoint displacement (128 segments, 0.22 x
+  a segment sideways), 2-4 branches (32 segments, dimmer, fading); world points in BoltCB b9 (as TrailCB, another pass);
+  NewLook.hlsl VS_Bolt / PS_Bolt (shlist + 2, kShN 102): ribbons facing the eye, core 1.2 px, glow 7 px, hidden behind
+  the scene (RfSceneDist, 60 m soft), added in the air pass after the trails (the game's bloom after); lit by the
+  strokes' envelope, a 0.12 glow between strokes until 0.15 s after the last, x exp(-km / 9) (through the rain).
+- The light's way (P49.yzw, SK18.yzw) now points at the bolt's top (at least 7 deg up); sky.inc: + a tight spot round
+  it (5 x side^400, ~4 deg) over the 15 deg halo, x our clouds' cover. The far scenery (> 3 km, PS_Sun's early branch)
+  gets the flash too (its albedo x 0.5 x the air's transmittance).
+- Not done: the game's own exposure (AeMode 0, the user's) still sees the flash; holding it needs a test of when the game
+  writes its 1x1 (later, if the user sees the picture dim after a strike).
+- Files: lightning.inc, newlook.cpp, NewLook.hlsl, sky.inc, shlist.inc, sections.inc (adv 17), menu.inc, lang_p2.inc.
+  PS_Bolt; VS_Bolt vs_4_0 and the sky offline. Installed (game closed); NewLookCC 102 compiled, 0 failed.
+
+## 2.2.0-dev.346 (2026-11-29) - lightning v1 (FX_PLAN.md item 1)
+- The user picked lightning first from FX_PLAN.md. New lightning.inc (LightningTick, called by WeatherTick after
+  LensTick): strikes by chance with WEATHER on and rain > 0.5 (rate = LightningRate a minute x ((rain-0.5)/0.5)^2 x
+  (0.3 + 0.7 x the kind's gust - 1): a full storm all of it, a downpour ~0.3); a strike = 2-5 strokes over 0.2-0.7 s
+  (each 0.75 exp(-t/50 ms) + 0.25 exp(-t/150 ms)), 0.4-15 km off (near ones 70 deg up, far ones 10 deg), log
+  "lightning: ... strike". LightningTest (627) = one near strike now, any weather, back to 0 at once.
+- Scene: LightCB P49 (new last row: x the flash now = env x strength x 0.6 x nearness, yzw towards it); PS_Sun
+  FlashLight before carM: albedo x (1 - F0) x wrap (60 % its side, 40 % the upper dome) + a broad GGX-like gleam (power
+  <= 300), x FlashOpen (rain map at one point 0.6 m off the surface: none under roofs / bridges / tunnels; 1 without
+  the map) x AO. Sky: SkyCB SK18 (new row, buffers 288 -> 304 B, k[76]; x = env x strength x 0.3 x (0.4 + 0.6 near)):
+  sky.inc main adds the glow towards the strike + the whole deck by our clouds' cover (1 - clA). The probe gets it as
+  its faces redraw. autoexpo.inc: our exposure holds still during a flash and 1.5 s after (g_lnQuiet).
+- Settings 625 Lightning (1, 0..3), 626 LightningRate (3, 0..20), 627 LightningTest; WEATHER section, new sub-heading
+  H_LIGHTNING "lightning" / «молния» (adv 16), 625 in the section's kill list; experimental mark (kExpParams).
+- Not in v1: the bolt, the 3D glow spot in the clouds, the far scenery (> 3 km) and the game's own exposure (AeMode 0).
+- Files: lightning.inc (new), newlook.cpp, NewLook.hlsl, sky.inc, cloudcommon.inc, weather.inc, autoexpo.inc,
+  sections.inc, menu.inc, lang.inc, lang_p2.inc. Backups *.dev345L.bak. Checks: shstat PS_Sun OK (99 temps), the sky's
+  4 entries x 2 compiled ps_4_0 offline, nlmap check clean for 625-627. NewLookCC.exe rebuilt (cloudcommon.inc is in its
+  keys) and copied to scripts\. Installed (game closed); NewLookCC 100 compiled, 0 failed.
+
+## 2.2.0-dev.345 (2026-11-29) - the player's car by DroneCam's car (photo mode); knocked posts not found go out slowly
+- The user (dev.344, debug view): the car boxes jumped to a police car; a lamp the boxes had put out came back, and the
+  post then knocked down for real kept its lamp lit (cyan: post not found). Log 17:08:32.6 "photo mode off", 17:08:33.8
+  "player car: found again (by its place in the view)" = the police car, held after by its mesh.
+- rain.inc RainFrame: while DroneCam's free camera is on and 5 s after, the player's car is the car group nearest
+  DroneCam's own car (DcPhoto carPos + carVel x age; 4 m + 3 m/s of age), its mesh first; the "another car at its
+  place in the view" re-pick is off then. photo.inc PhotoRead fills g_dcCarP/V/At (also with PhotoOn off). Log
+  "player car: picked by / no longer picked by DroneCam's car".
+- GlKnockStep: a tied lamp with its post not found goes out by the game-lamp path again, but only after 120 frames in
+  a row in view, near, not drawn (MapLamp.glMiss; dev.340 had it off: driving past, lamps leave the view sooner). Its
+  "out" log says "in view 120 frames in a row". KnockDbgFill's white bar shows that count too (2 m at 120).
+- Files: rain.inc, photo.inc, trafficviz.inc, newlook.cpp (MapLamp.glMiss, GlKnockStep, NL_VERSION). No hlsl change.
+  Installed (game closed). Backups *.dev344p.bak (trafficviz.inc: .dev343r.bak).
+
+## 2.2.0-dev.344 (2026-11-29) - the car's knock shape: shorter at the nose, rounded corners
+- The user, with dev.343's debug view: the red box stuck out well ahead of the Porsche's nose (a post there went out);
+  round its corners a little, more like a car.
+- rain.inc InCarShape (kCarHX 1.05, kCarHZ 2.3, kCarRound 0.5 + margin): a rounded rectangle; "into the post"
+  (glCarDeep) margin 0.05 all round (was 2.4 + 0.25 at nose / tail), "touch" (glCarHit) margin 0.6 (was the box
+  1.65 x 3.0). trafficviz.inc KnockDbgFill draws the same rounded shapes.
+- Files: rain.inc, trafficviz.inc, newlook.cpp (NL_VERSION). No hlsl change. Installed on the game's close (background
+  wait). Backups *.dev343r.bak.
+
+## 2.2.0-dev.343 (2026-11-29) - LampKnockDebug (624): a debug view of the lamp knocks
+- The user asked for a debug view of the knock logic (dev.340-342). New setting 624 "Debug: lamp knocks (car boxes)"
+  (RU «Отладка: удары по фонарям»), in the lamps section after LampDebug. trafficviz.inc KnockDbgFill, drawn with the
+  traffic paths' lines at Present (TrPathPresent; LampDbgFill calls it, also with LampDebug off).
+- The player's car: the touch box (glCarHit, +0.6 m) yellow, the into-the-post box (glCarDeep, +0.05 sides / +0.25
+  nose, tail) red. Each tied or shown-breakable lamp within 80 m: post -> lamp line, colour = what decides it: green post
+  found standing, orange post found + game's hit flag (lit), cyan post not found (car only), blue untied (game-lamp
+  path), grey never out, red + big ring out now. Ring on the post magenta = car touched it (120 frames). White bar over
+  the lamp = glKnock counting (out at 0.5). Log every 5 s: "lamp knock debug (80 m): ..." counts.
+- Files: newlook.cpp (g_p 624, KnockDbgOn, Present gate, NL_VERSION), trafficviz.inc, menu.inc (kParamVer), sections.inc
+  (lamps adv list, 87), lang_p2.inc. No hlsl change. Installed (game closed). Backups *.dev342d.bak.
+
+## 2.2.0-dev.342 (2026-11-29) - "the car went into its post": tighter at the sides; the hit flag needs that too
+- The user: much better, but lamps still go out driving up very close without a hit. dev.341's log: lamp 2425 16:24:59
+  flagged with the car 2.8 m off "touching it" (GlCarHitTick's box + 0.6 m) -> knocked, hit for real 16:25:06;
+  "went into" lines at 1.08 .. 1.29 m off the car's middle (half width 1.05).
+- rain.inc GlCarHitTick: glCarDeep's box + 0.05 m at the sides (was 0.25); nose/tail still + 0.25 (a frame's travel).
+- proplink.inc: the post's hit flag knocks only with glCarDeep (was glCarHit) within 120 frames (carOn and propFlagCar).
+  A real hit missed by the tighter box: the touched path (glCarHit + the game no longer drawing its lamp) and PropHit
+  (post moved/tipped) still put it out.
+- Files: rain.inc, proplink.inc, newlook.cpp (NL_VERSION). No hlsl change. Installed (game closed). Backups *.dev341t.bak.
+
+## 2.2.0-dev.341 (2026-11-29) - a post's hit flag with the car near is a hit only with the car touching it
+- The user: a lamp went out by itself, then they hit it. dev.340's log: lamp 2425 16:05:27.854 "its post flagged hit,
+  the player's car 4.2 m away: knocked" (moved 0.00, up 1.000, flags 01010c00, 0 words changed in 2 s); the car went
+  into it at 16:05:33.77. Lamp 2386 the same at 5.7 m, never hit. The game sets 0x800 on posts the car passes near.
+- proplink.inc PropTick: dev.147's "flag with the car within 8 m = knocked" (propFlagCar) now also needs the car
+  touching the post (glCarHit, GlCarHitTick's box + 0.6 m, within 120 frames). A flag with the car touching still
+  knocks it (carOn, as before), and so does the car going into its post (glCarDeep). The log line says ", touching it".
+- Files: proplink.inc, newlook.cpp (NL_VERSION). No hlsl change. Installed (game closed). Backups *.dev340f.bak.
+
+## 2.2.0-dev.340 (2026-11-29) - tied lamps with their post not found: out only by the player's car
+- The user: lamps at the road's sides go out driving past, not hit (old, not all lamps). dev.338's log 15:53:40-47:
+  lamps 1769 1770 2423 2424 2426 (group 0, T3 template, tied) "out (the game's lamp there not drawn 9 frames, in view),
+  15 m from the camera ... tied, its post not found". Along that road (x 1100..1350, z 2570..2600) 12 of 13 posts were
+  never found in the game's memory ("props:" lines), so GlKnockStep's game-lamp path decided, which dev.141 already saw
+  fail near (the game not drawing some lamps' lights near, as we read them).
+- GlKnockStep: a tied lamp with no post found (hasObj, propAddr 0) no longer goes out by "not drawn in view"; the
+  player's car paths (glCarHit "the car touched its post", glCarDeep "went into its post") still put it out. Lamps with
+  their post found: as before (the post decides). Untied breakable lamps: as before. Cost: traffic knocking such a
+  lamp leaves it lit.
+- Files: newlook.cpp (GlKnockStep, NL_VERSION). No hlsl change. Installed (game closed). Backup newlook.cpp.dev339k.bak.
+  Not touched: why those posts are not found (proplink.inc), and LampZones (lamp 1771 out 15:51:45, custom, tied).
+
+## 2.2.0-dev.339 (2026-11-29) - lamp groups: 256 (were 32)
+- The user: 32 lamp groups are too few. kMaxGroups = 256 (newlook.cpp): g_presets, PresetsLoad's cap, GroupNew's
+  check (message with the number), g_groupLamps, MultiApply's done[], the group lists (GpList buffers), the "groups
+  within 60 m" counts (menu.inc, menuui.inc: groups 32+ were counted as custom), LampGroup (156) range 0..255.
+- No bit masks or shader data by group (checked: LampCB, NewLook.hlsl, bake export, maplink /presets, lampmap.html
+  take the group as a plain number). Files unchanged in format: NewLook_lamp_presets.txt (a line a group, order =
+  number), NewLook_lamps.txt (7th number); old files load as before.
+- Ctrl+G list: 20 rows (60 groups) round the cursor, "... N more above / below"; typing filters as before.
+- Files: newlook.cpp, menu.inc, menuui.inc. No hlsl change. Backups *.dev338g.bak.
+
+## 2.2.0-dev.338 (2026-11-28) - lamps: two lossless savings (CPU post loop, bake pre-pass where nothing is baked) (lamp-opt worker)
+- Review of the lamp path for cost with no picture change (the user's ask). dev.337's log 20:30 (night, half lamp res,
+  ~85 FPS): CPU frame 10-11 ms vs GPU 11.5 (near CPU-bound); "draw hooks": GameLightSkip 0.99 ms a frame, the dearest.
+  Cause: GlNote (each of the game's ~170 lamp draws a frame) marked "the other lamps on this post" by walking all
+  ~6300 map lamps (~1 M tests a frame). Now a post grid (g_postGrid*, by obj in 4 m cells) built in MapGridBuild (each
+  upload) and walked only over the cells within 0.1 m of the post (each bucket once): the same lamps marked.
+- bake.inc BakeTick: g_bkLive also needs cells in the table round the camera (g_bkCells > 0). The user's ini has
+  LampBaked 1 and only area_light.nlb (1265 1103 +-150) is version 3: elsewhere the pre-pass + PS_Lamps(A)Bk ran for
+  nothing (dev.269 measured +0.27 .. +0.49 ms in the light pass). With no cells BakeGather finds none: every lamp was
+  live already, so the plain shaders give the same picture.
+- Files: newlook.cpp (MapGridBuild, GlNote, NL_VERSION), bake.inc. No hlsl change. Installed with the game closed.
+  "cpu:" ours round them; Shift+B lamps away from the baked square.
+
+## 2.2.0-dev.337 (2026-11-28) - "breakable: no" lamps never go out (LampZones too)
+- The user again: lamps showing "breakable: no" in the lamp editor go dark. Log 14:24:50-53: lamps 6884, 6885, 6886
+  (untied, group -1, breakable 0) "lamp zones: nothing of the game's round it (10 looks): out", camera 20-40 m above
+  them (DroneCam). The knock paths (GlCanKnock, glCarDeep, PropLight) already spare such lamps; LampZones did not:
+  dev.264's OrphanExempt spared only breakable 2 ("never"), while the editor shows 0 untied as "no" too.
+- OrphanExempt: any lamp LampShownBreakable says "no" is exempt (its orphan flag cleared by OrphanStep). LampZones now
+  acts only on lamps shown "breakable: yes" (tied to a post, Ctrl+B, or LampGameKnock 2 at a game road lamp). A lamp
+  floating where the game has nothing: delete it, or Ctrl+B it to "yes".
+- Files: newlook.cpp (OrphanExempt, NL_VERSION), menu.inc (old menu's zone line text). No hlsl change. Installed on
+  the game's close (background wait). Backups *.dev336L.bak.
+
+## 2.2.0-dev.336 (2026-11-28) - lamp editor on F3; I held back from the game's GetAsyncKeyState
+- The user: DroneCam uses F2; the lamp editor (menu in windows) is now F3 (Esc still leaves it).
+- The user: I (the engine on / off) still reached the game with the menu open. dev.335's log: DirectInput 0 held,
+  window messages 87 held: the game polls the keys with GetAsyncKeyState, taken with GetProcAddress (NFS13.exe has
+  no import of it; checked its import table). menukeys.inc MkInstallGaks: user32!GetAsyncKeyState hot-patched (here:
+  cc x5 + 8b ff); MkGaks returns 0 for the held keys (MenuBlockKeys, Esc in the lamp editor) only when the caller's
+  return address is inside NFS13.exe while the menu shows; our own calls and DroneCam's pass. The log line on closing
+  the menu now has "GetAsyncKeyState N (the game asked M times)".
+- Files: menukeys.inc, menuui.inc, menu.inc, newlook.cpp (F3, NL_VERSION). Installed (asi only) with the game closed.
+
+## 2.2.0-dev.335 (2026-11-28) - the menu in windows (the approved mockup 3)
+- New src/menuui.inc, ini [NewLook] MenuStyle=1 (default; 0 = the old text menu, kept as it was). Separate windows,
+  built as a command list (panels, fills, text runs, pictures) and drawn with GDI into the text texture only when
+  the list's hash changes; a second texture (1400 x 420) for the bottom. Fonts: Segoe UI / Bahnschrift / Consolas,
+  symbols in Segoe UI Symbol by run. Panels alpha 235, rounded, 1 px border.
+- Settings window (P): tabs Graphics (TAB_MAIN, new: each section's switch + main settings, large rows "< value >" or
+  10 pips, a bolt for "(costs)", a cyan dot when changed, "N more in Fine") / Camera (DroneCam + photo) / Fine (the
+  dev.304 order, compact rows, sub-headings) / Views. Sections on the left (icon, mark, off). U cycles the tabs.
+- Preview window: scripts\NewLook_preview\<ini key>_<value>.png (choices), else <ini key>.png (.jpg too), read with
+  WIC (ole32), scaled into 356 x 200 keeping its shape; a section shows its switch's key (SecShadows.png...). Without
+  a file it shows the name it looks for. Then the label, version mark, help, default, range, bench / profile cost.
+- Lamp editor: F2 in / out (Esc out too; Esc is held back from the game while it shows: menukeys g_mkEsc). Its own
+  window at the top-right: the lamp's group + colour rows always, the other parts collapsed into one row each unless
+  the selected property is in them; object / template / breakable / zone lines, the cross, the last message, the
+  groups within 60 m. Ctrl+G / Ctrl+H lists drawn in it from the old lines (mono). Settings keys K/L/J do nothing
+  there (nothing hidden changes).
+- F1: keys panel at the bottom (three columns by mode: menu / tools+bench or world editor / lamps). Otherwise one
+  line: F1, the mode's keys, the FPS line. Debug window under the settings only with MenuDebugInfo=1; world /
+  traffic editor window under the settings.
+- Shift+I/O now steps through the groups in the order shown (MenuGroupStep), not by number.
+- NewLook_MenuSnapshot(path, tab, keys, lamp, sel, ru) export: draws the windows into a 2560x1440 .bmp without the
+  game (a scratch snaptest.exe; Graphics / Fine / lamp / F1 checked in English and Russian). Not yet seen in game.
+- Files: menuui.inc (new), menu.inc (TAB_MAIN, MenuLampMode, MenuGroupStep), menukeys.inc (Esc), newlook.cpp
+  (MenuStyle, UpdateText -> UiUpdate, DrawOverlay, Keys F1/F2/Esc). Installed (asi only) with the game closed.
+
+## 2.2.0-dev.334 (2026-11-27) - the lamp editor's dots by screen cell (idle-cost worker)
+- dev.333 log (night, STREET LAMPS only, half lamp res): 80-90 FPS, in the lamp editor 60-70. The editor's extra GPU
+  is in "air": 2.8-3.3 ms against 0.42 = PS_Editor ~2.5 ms. Every pixel looped over every lamp whose LIGHT reached its
+  tile (t31/t32 light tiles: tens of lamps), calling ScreenOffset for dots of at most ~16 px.
+- EdDotBins (newlook.cpp, after LampsUpload's buffer write, view 24 only): the CPU projects the uploaded lamps
+  (ProjectUV) into 64 x 36 screen cells (dot radius 20 px of 2560 + the 2x taller render on v), 256 bits a cell in two
+  R32G32B32A32_UINT textures, bound at t31/t32 instead of the light tiles. A lamp the CPU cannot place (upMap -2:
+  the fix pass's) goes into every cell. PS_Editor takes the cell grid from the texture's own size (was LampN.yz).
+- Still in the editor by design: LampBaked off (every lamp live), LampHiddenYield off, lamps by day; the selected
+  lamp's gizmo loops (only while one is selected). The PR_EDITOR item ("lamp editor marks (in air)") shows the rest.
+- Files: newlook.cpp, NewLook.hlsl (PS_Editor). Installed with the game closed, NewLookCC 100 compiled. Backups
+  newlook.cpp.dev333b.bak, NewLook.hlsl.dev333.bak.
+
+## 2.2.0-dev.333 (2026-11-27) - the idle mode also in the photo mode; the lamp editor's pass timed (idle-cost worker)
+- dev.332 in game (the user): Y 150-160 FPS, every section off 90-100. Log: idle went on at 23:19:25.70 and off again
+  0.4 s later at "photo mode on": the user stands in DroneCam's free camera (= our photo mode), and FxIdle kept our
+  code on for it. Now the photo mode does not block idle: its HUD skip and panel test g_userOn (PhotoIdleFinal marks
+  the final pass when g_enabled is 0); its blur / DOF need the air pass, which does not run with all off anyway.
+- The user: STREET LAMPS alone 60 FPS, in the lamp editor 30-40. Known editor extras: LampBaked off there (bake.inc:
+  every lamp live), LampHiddenYield off, every lamp by day, PS_Editor's full-screen pass. New profile item
+  "lamp editor marks (in air)" (PR_EDITOR) to tell them apart; waiting for a log with the editor on / off.
+- Files: newlook.cpp, photo.inc. Installed with the game closed. Backups *.dev332.bak.
+
+## 2.2.0-dev.332 (2026-11-27) - every section off = the mod off (Y): no cost (idle-cost worker)
+- The user: every setting off and the FPS still below Y. Log 23:07-23:08 (same spot): all off ~95-107 FPS, CPU frame
+  9.6-9.9 ms, ours round the game's draws 4.9 ms, frame map GPU ~9.6 ms; Y: ~110 FPS, CPU 7.5 ms, ours 2.9, GPU ~6.7.
+  With all off the draw hooks still worked as "on": constants swapped x 1.00 (baked light 467 draws a frame, road VSs
+  ~1400), the car mask (43 car draws again) and paint mask, GameLightSkip 0.8-0.9 ms (and the game's lamps / halos
+  skipped: not the game's picture either), SsBeforeGameDraw, AiBefore, Vg, grass / puddle mask binds, auto lamps.
+  Regressed since dev.152-154 (the same fight by hook timers) as features were added outside the section kill lists.
+- Fix by construction: g_userOn = the player's switch (Y, ini Enabled, the world editor, the bench); g_enabled is now
+  worked out each frame in FxRefresh (Present, after Keys / BenchTick): g_userOn and not FxIdle(). FxIdle = all 14
+  sections off and no tool or view needing our code (traffic editor, world editor, photo mode, debug view g_viewR,
+  SunPathDebug). So all off takes exactly Y's path. Log "every section off: our code idle (as Y off)" on change; the
+  "mod off:" lines (dev.138) then list what of ours still acts.
+- Menu header: "[ ON - every section off: no cost ]" (lang.inc).
+- Files: newlook.cpp, bench.inc, worldedit.inc, menu.inc, lang.inc (no hlsl change). Backups *.dev331.bak.
+- Still costs with Y (and so with all off): ~2.9 ms CPU round the draws (WeBefore 0.8: the world edits stay on with Y;
+  the hook scaffolding). Next if the user wants it: compare Y with the asi removed.
+- Background install on NFS13's exit. Not verified in game yet.
+
+## 2.2.0-dev.331 (2026-11-27) - sun shadows: the player's car's own shadow map (car-shadow worker)
+- The user: "now the car is found well: give it its own high-quality shadows".
+- sunshadow.inc CsFrame: a 2048^2 D32 map along the sun over 7.2 m round the player's part (g_playerNowT, moved on by
+  g_crVel when it is older), texels 3.5 mm fixed along the sun, depth 100 m either side; cleared every frame; pack 9
+  (kSsPacks 10), SsRec target bit 18. SsAfterDraw: a car draw (gc <= 1, placed) within 3.2 m of that spot goes there
+  and not into map 0 (still into the moving-things maps 1-2). Globals g_cm* (g_cs* are sky.inc's cloud shadow).
+- NewLook.hlsl: SunShadowCB + CR[3] (its rows) + CS (on, texel, depth per metre, 1 / half) = g_ssCbData[116..131] (the
+  CB 4 x 33 floats); tSunCar t48. SunMaskAt is now a wrapper: SunMaskAt0 (the cascades) then min with CarMapVis (PCSS in
+  the car's map: casters searched over 6 m's penumbra at ShadowCarSunSize, compared over theirs; normal offset 2-5 texels).
+- New 623 ShadowCarMap (1; 0 = as before). Log (every 900 frames, the caster-list line): the car's map frames and its
+  draws a frame (0 draws: the car's parts not found in the shadow pass: nothing changes).
+- PS_SunMask 1402 slots, PS_SunUp 1637. +16 MB. Installed directly. Backups *.dev330.bak.
+
+## 2.2.0-dev.330 (2026-11-27) - sun shadows: the car's own parts' shadows on it clean (car-shadow worker)
+- Confirmed by the user ("работает в целом как нужно").
+- The user: no leaves over the car; the blotchy shadow on the deck is the wing's; it is clean with Sun size for shadows 0;
+  none of the car settings (621, 622) changed it. Cause: SunMaskAt's blocker search is as wide as the widest penumbra
+  (SP.z: x the sun size: metres); its 16 sparse taps missed the thin wing mostly (lit) and hit it now and then (shadow).
+  On the car the search is now scaled by the car's sun size over the global one (ShadowCarSunSize 0: 2 texels).
+- Installed directly. Backups *.dev329.bak.
+
+## 2.2.0-dev.329 (2026-11-27) - sun shadows: the car's shadow smoothed on its own surface (car-shadow worker)
+- The user's view 50: the paint is found (green: the body), the wing, wheels, diffuser, cabin are "car without paint"
+  (yellow). So dev.327/328 did work where the grain was; the grain is the leaves' fine pattern the 16 taps do not average.
+- PS_SunUp: on the car (paint or tCarMask) the mask is a Gaussian over (2r+2)^2 half-size texels around, r = new 622
+  ShadowCarSmooth (2, 0..4; SunShadowCB SX2.y = g_ssCbData[113]), each weighted by being the same surface (its plane
+  within 2 x tol, its N.L within 0.5). PS_SunUp 1517 slots.
+- Installed directly. Backups *.dev328.bak.
+
+## 2.2.0-dev.328 (2026-11-27) - sun shadows: the car's own sun size setting; view 50 (car-shadow worker)
+- The user: dev.327's car exception made no difference; asked for a setting and a debug view at once.
+- New 621 ShadowCarSunSize (1, 0..4; SunShadowCB SX2.x = g_ssCbData[112], the CB now 4 x 29 floats): the penumbra on the
+  car's paint = blocker distance x 0.00925 x it (Sun size for shadows stays for the rest). In SOFTNESS after 619.
+- New view 50 "sun shadow on the car": green = the paint found (where SunMaskAt's car care works), yellow = a car without
+  the paint found, grey = other; brightness = this frame's mask. If the grainy car parts are yellow / grey, the paint
+  test (tPaintMask) is the cause, not the penumbra.
+- Installed directly. Backups *.dev327.bak.
+
+## 2.2.0-dev.327 (2026-11-27) - sun shadows: clean shadows on the car (car-shadow worker)
+- The user: the green cascade's triangles stay (hardly seen); the shadows on the car (trees) grainy: the car must be the
+  best thing on screen. On the car (SunMaskAt car > 0): all 16 taps every frame (not 8 + 8 over two frames) and the
+  penumbra of the real sun (min(SP.x, 0.00925): Sun size for shadows widens it only off the car).
+- Installed directly. Backups *.dev326.bak.
+
+## 2.2.0-dev.326 (2026-11-27) - sun shadows: the near cascade's edge moves smoothly (car-shadow worker)
+- The user on dev.325: the car's shadow fine with Sun size 2; no lit cuts between buildings; triangles only in the green
+  cascade (hardly seen). But the near cascade's edge moved in jumps: map 0 is kept since dev.322, placed in 0.25 x half
+  steps. Now where map 0 is chosen is a square of 0.78 of it around the camera's spot now (SunShadowCB SX.yz = that spot
+  in map 0, clamped to stay inside; SX.w = 0.78, 0 when kept 0 is off), moving every frame; kept 0 redrawn every 0.2 x
+  half (~8 m, was 0.25). The near cascade is 22 % narrower (half ~31.6 m instead of 40.5).
+- Installed directly. Backups *.dev325.bak.
+
+## 2.2.0-dev.325 (2026-11-27) - sun shadows: the car's shadow sharp with a big sun size; triangles again (car-shadow worker)
+- The user: the car's pixelated shadow comes from "Sun size for shadows" (2.0; needed for buildings). Cause: the widest
+  penumbra searched grew past 24 map-0 texels, so SunMaskAt searched blockers in cascade 1 (coarse) and its "covered all
+  around" early-out returned full shadow from that coarse search. Now no coarse search on the car (car > 0), and the
+  full-cover early-out only when the search was in the same map.
+- The user: the saw-tooth triangles back on a wall in all three far colours (view 18). dev.324's presence test was too
+  tight. Now: inside map 0 (kept, full: SX.x) the dev.323 rule (skip); in kept 1-3 the presence test wider (2 k2 texels,
+  depth tolerance max(2 m, 10 k2 texels) + 5 % of the distance).
+- PS_SunMask 1281 slots. Installed directly. Backups *.dev324.bak.
+
+## 2.2.0-dev.324 (2026-11-27) - sun shadows: lit cuts between overlapping buildings' shadows (car-shadow worker)
+- The user on dev.323: buildings no longer pop by cascade, but the lit cut between two overlapping buildings' shadows is
+  back; the car's shadow looks pixelated in views 4 / 33 (asked: compare ShadowNearKept 620 on / off).
+- SsFarCheck: instead of dev.322/323's "caster inside map k: skip", a presence test: map k sampled at the caster's spot
+  (5 taps over 1.5 k2 texels); something there within max(1 m, 4 k2 texels) + 2 % of its distance of the caster's depth
+  -> map k has it, skip (no coarse staircase = no saw teeth); else k2's caster counts (missing buildings, any cascade).
+  The second call's minimum distance 4 m (was max(4, 2 x blockerM): a farther building behind a nearer one was missed).
+  PS_SunMask 1254 slots (was 994). Installed directly (game closed). Backups *.dev323.bak.
+
+## 2.2.0-dev.323 (2026-11-27) - sun shadows: no blocky acne on the car; far buildings' shadows back (car-shadow worker)
+- The user on dev.322: saw teeth gone; but blocky / streaky self-shadow on the car in places, and buildings' shadows on
+  the road appearing cascade by cascade as the camera comes closer.
+- Car: map 0 is kept since dev.322, so SD[0] is no longer 0; SunMaskAt's blocker search moved by SD x 100 m (kSsShiftReach
+  / 2) = many 2 cm texels, onto the car's own curved surface (false blockers). Now for cascade 0 the search shift reaches
+  20 m, none on the car; kept 0's sun step capped at 0.3 deg (was 1).
+- Buildings: dev.322's SX skip in SsFarCheck applied to every cascade, but kept 1-3 lack buildings the caster list does
+  not hold (not placed instances: R < 0); the far check had been finding them in the coarser maps. Now map 0 only.
+- Background install on NFS13's exit. Backups *.dev322.bak.
+
+## 2.2.0-dev.322 (2026-11-27) - sun shadows: cascade 0 kept too (no saw teeth from the far check, no lit cuts) (car-shadow worker)
+- The user: saw-tooth triangles still there after dev.321; yellow in view 18 (SsFarCheck taking cascade 3); and lit cuts
+  between overlapping shadows that come and go. Cause: map 0 was still drawn only from the game's own (camera-culled)
+  draws of the frame. A caster it lacked was found by the far check in a coarse kept map (its 40 cm staircase past the
+  true edge = the teeth), or not looked for (another caster closer than the check's minimum = a lit cut).
+- Now kept 0 (g_ssK0, 2 more 4096^2 maps, +128 MB): the still casters with a known reach (game draws + caster list,
+  ScFill f 3), drawn again into the spare when the camera has gone 0.25 x half (~10 m), the sun has moved (0.1-1 deg x
+  ShadowSunStep), a moving thing was seen (60 frames) or after 1800 frames. Map 0 = a copy of it each frame (fullscreen
+  depth pass, SV_Depth from t0; SsFrameStart flushes it at once) + the moving things / unknown-reach casters; its
+  placement and SD[0] are kept 0's. A still caster new to kept 0 is drawn into map 0 that frame too.
+- SunShadowCB float4 SX (g_ssCbData[108]): x = kept 0 on and the caster list on: SsFarCheck skips a caster whose spot is
+  inside map k (it is in map k already).
+- SsRec / ScItem tgts unsigned (bits 16 / 17, packs 7 / 8; kSsPacks 9); SsFlush loops 18 targets.
+- New 620 ShadowNearKept (1; 0 = map 0 from the frame's draws only, as before), in the Shadows test sub-heading.
+- Log every 900 frames: "kept 0: on, drawn again N times" at the end of the caster-list line.
+- Background install on NFS13's exit. Backups *.dev321.bak.
+
+## 2.2.0-dev.321 (2026-11-27) - sun shadows: history read bilinear (no drag with the camera); saw teeth on grazed walls (car-shadow worker)
+- The user: the moving with the camera is gone with ShadowSmoothing 0 (so dev.320's world noise was not it, kept anyway).
+  Cause: PS_SunTemporal read the history from the nearest half-size texel (up to half a texel off every frame, the same
+  way while moving: the shadow dragged along). Now its 4 texels bilinear, each only if its distance agrees, and the frames
+  kept capped lerp(32, 4) by how far the point moved (0..2 mask texels). PS_SunTemporal 272 slots.
+- The user's shots: saw-tooth triangles along shadow edges (a roof edge on a wall / pavement), dotted triangles on a
+  facade at a low sun. The map's texel staircase drawn out on a surface the sun grazes; the compare disk was at least
+  0.75 texel. New 619 ShadowEdgeMinTexels (1.5, 0.5..4; SunShadowCB SD[3].z = g_ssCbData[106]): that minimum.
+- Background install on NFS13's exit (asi + hlsl + NewLookCC). Backups *.dev320.bak.
+
+## 2.2.0-dev.320 (2026-11-27) - sun shadows: the soft edges' noise fixed in the world (ShadowNoiseInWorld) (car-shadow worker)
+- dev.318 / 319 confirmed by the user: "всё отлично, с тенями всё супер". Left: the shadows move a little as the camera
+  moves. The maps are world-snapped (no shimmer from placement); what was screen-fixed: SunMaskAt's taps' rotation and
+  the cascade band's dither came from Ign(pixel) (a screen pattern sliding over the world while the smoothing's history
+  is partly lost in motion: the soft edges crept).
+- New 618 ShadowNoiseInWorld (1; SunShadowCB SD[2].z = g_ssCbData[102]): WNoise = IGN of the point's map texel (in the
+  chosen cascade; in the band test, cascade q's) + P2.w x 0.618 (still averaged over frames). 0 = as before.
+- PS_SunMask 956 slots, PS_SunUp 1087. Installed (game closed), NewLookCC 100 compiled.
+- If edges still move: test ShadowMaskHalf 0 (the half-size mask's upsample crawl) and ShadowSmoothing 0.
+
+## 2.2.0-dev.319 (2026-11-27) - caster list: no giant phantom caster (rewritten buffers) (car-shadow worker)
+- The user (dev.318, evening, high view): now and then the whole world goes into shadow, "as if something past the map
+  blocks the sun". Capture 07 (another camera, as before) shows a huge flat black rectangle. Likely cause: the game
+  rewrites some vertex / index buffers it keeps (streaming pools, per-frame instance data); a kept list entry then drew
+  whatever lies there now with its old offsets / constants: a giant caster. Also: WeCbNow's "unchanged" (st 2) constant
+  buffers were kept as the game's own, though not immutable.
+- Fix: the hooks (UpdateSubresource, Map for writing, CopyResource / CopySubresourceRegion) note writes into vertex /
+  index buffers (ScBufWritten: 8192 pointers, last write frame; only while the list has entries). An entry whose buffer
+  was written after it was kept leaves (ScTick, and before each ScFill draw); a buffer written in the last 600 frames is
+  not kept. A st-2 constant buffer is kept as the game's only if IMMUTABLE (else not kept).
+- Log: "... buffer rewritten N ... vertex / index buffers written M".
+- Test if it comes back: ShadowCasterCache 0 (616) should clear it at once (the list emptied).
+- asi only. Background install on NFS13's exit. Backups *.dev318.bak (sunshadow.inc, newlook.cpp, texreplace.inc).
+
+## 2.2.0-dev.318 (2026-11-27) - sun shadows: our own list of the still casters (step 1: the kept maps 1-3 from it) (car-shadow worker)
+- The user (dev.317, a low morning sun, views 4 / 18): shadows broken, missing, changing as the camera turned; near the
+  camera big yellow (far map) and blue patches with stepped edges. Cause: our maps were filled only from what the game
+  draws for its own shadows in that frame (culled to its view). Map 0 every frame; the kept maps 1-3 were drawn again from
+  nothing at every sun step (0.1-0.35 deg): log 18:03-18:04 38-49 rebuilds / 900 frames, all "the sun", and each got only
+  the casters the game drew in the next frames. A missing caster: SsFarCheck took a coarser kept map (view 18's yellow /
+  blue near the camera = the far check's cascade, not the selection; 40 cm texels: the steps) or nothing. The cascade
+  placement itself (square, world-snapped, picked by its bounds) is fine.
+- New: sunshadow.inc caster list (Sc*): every still caster the game draws for its shadows (placed, radius known, not a
+  car, not a mover) kept with its draw state (an SsRec; constants in immutable buffers of ours shared by content, FNV-64;
+  up to 12288 entries). A kept map drawn again is filled from it by our reach test (ScFill, ShadowCacheBudget a frame;
+  drawn in SsFlush after the recorded replays), the game's draws on top as before; the swap waits until the list is
+  looked through (90 frames at most with it). Entries leave: out of reach of our widest map + 50 m, at a mover's spot, or
+  not drawn by the game for 60 frames while within 40 m straight in front of the camera (gone).
+- Settings 616 ShadowCasterCache (1; 0 = as before), 617 ShadowCacheBudget (600, 100..4000), SHADOWS / maps.
+- Log every 900 frames: "sun shadows: caster list N (of 12288), added, left: out of reach / gone / at a mover; drawn a
+  frame; could not keep; our constant buffers".
+- Next steps: 2) map 0's still part from the list (kept, redrawn when the camera moves ~10 m), moving things per frame;
+  3) view 18 marking the far check's pixels.
+- asi only. Installed (game closed). Backups *.dev317.bak (sunshadow.inc, newlook.cpp, menu.inc, sections.inc, lang_p2.inc).
+
+## 2.2.0-dev.317 (2026-11-27) - the reflected sky's haze only for rays going up (sky worker)
+- The user (dev.316: the puddles' colour matches the sky now): with AIR on (haze 0.2) the car's lower sides glowed white,
+  as lit from below. Their reflected rays go down; dev.316's AirLight over 30 km DOWN was all haze. Now only Rv.y > 0,
+  faded in over the first ~2 deg (saturate(Rv.y x 30)); rays going down as before dev.316.
+- PS_SSR 3839 slots. Background install on NFS13's exit (asi + hlsl + NewLookCC). Backups *.dev316.bak.
+- Confirmed by the user in game (2026-11-27): the sky, the puddles' sky and the car all fine.
+
+## 2.2.0-dev.316 (2026-11-27) - puddles: the reflected sky hazed as the seen one (sky worker)
+- The user's 3 shots (haze 3.3, dusk, the bridge): all on = a white sky; AIR off = a clear pink sunset; SKY off = white.
+  So the seen sky's veil is OUR haze: the dome reaches the air pass as far scenery (not the dd == 0 sky test), hazed
+  as if very far. The reflections' sky (probe t68 / panorama t67, both before the air) had none: pink puddles.
+  (dev.315's glare cut did not change it; kept, harmless.)
+- PS_SSR (SsrRay, after wpos): sky = sky x hT + AirLight(Rv x 30 km, from the puddle) x (1 - hT) (up: bounded by the
+  haze height; at the horizon: full). With dev.314 the hits too. No setting (Haze 0: off). PS_SSR 3735 -> 3834 slots.
+- Open: why the dome is not caught as sky by `abs(dd) < 1e-9` (its depth vs the ray's w); the seen sky's exact haze
+  distance unknown (30 km assumed).
+- Background install on NFS13's exit (asi + hlsl + NewLookCC). Backups *.dev315.bak (NewLook.hlsl, newlook.cpp).
+
+## 2.2.0-dev.315 (2026-11-27) - facing a hazy sun: the game's sun glare weaker (SkyHighlight) (sky worker)
+- The user (dev.314): facing the sun in a haze the sky and the bridge milky white, the puddles reflect a clear sky.
+  Shift+U at the place (17:03): 01 / 02 (before the post chain) show a clean orange-blue sky and a clear bridge: the
+  veil comes later. Our haze never touches sky pixels (PS_Sun / AirAt return there). The likely veil: the game's sun
+  glare (sunshadow.inc VS_Glare1/2, our VS since 1.31: screen quads over the whole frame after the bloom, light
+  (cos to the sun)^3 x 4) - strongest round the sun, the lower frame (the puddles) less.
+- SkyHighlight (615) now also scales it: FlareCB c[20] (FL5.x) x (1 - 0.65 x it) (0.6: x0.61). Its meaning changed:
+  kParamVer { 615, 315, 1 }; lang text updated. Untested in game; if the veil stays, it is the game's bloom (next:
+  DbgSkipPS on the glare PS 2445 / 3094 to confirm).
+- asi only (no hlsl change). Background install on NFS13's exit. Backups *.dev314.bak (sunshadow, newlook.cpp, lang_p2, menu).
+
+## 2.2.0-dev.314 (2026-11-27) - drops: no falls above the belt line or under the roof (drops worker)
+- dev.311 seen: short falling streaks still inside behind the side window. With no glass in the baked shape the drops land
+  on the dash, the wheel, the seats seen through it and fall off their edges. ps_sim's falling branch now also drops it
+  above the car's belt line (2/3 of its roof height: RoofH, the top face's highest along x = 0, |z| < 1.2 m, each car its
+  own) and under a high cover (the top face's surface over it 5 cm+ and over 85 cm: the roof). Arch / skirt drips stay.
+- carrain.inc + NL_VERSION; crtest OK. Background install on NFS13's exit. Backups *.dev311.bak.
+
+## 2.2.0-dev.314 (2026-11-27) - puddles: the haze along the reflected way (sky worker)
+- The user (dev.313: the sky better): in a haze the reflections do not change. Cause: PS_SSR takes a hit's colour from
+  the frame before the air (tScene / tRefl), and PS_Air hazes the puddle pixel only for the camera -> puddle distance:
+  the puddle -> hit part (tHit m) had none, far things stayed clear in puddles.
+- PS_SSR (SsrRay, at a hit): col = col x hT + AirLight(Rv x tHit, tHit, from the puddle) x (1 - hT), as PS_Air does
+  (HazeDepth by height, the sun's glow, no shafts). Misses (the sky) unchanged (the seen sky has no haze of ours).
+  No setting (P4.y Haze 0: off as before). PS_SSR 42 temps, 3634 -> 3735 slots.
+- Not done: the sharp detail at full size (PS_SSRSharp, tSsrDet) is added unhazed: a far hit's fine detail may stay
+  crisp in a thick haze; if seen, scale it there too.
+- Background install on NFS13's exit (asi + hlsl + NewLookCC). Backups *.dev313.bak (NewLook.hlsl, newlook.cpp).
+
+## 2.2.0-dev.313 (2026-11-27) - the sky: its brightest parts no longer white (SkyHighlight) (sky worker)
+- The user's shot (bridge, dawn / haze): the sky near-white pink, the wet road reflecting a darker, richer sky. Cause:
+  the game's tone mapping 1 - exp(-c w) per channel; the seen sky (the game's glow pow(v.L, SunColour.w) + gradient,
+  our clouds) sits on its shoulder (brightest channel shown ~0.95+), the puddles show the same sky x their Fresnel
+  (~0.2 .. 0.4) on the curve's straight part. SkyKeepColour (2.1.0) kept the hue only, not the brightness.
+- New 615 SkyHighlight (0.6, 0..1, SKY & CLOUDS / look, after SkyKeepColour): sky.inc SkyKeepHue eases the brightest
+  channel's shown value t under a shoulder from 0.6 cap to cap = 1 - 0.25 x (0.6: 0.85; t 0.98 -> ~0.77), the colour
+  scaled as one; then the hue step as before. SK14.w (k[59]), main view only (as SkyKeepColour, t120 = the exposure);
+  the probe / the game's other views as they were; the sun's disc still added after it (white). 0 = as before.
+- Not done: the reflections are untouched; if the sky still reads too pale (the colour itself, not the curve), next look
+  at the game's glow exponent / the grade's haze. Sky shader compiled offline (3 variants, ps_4_0); asi only (no hlsl
+  change: no NewLookCC). Installed with NFS13 closed. Backups *.dev312.bak (sky, newlook.cpp, menu, sections, lang_p2).
+
+## 2.2.0-dev.312 (2026-11-27) - the car's sun shadow at sunrise / sunset: blocks and dot grids (PS_SunUp on the paint) (car-shadow worker)
+- The user's shots (yellow GT3 VEH_1085007, low sun): screen-sized blocks lit / shaded on the door and bumpers, halftone dot
+  grids at their edges; the Shift+U capture's 02 had an orange block patch the game's 01 lacks (ours). The debug views
+  06+ of that capture were of another camera (not usable).
+- Cause: PS_SunUp (the half-size mask -> full size) knew nothing of the car. Its N.L test used the facet normal (screen
+  derivatives) against the mask's smooth-normal N.L (dev.228): at a low sun they differ by > 0.33 on the modded body's
+  big facets -> rejected; also at every shadow edge (vmax - vmin > SP4.x). Its fallback SunMaskAt(..., car = 0): the
+  facet normal, no car lift / bias (dev.228 / 251) -> whole facets lit or self-shaded (the blocks), and IgnStill's static
+  16-tap rotation without the temporal smoothing (the fixed dot grid). CarShadowSoft then averaged that.
+- Fix: PS_SunUp tests the paint (t93, depth-matched as PS_SunMask); on it the G-buffer normal, the smoothed texels used even
+  at an edge, and the fallback with car = 1. PS_SunUp 17 temps 1062 slots. Cost ~0 (one t93 read).
+- Installed (game closed): the hlsl + NewLookCC (100 compiled); the asi in scripts is dev.313 (the sky worker built it
+  meanwhile on top of this source: both changes in it). Backups *.dev311.bak (NewLook.hlsl, newlook.cpp).
+
+## 2.2.0-dev.311 (2026-11-27) - drops: no falling off the roof into the cabin (drops worker)
+- The user's shot: falling streaks seen inside the cabin behind the windscreen / side window. The glass is not in the baked
+  shape, so the roof's edge by a window was the body's end: drops went over it and fell inside (onto the dash). ps_sim's
+  falling branch: over 85 cm high, with the top face's surface under it 8 .. 60 cm lower (the dash, the seats, a sill, a
+  boot under a wing), it is gone (a real one lands on the glass / the body there). Lower drips (arches, skirts) unchanged.
+- carrain.inc only (+ NL_VERSION); crtest OK. Background install on NFS13's exit. Backups *.dev310.bak (carrain, newlook.cpp).
+
+## 2.2.0-dev.310 (2026-11-27) - the shader status line: NewLookCC's warm-up shown (it stood at 0 / 100) (menu worker)
+- The user's shot: "compiling shaders 0 / 100 (52 s ...)". The game was started while the install's NewLookCC.exe
+  still warmed the cache (~3.5 min): the game's own NewLookCC waits on its mutex, ShPrewarm waits for that, and the
+  line counted only the prewarm's own compiles (0 until then).
+- nlcc.cpp: the run holding the mutex publishes its progress in a shared page "Local\NewLookCCProgress" (NlccShared:
+  running, total, done, t0, pid, expect); a full run writes its time to NewLook_cache\cc_last_ms.txt, the next run's
+  estimate (a share by count lies: the light shaders finish first, the PS_Sun ~65 s each last). Tested offline: the
+  page read back while it ran (done climbing, expect 204360).
+- CompileStatusDraw: while the prewarm has done nothing and the page says running: "warming the shader cache after an
+  update N / 100, ~M:SS left (in the background) - the effects switch on by themselves" (the prewarm then loads the
+  full cache: no restart needed); else "loading shaders N / 100". kStW 980 -> 1100.
+- NewLookCC.exe rebuilt and installed with the asi (no hlsl change); cc_last_ms.txt seeded 204360.
+
+## 2.2.0-dev.309 (2026-11-27) - lamps brighter at half / a quarter size: the pixel's strongest lamp added twice (dev.274 regression)
+- The user (2 shots, the same spot, LampResolution 0 vs 1): at half (and a quarter) every lamp's pool brighter: road,
+  wall, pavement. Cause: dev.274 (LampBestHalf) put a line between PS_LampsB's `if (best) o.b.z = vis;` and its
+  `else add += c3 * vis;`, so the else went to the new if: with LampBestHalf off (default) B added the strongest lamp's
+  shadowed light into the half-size target, and LampSurfAt (sun pass / PS_LampFull) added it again at full size
+  (LampOne x zone x vis). Only the split (A + B: LampResolution 1 / 2) had it; full size uses one-pass PS_Lamps (mode 0).
+  Likely also TODO c2 (dev.275 note: "the half-res light of a full lamp brighter than a simplified one").
+- Fix: the best's two lines in one block, the else back on `best`. PS_LampsB 49 temps 1575 slots (as before). Cost: none
+  (one add less). Compared term by term otherwise: LampOne vs LampShadeX the same maths (zone factor, window, BRDF,
+  spec); LampOne lacks LampCutoff's fade (only the dim tail, never the strongest): left.
+- Installed by the background wait for NFS13's exit (asi + hlsl + NewLookCC). Backups *.dev308.bak.
+
+## 2.2.0-dev.308 (2026-11-27) - drops: CarDropsSparkle, the tiny droplets' sun sparkle its own setting
+- dev.307b seen: the sparkling grain still there (gone with the sun glint 0). New setting 614 CarDropsSparkle (0.2, 0..1;
+  LightCB P48.w, RAIN EFFECTS car group): the film's fine beads' sun glint (was a fixed 0.12) and the sparkle of drops
+  under a pixel (PS_Sun aAdd, not the wheels'; PS_CarGlass aC). PS_Sun 19439 slots, CarGlass 1755. Installed by the
+  background wait for NFS13's exit (asi + hlsl + NewLookCC). Backups *.dev307b.bak.
+
+## 2.2.0-dev.307b (2026-11-27) - drops: the film's fine beads glint x0.12 (shader only)
+- The user (screenshot, sun): the sparkling grid is gone with CarDropsSunGlint 0; it looked like the asphalt's splashes on
+  the car. It was the damp film's fine beads (CarBeadAt: mist 1.1 / 2.4 mm, old track 3 mm), each with a drop's full sun
+  glint (up to 16). PS_Sun: their sunLit x0.12 (not the wheels'). PS_Sun 19433 slots. hlsl installed, NewLookCC run.
+
+## 2.2.0-dev.307 (2026-11-27) - drops: sun glint settings (car / wheels), fits strength, wheel droplets gather and fly off (drops worker)
+- dev.306 seen: in the sun the drops glint far too much, a sparkling noise grid (body and wheels); trail fine; fits hardly seen.
+- New settings (RAIN EFFECTS, car group): 611 CarDropsSunGlint (0.5; LightCB P48.x: the sun's glint and sparkle of body /
+  glass drops, PS_Sun + the glass / SSR glint), 612 CarDropsWheelGlint (0.35; P48.y: wheel droplets), 613 CarDropsFits
+  (1.0, 0..3; carrain DropCB D11.w). 1 = dev.306's glint. The sub-pixel sparkle cap 8 (was 12).
+- Fits: the speed noise in 1.5 cm cells (5 mm ones averaged out), slow x0.25..1.15, rush x3.2; x = max(1 + (fit-1) k, 0.06):
+  over 1 near stops the drop creeps out of.
+- Wheels: their droplets now gathered on the CPU (g_crWheelWet, carrain.inc CarRainTick -> LightCB P48.z): over 1 m/s
+  flung off in ~0.3 s, under 0.3 m/s in the rain they gather over ~50 s (heavy rain sooner), dry with the film; the bead
+  density x it (they appear one by one). Was this frame's speed (back at once on stopping). Tyre beads fewer (0.45 / 0.3,
+  were 0.6 / 0.5).
+- LightCB gained row P48 (z/w: z used, w free). PS_Sun 99 temps 19429 slots; crtest OK; nlmap check no new errors.
+  Installed (the game closed), NewLookCC run. Backups *.dev306.bak (newlook.cpp, carrain.inc, NewLook.hlsl, menu.inc,
+  sections.inc, lang_p2.inc).
+
+## 2.2.0-dev.306 (2026-11-27) - drops: the tail a rope behind the drop; runs in fits; small drops' paths seen; rims' droplets glint (drops worker)
+- dev.305b seen: the teardrop good, the squares gone (no complaint). But the tail swung round with every turn of the drop
+  ("the drop flails"); the rims' droplets grey and too clear; the small drops' paths hardly seen (beads after them are);
+  the user asked for random slowing / speeding / sudden rushes.
+- Tail: V.zw (was the place a frame ago) is now the tail's end, a rope dragged along the drop's way: at most its length
+  behind (0.1 s of its run, 2.5 cm), drawn in when it slows (x dt x 4), reset on a new face or a jump over 5 cm. The shading
+  (PS_Sun, CarDropAt, CarGlass) and vs_drop's runlet take tl = V.zw - S.xy (was -velocity's way). The merge sweep and the
+  trail / channel maps (they used V.zw as "a frame ago") now take the rope's segment: a little more merging along the tail.
+- Fits: in the wander branch the run's speed x lerp(0.4, 1.15, VN(5 mm of the way, per drop)) x (1 + 1.6 rush) where a
+  second noise > 0.72..0.9.
+- Paths: the line's half width at least 0.3 mm (0.2); between the beads x0.85 (dev.305: x0.65 hid the thin ones).
+- Rims: the wheels' droplets a small sharp sky glint (a 0.012 lobe, up to 25, x max(Fresnel, 0.05) x 0.8) and their body
+  darker (0.2 + 0.35 edge).
+- PS_Sun 99 temps, 19438 slots; carrain pieces <= 11.9 KB, crtest OK. Built + installed (game closed). Backups
+  *.dev306pre.bak (carrain, hlsl), newlook.cpp.dev305.bak.
+
+## 2.2.0-dev.305b (2026-11-27) - drops: no saw-teeth on the shape's edges, teardrops, more and rounder wheel droplets (drops worker, shader only)
+- dev.305 seen: rims' droplets hard to see and too few; the tyres' few and lit as bumps; the running drops' shape odd
+  (a round head on a thin stick: tadpoles); saw-tooth squares along the skirt in view 37.
+- Teeth: the surface test read the 1 cm shape map point-sampled; on a surface leaning away from its face the depth steps
+  per texel crossed the 4 cm threshold. New CarMapDS (2 x 2 bilinear over the body's texels) + CarMapTol (0.04 + 0.8 cm x
+  the slope's tangent, up to 8) in PS_Sun and SSRApply. No map change (cost: 3 more loads a pixel on the car).
+- Teardrop: the radius tapers straight from the head's centre to 0.3 r at 2.4 r behind it (was a pinch at 0.5..1.8 r).
+- Beads (body and wheels) round on the surface (DropMetric on the bead's offset).
+- Wheels: two layers (rims 6 mm x 0.95 + 3.5 mm x 0.8; tyres 5 x 0.6 + 3 x 0.5), wetness x2 (RN2.x); their droplets' sky
+  spot x2.5 and the dark rim 0.25 (0.62): on black rubber the dark ring read as a bump.
+- PS_Sun 99 temps, 19365 slots (+106). Installed (hlsl + NewLookCC, the asi unchanged dev.305). Backup NewLook.hlsl.dev305.bak.
+
+## 2.2.0-dev.305 (2026-11-27) - drops: a round head with a thin trail, beads along the trail; bigger wheel droplets; falling drops less blown (drops worker)
+- dev.303 seen: fine; the falling drops blown away far too much (the user: 70-80 % less); the rims violet but no droplets
+  seen, red holes left (behind the spokes, faces facing down). The user asked whether the wheels could be simulated whole:
+  not cheap (no wheel angle known, its own projections), so for now static droplets, bigger.
+- Falling: the air's drag 0.35 /s (was 1.5).
+- Wheels: low non-paint pixels whose normal faces down are wheel too, their face picked by the normal's sides; droplets
+  rims 7 mm cells x 0.75 (were 4.2 mm x 0.5), tyre sidewalls 5 mm x 0.32 (3.2 x 0.22).
+- Step 3, the look (the user's reference: a round head, a thin trail, beads along it): a running drop's runlet was the drop
+  stretched back (radius 1 -> 0.6 over its tail): a blob. Now the radius stays the head's for ~0.5 r behind its centre, then
+  narrows to 0.32 r by ~1.8 r (PS_Sun, CarDropAt, PS_CarGlass). RivuletAt: the line swells into a bead every 6 mm on half
+  the spots (x0.65 between, up to x1.65), so a run's path reads as a thin trail with beads.
+- Cost: PS_Sun 99 temps, 19259 slots (+171); SSRApply 5044; CarGlass 1809. crtest OK. Built on dev.304; the game was
+  running: installed on its exit (asi + hlsl + NewLookCC). Backups *.dev304.bak (carrain, NewLook.hlsl, newlook.cpp).
+
+## 2.2.0-dev.304 (2026-11-27) - the menu in tabs; one view with sub-headings that open; the lamp editor's own tab (menu worker)
+- The user agreed the mockup (U for tabs, one view; favourites / recent changes: later, TODO; the mouse: a toggle,
+  Shift+' or so, not grabbed (the free camera uses it): next build; the font as it is; Photo + DroneCam = one addon tab).
+- Tabs (menu.inc g_menuTab, a bar under the title, U the next one): Settings (the 14 sections + QUALITY & MENU last),
+  Lamps (the lamp editor: entering sets view 24, leaving puts the view before back; the STREET LAMPS section when no lamp
+  is selected, the lamp's own rows when one is), DroneCam (DroneCam + PHOTO; skipped without DroneCam), Views (the old
+  U list). MenuTabSync: view 24 from the ini or the view list opens / closes the Lamps tab. Each tab keeps its selection.
+- One view (MenuAdv() always true, P_MENU_ADV not shown): a section = its switch, its main settings (the old simple
+  list), the settings before its first sub-heading, then its sub-headings closed: one row "▸ name (n)". L opens one
+  (its settings go into g_order), K closes, J toggles (MenuHeadKey; g_orderHead / g_orderHeadN per row, g_subOpen).
+- Lamps tab top: the lamp groups within 60 m of the camera (colour, name, count; the selected lamp's in yellow).
+- Keys hints per tab; the views tab no longer lets K/L change an unseen setting.
+- lang.inc LangOf's cache was 512: settings 512+ never got their Russian label / help. Now 1024.
+
+## 2.2.0-dev.303 (2026-11-27) - drops: let go on the lips and edges, fall (drawn), no crowding on thin strips; rims the wheel mask misses (drops worker)
+- dev.302b seen (view 37): good. Tyres violet (the wheel mask) but the rims' faces red / blue (not in the mask): those still had
+  no droplets or drops along the ray.
+- The arch strip (drops sitting in a row on its lip): on a surface that faces down the sim took off the weight's normal
+  part, so almost no push was left and the drop held. ps_sim now:
+  - gAway = (gravity + inertia) . n: over 3x the hold (~2.4 mm under a flat underside) it lets go and falls;
+  - the hold is less within 2.5 cm of the body's end or a step in the shape ahead (x(1 - 0.6 edge)), and less where it faces
+    down (x(1 - 0.5 gAway/g)): drops run off the strip;
+  - a move across a step in the shape (the lip onto the arch liner: 3D jump > 3x the move + 4 mm) counts as the edge;
+  - no new drops where the body is not smooth 2.5 cm round (thin strips).
+- Falling (the user's item 4): a drop leaving the body (over the edge, or letting go) stays in its slot ~0.7 s as a falling
+  one: S.z = -r, S.xy / V.x its car-local place, V.yzw its velocity, S.w its age; it falls by gravity + inertia + air drag
+  (D3, k 1.5/s) in the car's frame, gone on the road (y < 3 cm). Every pass that treats S.z <= 0 as empty skips it.
+  Drawn by CarDripDraw (carrain.inc; called at RainfallDraw's top, so also when the rain stops) with vs_drip / ps_drip
+  (compiled with the carrain shaders, optional): a streak over 1/60 s, a drop wide (a pixel at least, fainter), the scene
+  above it bent through it (last frame's mips), a glint on 15 %; hidden behind the scene. Drops under 0.5 mm just vanish.
+- PS_Sun: low (car-local y < 0.75), non-paint pixels out of or inside the shape count as a wheel (static droplets): the rim
+  faces the mask misses, intakes; no glass is that low.
+- Cost: PS_Sun 99 temps, 19088 slots (+19); the drip draw is 32768 instances of 4 vertices, nearly all leave at once
+  (not timed yet); ps_sim +2 Surface probes a drop. carrain pieces 10.3 / 8.2 / 10.8 / 4.2 / 4.2 KB. crtest OK incl.
+  vs_drip / ps_drip. NewLookCC 100 compiled 0 failed. Installed (the game closed). Backups *.dev302.bak (carrain,
+  rainfall, NewLook.hlsl, newlook.cpp: NL_VERSION only).
+
+## 2.2.0-dev.302b (2026-11-27) - drops: no stretched drops on the deck under the wing or on the rims; round on slopes; wheels apart (drops worker, shader only)
+- The user's shots in view 37 (a Porsche GT3): long streaks on the deck under the rear wing (blue there), drops on the rim
+  running inward (green circle), and drops sitting in a row on a thin strip of the arch above the wheel.
+- Cause 1 (the streaks, the rims): the drops live on five projections of the car (top, sides, front, back). The deck
+  under the wing is under the wing in the top view, and a rim is recessed in the side view, so PS_Sun took them for the cabin
+  seen through glass: it drew the drops where the view ray leaves the shape (the wing's, the arch side's). That point moves
+  fast along the ray, so the drops came out as long streaks. Now: painted pixels (PaintHere) under another part get
+  `occl`: their own surface, beads/mist only, no atlas drops, rivulets, trail or far density (view 37: brown). The same in
+  SsrApplyAt (CarDropAt has a new `occl` argument). Real glass (non-paint) is unchanged.
+- Cause 2 (slopes): a circle on the projection plane becomes an ellipse on a surface leaning away from it (up to ~55 deg:
+  x1.7). New DropMetricSet / DropMetric: the drop offset measured on the surface (o + g (g.o) (1/cos - 1)) in PS_Sun,
+  CarDropAt and RivuletAt; the cap's tilt direction is projected onto the surface (it was in the face's plane).
+- Wheels (WheelHere: the car mask's negative part, this surface): no simulated drops. WheelBeadAt: static procedural
+  droplets fixed on the wheel (Bead): rims (metal by the specular) 4.2 mm cells, density 0.5; tyres only on the sidewalls,
+  3.2 mm, 0.22; none on the tread. x the ground wetness (RN2.x) x CarRainDrops / 0.7. They fade out when the car moves
+  (still = 1 - smoothstep(3 .. 15 mm per frame), from RC[0] - RP[0]). View 37: wheels violet.
+- Not done yet (next): the arch strip (the sim: drops on a surface facing down stand still), detaching and falling at the
+  edge, the running drop's look.
+- Cost: PS_Sun 99 temps (as before), 18873 -> 19069 slots (+1 %); SSRApply 4703 -> 4883. NewLook.asi unchanged; installed
+  together with dev.302 (the menu's background install copies src\NewLook.hlsl and runs NewLookCC). Backup
+  NewLook.hlsl.dev301.bak.
+
+## 2.2.0-dev.302 (2026-11-27) - the menu's bottom: only FPS / GPU frame / mod GPU / mod CPU (menu worker)
+- The user: no debug info at the bottom. Kept: ProfText's first line (FPS, GPU frame, mod GPU, mod CPU) and an HLSL
+  compile error. Hidden unless ini [NewLook] MenuDebugInfo=1 (read by LoadIni, Shift+P reloads): the passes' GPU times,
+  the lamps / bench / lamp shadow maps / weather / hitches / "skipped" lines, and the quick bench's summary (shown while
+  a bench runs). Nothing deleted.
+- dev.301 was built but never installed (the game ran): this build carries it. Backups newlook.cpp / menu.inc .dev301.bak.
+
+## 2.2.0-dev.301 (2026-11-27) - the menu's keys held back from the game; PHOTO opens again (menu worker)
+- The user: with the menu open, I (menu up) also started / stopped the car's engine (NFS13 has no rebind for it). New
+  menukeys.inc: while the menu shows (g_overlay, our window in front) the keys in ini [NewLook] MenuBlockKeys (default
+  IOKLJUH) do not reach the game. dinput8's keyboard vtable (A and W, patched at the first frame: GetDeviceState zeroes
+  them, GetDeviceData drops their presses, releases kept) plus the game window's procedure (WM_KEYDOWN / WM_CHAR of
+  them). Our keys come from GetAsyncKeyState, not touched. Log: "menu keys: DirectInput keyboard A/W hooked", "window
+  .. procedure wrapped", and at each menu close how many presses were held back by which path (tells which the game
+  reads; if all stay 0 and I still reaches the game, the game reads it another way).
+- PHOTO "won't open": menu.inc g_order[512] (the menu's list of rows): the advanced view has 6 + 470 section rows + 100
+  DroneCam ones = 576, so DroneCam's tail and the whole PHOTO group were cut off (its header drawn, no rows: Shift+O
+  stayed on DC_Enabled in the log). Now kOrderMax 1024.
+
+## 2.2.0-dev.300 (2026-11-25) - a traffic car seen through a pole at night: the car masks only where they are the surface
+- The user's shot (evening, lamp-lit street): a traffic car's faint outline and darker body through a concrete pole, and
+  in the wet road's reflection of it. The car mask (t120) and the paint mask (t93) keep a car drawn before what later
+  covered it; several readers took the mask alone: BakeModeAt (a car pixel: no bake, every lamp live: the pole lit
+  otherwise in the car's shape), LampRestAt's meCar / kindK (half-size lamps: the pole's pixels upsampled as the car's
+  kind: its edges), LampCarFull's lampAll, LampVis' carHit, and PS_SunMask's paint (dev.228, every car's paint).
+- New CarMaskAt(uv): the mask only where its depth is that uv's surface (1 % + 3 cm, as CarHere), by the view ray
+  (MaskViewSet at the top of PS_Sun, LampFullMain, LampsMain, PS_BakePre: t1 affine in uv); other passes as before.
+  PS_SunMask checks the paint's depth against the ray. Left alone: StarCar glints, PS_SurfScan, CarBlk tiles, NSmooth.
+- PS_Sun 95 -> 99 temps (+12 KB). Backups *.dev299.bak.
+- Also in this build (the carlights worker): no traffic lights on the player's own (modded) car. The user: "Car light"
+  goes crazy on custom models (the modded Porsche: VEHICLES\VEH_1085007_HI/LO.BNDL, 2024-12-18, 8.6 MB vs ~4 MB stock:
+  Porsche_911CarreraS_2012 with a Targa 4S body, roll cage, own coronas; the user's car in the 02:34 capture).
+  carlights.inc takes every main-view draw with the damage VS and no bones for a traffic car (2 head + 2 tail lamps);
+  the player's car is told apart only by its bones VS. A modded car drawing some parts with the traffic's shader got a
+  "traffic car" on top of it (lamps on / round it, jumping with animated parts and at speed: the read-back is 2+ frames
+  late), and its matrices went to the lamp-fix list (real traffic lights nearby could snap to it). Now CarAfterDraw
+  reads the draw's matrix (WeCbNow) and skips it if it sits inside the player's car (rain.inc CarOnPlayer: g_playerMat
+  carried on to now, |x| < 1.3, |z| < 2.8, |dy| < 2 m). Log: the first skip ("traffic lights: a traffic-shader draw on
+  the player's own car ...") and in "car meshes:" "traffic draws on the player's car skipped N of M checked (K not
+  checkable)". Backups carlights.inc / rain.inc .dev299.bak.
+- Seen, open: every car "with bounds 0" in the 15:xx log; many "car mesh" bounds read +-10 m (garbage), so all traffic
+  uses the default light places and NewLook_carlights.txt's per-model fixes never match.
+
+## 2.2.0-dev.299 (2026-11-25) - paint: the flakes by the colour's brightness (a dark finish was lit beige); paint log line
+- The open "paint / finish / PaintModel change nothing, sparks with any colour": the code path is intact (cb P46/P47 the
+  same in both structs, 605-610 wired, water.inc's shaders compile (offline D3DCompile), NewLookCC 100/100, dev.298 was
+  installed (03:07); the only later log is a 13:43 start that died in RTSSHooks.dll, no paint lines). The cause is in the
+  look: the user's 02:34 capture (black finish): 12_albedo black, 02_with_mod a beige car full of sparks, black only in
+  shadow. PaintNewLobes' flake F0 = albedo / max(albedo) x lerp(0.5, 0.9, ..): the hue only, at least 0.5, so black,
+  grey and white paint all wore the same bright metal sheen in the sun (only the hue showed): "the colour does nothing",
+  "sparks whatever the colour". Now x lerp(0.08, 1, saturate(max(albedo) x 3)): colours from ~0.33 linear as before,
+  dark ones dark flakes, a few sparks (lamps too: LampSpecK uses it).
+- water.inc: the 900-frame "paint mask" log line now also gives the player's paint draws, the finish-colour draws,
+  PaintModel, PaintFinish and the paint shaders found (if PaintModel still seems dead, this says whether the player's
+  car was found at all).
+- Closed (the user): the paint "not changing" was the car's mapping being reset in game, not the mod. The flakes'
+  brightness change stays.
+- PaintSoft (198, "Car paint: metallic sheen") marked changed (ring, dev.299). sections.inc STREET LAMPS 86 (dev.298's
+  pending fix) is in this build. Backups *.dev298.bak.
+
+## 2.2.0-dev.298 (2026-11-25) - new paint: no broad PBR sun highlight on it; tools: ARCHITECTURE.md, tools/nlmap.py
+- The user: with a colour finish the sparks gone. PS_Sun's broad PBR sun specular (by the specular target: the game's
+  red F0, with a finish the new colour's) lay over the new paint too (the glow). Now off where PaintNewHere (pNewS),
+  its diffuse under F0 0.04. Relief (relStr) never on paint.
+- Open: the user says the paint and finish stopped changing (since dev.296?): not found in code or log; asked for checks.
+- Not built yet (next build): sections.inc STREET LAMPS count 82 -> 86 (4 settings were hidden: found by nlmap check).
+- New: _NFSLight/ARCHITECTURE.md (the stable map), tools/nlmap.py (param/slots/func/tex/check/next), and shstat.py,
+  crtest.py and install_on_close2.ps1 copied into tools/.
+
+## 2.2.0-dev.297 (2026-11-25) - paint: the metallic glow apart from the sparks; dev.296's sparse sparks a choice
+- dev.296 seen: sparse sparks worse (along the car), the problem is the glow: the flakes' even sheen swamps the sparks in
+  the light (the user's reference: dense bright sparks on a darker base, a small highlight).
+- PaintNewLobes' flake lobe x (lerp(1, PaintGlow, z) + z x spk): the even part x PaintGlow (610, 0.3), the sparks on top.
+- FlakeSparkle dense (PaintFlakeSparse 609 = 0, default): (k/lam)^2 / (1 + 1/lam) (mean 1, more contrast); 1: dev.296's
+  exp2(-6 z) density. New cb row P47 (x 609, y 610), both structs.
+- The user: the "negative" was the car's shadow on a matching texture, not a bug.
+
+## 2.2.0-dev.296 (2026-11-25) - paint: the finish's specular colour, sparks in a bright highlight, no peel at grazing in rays
+- The user's Shift+U (02:21, black finish): 20_specular red on the body (the game's metallic paint keeps its colour in the
+  specular target): the game's sun pass lit a red highlight (03), the finish only set the albedo. Now PS_PaintColour(N)
+  writes the specular too (max(linear new colour x 0.35, 0.04), the same a); its slot found as FolSlot(rt, 4, g_air.spec)
+  (logged "paint finish: the specular target is slot N"), a blend per slot (g_paintSpecBl).
+- 02_with_mod: black stepped patches along the door's top: PS_SSR's peeled normal at a grazing view sent rays under the
+  surface (the car hit itself). The peel there x saturate((n.v - 0.2) x 4).
+- Sparks unseen in a blown highlight (~3 flakes a pixel: an even sheen): dens x exp2(-6 PaintFlakes) (sparser, brighter;
+  the same mean).
+
+## 2.2.0-dev.295 (2026-11-25) - paint: peel size, not through things in front, night reflections under the deck
+- dev.294 seen: sides and lamps right. Peel too coarse; at night under a storm the paint's reflections nearly gone; the
+  car seen through a board in front (flakes + darkening); black finish shows some red; very bright parts "negative";
+  the sun's flakes seemed gone (one shot, a blown-out highlight).
+- PaintNewHere(uv, t1, dist): the mask's depth must be this pixel's surface (as PaintAt): the see-through.
+- PaintPeelSize (608, P37.w, mm, 3): PeelN's base wavelength; PeelFade at half of it. P37 now filled in the main cb too.
+- CcMake: the deck's darkening x g_lampDayF (by day only; the night city in the cube is lamp-lit).
+- Open: black finish's red (RT1 alpha by the paint's diffuse texture? or the specular target's tint); the "negative".
+
+## 2.2.0-dev.294 (2026-11-25) - new paint: the lamps' coat and flakes, a visible orange peel, darker sides under the deck
+- dev.293 seen: the paint works, sparkle right by day. But: under a street lamp a flat matte film, no flakes (the lamps
+  used the game's broad PBR highlight); orange peel unseen (2.5 mm waves faded at > 1-2 mm a pixel, 0.1 deg slopes);
+  the sides still lit under the deck (PaintVolume up helps a little).
+- PaintNewSet (PS_Sun before the lamps; LampFullMain) keeps the pixel's state in statics (gPN, local pos, axes, peeled
+  normal, coat a); PaintNewLobes(n, V, l, albedo) = coat + flakes per unit irradiance; LampSpecK replaces the PBR lamp
+  highlight in LampOne, LampShadeX, BakeShade (the half-size rest pass keeps the game's: gPN 0 there). The sun uses it too.
+- PeelN: 6 mm base (4.4, 8.2, 3.1 mm), slope 0.008 x amt, fade at 3 mm a pixel; also in PS_SSR's normal (wavy reflections).
+- PaintDeckSides (607, P42.w, 0.7): K x lerp(1, 0.12 + 0.88 up^1.5, deck x it) on all paint (side 0.43, sills 0.12).
+
+## 2.2.0-dev.293 (2026-11-25) - PaintModel: the paint mask drawn for it
+- dev.292 seen: no change at all. The user's ini: CarPaintReflections 0, CarOvercast 0, PaintFinish 0: PaintAfterDraw
+  (water.inc) returned at once, no paint mask (the log had no "paint mask" line): PaintNewHere never true, the game's
+  reflection never taken out. Now PaintModel > 0.5 also draws it.
+
+## 2.2.0-dev.292 (2026-11-25) - car paint: a two-layer model (clear coat + metallic flakes)
+- Why: the sides' sheen under overcast was the game's RT3 reflection plus ours on top (two reflections), and the matte
+  look in the sun was the broad 0.22 coat lobe. The user asked for paint as in Unbound: flakes, a grainy highlight edge.
+- PaintModel (605, P46.z, default 1, the player's car only, P37.x < 5.5): water.inc zeroes the game's reflection (RT3 rgb,
+  blend factor 0, the matte blend; gloss RT0.a kept); PaintAt returns 1 for it (our SSR at the coat's full Fresnel);
+  SsrApply: o.k *= 1 - F*vis (the colour under the coat). PS_Sun: one sharp coat glint (GGX a = lerp(0.12, 0.02,
+  PaintClearCoat), widened by the normal's ddx/ddy) on an orange-peel normal (PaintPeel 606, P46.w: 4 plane waves ~2.5 mm
+  in car-local space, faded when a pixel > 1-2 mm), no broad sheen, no CarCoatSky; flakes: GGX a 0.3 tinted by the colour
+  x PaintSoft (now "metallic sheen") x sparkle (PaintFlakes): a Poisson count of flakes (2.8e8 /m^2 x D(h) x the bucket
+  0.03 rad^2) per car-local footprint cell (two LODs), half vector in buckets: count / expected, cap 80.
+- Params 197-199 relabelled and moved into the reflections section (kParamVer 292, changed); 605, 606 new. Section 46.
+- Not seen yet in game. Revert: PaintModel 0. Backups *.dev291.bak.
+
+## 2.2.0-dev.291 (2026-11-25) - the car's cube: all but its sky darker under the deck
+- dev.290 seen: the glass drops fine now; the sides still lit even at CarCubeGroundDeck 0.1. The log: our cube made and
+  bound (one game cube, kept). The user's Shift+U (00:53): mod/game door 0.63, wheel 0.63, ground 0.38; the additive
+  buffer shows a grey sheen on the doors: our paint reflection (SsrApply), whose off-screen misses read the car cube
+  (CarCubeMiss 1): the sides mirror the cube's buildings, lit by the game as on a clear day (only its sky is ours).
+- CcMake's shader: geometry = below the horizon, or (with our sky probe, t1, its mip as big as the cube's: m + log2(64 /
+  512)) where the cube differs from the probe by > 0.15..0.4 of the probe's brightness; geometry x the factor, sky kept.
+  Without the probe: up to a little above the horizon. cb 32 bytes.
+- If still lit: CarCubeMiss 0 tells whether it is the cube at all.
+
+## 2.2.0-dev.290 (2026-11-25) - the car's cube under the deck; glass glints through the clouds
+- dev.289 seen: with CarOvercast off the car is darker, but its sides still lit; the glass drops still white.
+- The user's Shift+U cube (carcube_0..5): the game draws the car's cube with its clear day's light: the ground (bricks,
+  face 3 -Y) mean ~107 vs its grey sky (face 2 +Y) ~60. The doors mirror it at a grazing view: lit from below, bricks in
+  them. New skyrefl.inc CcMake: while the deck is on (SkyDeck > 0.01), once a frame at the first car draw (CrBefore, the
+  game's cube kept), our R16G16B16A16 cube copy, each mip of each face sampled from the game's own mip, below the horizon
+  (smoothstep -0.1 .. 0.03 of y) x lerp(1, CarCubeGroundDeck (604, 0.4), deck); bound in its slot (CrAfter restores) and
+  as g_carCubeSrv (our reflections' misses, t92). Full state saved/restored. Logs "car cube under the deck: ours ...".
+- PS_CarGlass: the sun's colour x CloudShadow x lerp(1, SK12.x, SunDeck()): it glinted on every drop under an overcast
+  sky (no cloud factor there, unlike PS_Sun's Fc).
+- Not seen in game yet.
+
+## 2.2.0-dev.289 (2026-11-25) - glass drops dimmer; the car bright under an overcast sky
+- dev.288 seen: better. On the glass the drops lit up under an overcast sky. PS_CarGlass: unresolved sky 0.05 at any
+  angle (was 0.08 + 0.2 grazing), the light round it x 0.04 (was 0.12), skyS 0.4.
+- "Dark wheels, bright paint" (the user's Shift+U, 00:36): mod/game brightness ground 0.40, wheel 0.40, door 0.57
+  (and paler). Cause: CarOvercast = 1 (dev.95/109: the paint keeps its sky light under the deck, by the paint mask;
+  wheels, tyres, trim get the deck ratio as the world). Not changed in code: asked the user to try CarOvercast ~0.4-0.6.
+
+## 2.2.0-dev.288 (2026-11-25) - drops: dimmer, seen in reflections
+- dev.287 seen: much better; still too bright; in a strong reflection / at a grazing view / in a bright highlight the drops
+  were gone.
+- Cause: the drop added the sky x (0.1 + 0.18 grazing) in PS_Sun and in SSRApply mirrored the paint's own reflection
+  (r x (0.15 + 1.4 Fresnel)): both rose with the paint's reflection, the same picture, no contrast.
+- PS_Sun: unresolved sky 0.06 + up 0.03 at any angle; skyS 0.4 (was 0.6); the lens' ambient 0.15 (was 0.35).
+- SSRApply: the drop mirrors its own normal's way (sky above, dark below, the paint's reflection only on its flat top
+  x < 0.15..0.5) x its Fresnel; under a pixel ~4 % sky + 3 % of the reflection: darker specks in a bright reflection.
+  CarDropAt's rivulet ridge 0.6 (as PS_Sun).
+- Not seen in game yet.
+
+## 2.2.0-dev.287 (2026-11-25) - drops and rivulets: the look, pass 1
+- dev.286 seen: the paths good; the look not: paths too strong, drops and paths glowing, paths straight sticks with fir-tree
+  spurs, a stick through a running drop. The model's render had no bright line at all: a path there is a lane cleared of
+  drops plus a faint film.
+- RivuletAt: each texel's line ran +-2.5 texels (1 cm) from its nearest point (spurs at kinks, a stick ahead of the drop).
+  Now +-0.8 texel, and one-sided where the texel centre lies past the path's end (nearest point not perpendicular: |along|
+  > 0.15 texel): round ends. True width (DropFarR made far rivulets thick white sticks).
+- Shading (PS_Sun, PS_CarGlass): a rivulet's ridge 0.6 (~37 deg, was 0.78); its unresolved average a film (sky x 0.25,
+  paint x 0.88). The sun's glint: resolved cap 16 (was 40); unresolved only on 1 drop in 8 (WetHash of its centre), the
+  rest x 0.04; cap 12. Drops' sky average 0.1 / 0.05 (was 0.12 / 0.06). The glow was the bloom of 40x-sun pixels on
+  every drop.
+- Not seen in game yet.
+
+## 2.2.0-dev.286 (2026-11-25) - drops: a course of their own (side steps)
+- dev.285 seen: on the car the paths' turns were too fine, the runs looked straight; the user asked for a larger "grid".
+- Model, 300 x 450 mm plate: scaling the paint's pin field x3 / x5 (f1-f3) changed nothing visible. A per-drop slowly
+  changing heading did: by time (g1-g3) gave long diagonals crossing in X; by the way come (h1-h3: a new choice every N mm,
+  noise^3, so mostly straight down with now and then a jog) gave staircase runs. Picked h1 (0.8 rad, 8 mm, ^3).
+- Shader (carrain.inc ps_sim wander, after the pull): fd rotated by 0.8 rad x CarDropsCourse x clamp((VN(p/step + per-drop
+  offset) x2 - 1) x 1.6)^3; moving drops only. A 2-D value noise over the face, its own per drop (stateless).
+- New params 602 CarDropsCourse (1, 0..2, D11.y), 603 CarDropsCourseStep (10 mm, 2..30, D11.z). The prepared
+  CarDropsPathScale (pin field scale) was dropped: the model showed no effect.
+- Not seen in game yet.
+
+## 2.2.0-dev.285 (2026-11-24) - drop paths from an offline model
+- dev.284 seen: still a dense web of straight vertical lines; the user sketched how drops should run (pairs pulled
+  together within ~3 cm and running on as one, random side steps, anchors with jumps between) and asked for a model on a
+  vertical plate first, compared with their window photos.
+- Model: scratchpad rivsim/sim.py (numba; 150 x 250 mm, 0.25 mm wet map, 1/60 s). Found: (a) a flutter that also starts
+  drops makes a web; a small start kick (0.25) + a larger direction flutter (0.6) gives wavy, kinked, merging (Y) rivulets
+  like the photos, ~20 per 15 cm; (b) the pull to near drops (12 mm, x0.8) + "front in another drop: hold x 0.1" give the
+  joins; (c) a wide wet map (0.45 r) makes everything run: the wet path must be narrow (0.25 r).
+- Port (carrain.inc ps_sim wander branch): the pull from the grid's 3 x 3 cells; a 9-bit mask of probe ways whose front
+  lies in another drop (angle interval per neighbour); 9 ways (+-20 deg steps x CarDropsWander); start kick / direction
+  flutter (triangular noise from Rnd); held when no way wins with the kick. FrontWet: the channel map only (the 4 mm trail
+  map dropped), its edge 0.3 r; the channel half width 0.3 r (was 0.5) x CarRivuletWidth; pinning spots x3 (was 1.4).
+- Compile OK (carrain pieces split: MSVC literal limit), build OK, installed. Untested in game.
+
+## 2.2.0-dev.284 (2026-11-24) - drops: jerks, no grid, sun glints
+- dev.283 seen (7 screens): drops still slide down at a steady speed ("oil on a pan"), a steady grid in the fine drops on
+  the hood, in the sun the drops unseen (and the paint looks matte in the sun, glossy in the shade: not looked at yet).
+- Oil: ps_sim's water balance gained more on a fresh path (swept fine droplets, 1.2e-5 x rain) than it lost (4e-6): a
+  running drop grew. Now a run on a dry path loses 2.5e-5 x CarDropsLeave (601, D11.x; x (1 - 0.85 wet)); the sweep-up
+  less on a recent old track. A drop just over its hold shrinks within a few cm, stops, the rain fills it, it goes again.
+- Grid: (1) the atlas kept one drop per 4 mm texel (the nearest): the fine drops sat on a jittered grid. Now R16G16
+  (g_crAtlasRG at t73): the nearest (MRT with the R16 copy) + the next nearest (ps_atlas2: depth again, not the texel's
+  nearest; reads the R16 at t10); PS_Sun / CarDropAt / CarGlass loop 8 (2 x 2 texels x 2). (2) Pin(): its noises axis-
+  aligned and the spots on the value noise's lattice: lattices rotated, spots = jittered points (3 mm cells), + 3 cm patches.
+- Sun: the sub-pixel drops' sun glint in PS_Sun's aAdd had been inside a comment since dev.94 (mid-line comment #4). And
+  the resolved glint (a = 0.04) was ~0.1 px: point-sampled, missed. Now a = 0.028 widened by the normal's turn across the
+  pixel at its peak brightness (a pixel-wide sparkle); the sub-pixel one: the peak x (1.5 / fw)^2. Same in PS_CarGlass.
+- Compile: PS_Sun / SSRApply / CarGlass OK, carrain incl. ps_atlas2 OK, NewLookCC 100 compiled 0 failed. Untested in game.
+
+## 2.2.0-dev.283 (2026-11-24) - rain on the car: rivulets and drops that find their way
+- The user (a photo of a windscreen in today's rain): a drop holds, is pulled by its weight and the car's acceleration,
+  breaks loose sideways, a little down, finds where it holds less, stops, breaks loose again; the channels stay and later
+  drops run in them, but not all (no web). Unbound studied first (learning only): texture/normal-map drops and streaks.
+- Sim (carrain.inc ps_sim, CarDropsWander 599 = D10.z; 0 = the old code): the contact line's weakest way. 7 ways round
+  the push (0, +-25, +-50, +-75 deg x it), each judged a radius ahead: push along it less the hold there (Pin x (1 - 0.75
+  x FrontWet)); a running drop keeps its way a little; held while none wins; the running hold 0.55..0.85 (hysteresis).
+- Channel map g_crChan (RGBA8 2000x2250, 18 MB, atlas texels): nearest path point (offset/5+0.5), way (angle/pi), half
+  width (texels; MAX). Written by vs_drop mode 2 + ps_chan (depth: the nearest path); dried by ps_dry (alpha REV_SUBTRACT
+  by blend factor; CarRivuletLife 598 s per 1 mm half width). ps_sim reads it at t9 (FrontWet: drops follow rivulets).
+- Shading: NewLook.hlsl RivuletAt (t103, shared with tCamOld: all 128 slots taken; bound by CarRivBind right before
+  PS_Sun, the lamp pass clears t103) in PS_Sun (after drops, before beads), CarDropAt (SSRApply) and PS_CarGlass: a water
+  ridge with the drop's shading, edge slope ~50 deg (caK 0.78 vs 0.985). CarRivulets 597 (P46.y), CarRivuletWidth 600
+  (D10.w, x half the drop's radius).
+- sections.inc RAIN EFFECTS: na was 28 of 31 entries (207, 476, 477 hidden): now 35.
+- Compile: PS_Sun / SSRApply / CarGlass ps_4_1 OK, carrain ps_4_0/vs_4_0 OK, NewLookCC 100 compiled 0 failed. Untested
+  in game.
+
+## 2.2.0-dev.282 (2026-11-24) - the ground map settles (the low-ground puddles no longer breathe)
+- dev.281 seen (2 screens, view 27: no red): the low-ground puddles "breathe" in the same places, wetter then drier
+  (not pixel noise). Not RainOpen: the ground map (dev.279). Its scatter kept each frame's LOWEST point a texel got,
+  and the keep went a quarter of the way to it: every frame another quarter of the pixels (the corner turning) fell
+  in a texel, its lowest one moved with the depth's noise (a cm or two; at a kerb's edge road or kerb), and the mean
+  round it with it: lg = dh / 8 cm moved by 0.1-0.25.
+- Now: the scatter adds (h, 1) (ADD blend, R32G32F: the texel's mean this frame); the keep holds (height, weight):
+  the weighted mean of all its points so far, the weight up to 64 (it settles, then holds); lower by 12 cm+ (was 8)
+  taken anew, higher by 15 cm+ kept as before.
+
+## 2.2.0-dev.281 (2026-11-24) - wet / dry under roofs: soft edges, no false dry slivers
+- The user (view 27, 3 screens): small false "dry under a roof" spots (a red band across an open road, slivers along
+  walls) and the wet / dry edge in coarse squares; wanted a gradient.
+- Causes (RainOpen, dev.215): every one of its 19 samples point-sampled the 0.5 m rain map (the centre's weight 2.5 of
+  7.6: its texel's square showed); and one mean of all: an open point beside a wall or under a thin thing filling a
+  texel (a wire, a cable, a sign's arm) took the high ground round it as its roof.
+- Now: RainOpenPt tests a point as the bilinear filter would (its 4 texels each tested, the results blended: 4 Loads;
+  Gather first: the gloss shaders are ps_4_0: 21 failed in NewLookCC, fixed before the game ran); c = the point's own
+  cover (it + 4 points 0.35 m round, ~0.7 m soft edge), o = the blown-in rain (rings 0.9 / 2 / 3.5 m as before);
+  open = max(c, o): an open point stays wet beside walls and under thin things, a roofed one still gets wet near its
+  edge. The rings turned by a smooth noise of the place (was a hash per point: grain). 23 points x 4 loads.
+- Trees still keep the ground under their crowns dry (a roof in the rain map).
+
+## 2.2.0-dev.280 (2026-11-24) - the grass back with the ground map on
+- dev.279 seen: the puddles fine ("всё супер"), but no grass with the map on. GroundMapDraw (inside GrassDraw, before
+  the blades) bound its constants at VS / PS b0 and left them: the blades read ours as GrassF. Now b0 (VS and PS) is
+  saved and put back. No shader change.
+
+## 2.2.0-dev.279 (2026-11-24) - PuddleLowGround from a ground height map (ground.inc)
+- dev.278 seen: the bands curved; the puddles went when traffic passed beside them (the screen's way knows only the
+  ground seen this frame; a sample hidden by a car is dropped). The user: "why not as the ordinary puddles?" - asked
+  for a map with memory.
+- ground.inc (new, included after grass.inc; GroundMapDraw called from GrassDraw after the lawns' map, its state put
+  back by GrassDraw):
+  1) scatter (vs_4_0 points, every 4th pixel each way, the corner over 16 frames): ground seen facing up (G-buffer
+     normal y > 0.8), not a car (the car mask t120: water.inc's CarMaskAfterDraw now also runs for GroundOn()), its
+     height into g_ghCur 512^2 R32F (0.25 m, 128 m round the camera, corner snapped to 4 m), MIN blend (fallback: the
+     last point if R32F is not blendable; logged);
+  2) keep (g_gh[2] R32G32F, swapped, moved with the corner): seen now lower by 8 cm+ -> taken, higher by 15 cm+ ->
+     kept (a thing on it), else 1/4 of the way; not seen -> kept;
+  3) basin map g_gbMap 257 x 256 RGBA32F (0.5 m): x the mean ground within 2.5 m (48 golden-angle samples, even over
+     the disc, a sample 8-25 cm off its texel's own ground fading), y the share known, z its own ground, w 1; the last
+     column's (256, 0) = its place (corner x, z, 1/extent, 1): self-describing, so the gloss pass (before the map is
+     made: the last frame's) and the sun pass read each map right.
+- Shaders: LowGroundMap(world, dist, out lg) (t44, the headlights' shadow slot in their own pass; t47-49 were taken by
+  SkyBindForSun): lg = (M - pixel y) / 8 cm, x the known share, 0 past 30-50 cm off (a car roof, a deck); used by
+  LowGround (Wetness) and GlossFix; the screen's way (dev.277/278) only where no map is bound. Bound in GrassSoftBind.
+- GroundOn: on, PuddleLowGround > 0, wetness > 0. Memory ~6 MB. Not timed apart yet (after PR_GRASSMAP's mark).
+  PS_WetGlossMul 22 / 1533, PS_Sun 90 / 15195. Untested in game.
+
+## 2.2.0-dev.278 (2026-11-24) - PuddleLowGround: the directions turned by a noise of the place
+- dev.277 seen (2 screens): better, still straight bands along a kerb: each of the 12 pairs crosses its straight edge
+  at its own fixed distance (r |cos a|): 12 steps, each a straight line parallel to it.
+- LgJit(world): the set turned 0-60 deg and its radii x0.8-1.2 by WetNoise of the place (1.7 m / 2.3 m, smooth, fixed
+  in the world: no flicker): the steps' distances wander, the bands' edges curve. PS_WetGlossMul 22 temps / 1438.
+  LowGround takes world (Wetness's). Untested in game.
+
+## 2.2.0-dev.277 (2026-11-24) - PuddleLowGround: samples in world directions, weighted (no ghost copies, no layers)
+- The user (5 screens): the low-ground puddles made shifted copies of a car's / a bag's silhouette round it, changed
+  with the camera, and at a kerb lay in layers of rectangles.
+- Cause (dev.14-15): 4 sample pairs along the screen's axes and diagonals, the radius in pixels from the pixel's
+  WIDTH (2.5 m): on ground seen at a slant the screen's up-down reached much further (camera-dependent); anything up
+  to 0.5 m high counted as ground (a car's sills, a bag): its silhouette a "rim" 4 ways = the copies; a kerb's step
+  crossed by 4 pairs at 4 distances, and a pair dropping out made the mean jump = the layers.
+- Now (LowGround for our passes, GlossFix for the game's gloss: the same maths, LgDir / LgW / LgPair / LgOf): 12
+  pairs in fixed world directions on the point's level, every 15 deg, 2.5 m and 1.25 m in turn; each place projected
+  (our pass: the view ray's affine form solved by Cramer's rule; the dome pass: its view-projection rows) and the
+  depth read there. A sample's weight: height 8-25 cm fading (a kerb ~0.7, a car / wall 0), and 0 where the screen
+  shows something else in front (its place off the asked one by 35-60 % of the radius); a pair = both; the result
+  fades with fewer than 3 pairs' weight. The 12 directions a [loop] (unrolled: PS_Sun +1000 slots); PS_WetGlossMul
+  21 temps / 1372 slots (was 16 / 1475). 24 depth reads a pixel where it runs (was 8): cost to be seen.
+- Untested in game.
+
+## 2.2.0-dev.276 (2026-11-24) - the loop-cap tests out again; the lamp cost study's end
+- dev.275 measured (downtown; NB the user's LampResolution was 0 = FULL: one pass PS_Lamps 5.5 ms, glow 1280x720 1.38 ms,
+  lamps 7.5 ms in all; "at half res" saves 4.1-4.3): no lamp loop +0.93, at most 2 lamps +0.42, at most 8 +0.08: the
+  lamps' count is not the cost (the loop ~0.9 of 5.5); the rest is per pixel (the 4 strongest's shadows; shadow maps
+  +2.56). Lamps per tile (view 49): 13-17 on average, the most ~50-99; cones off vs on ~13.6 vs 13.1 (log one copy
+  behind then: fixed). Glow at a quarter +0.96 at full res. So: tiles 16x16, more cones, the bake for the count: dropped.
+- PerfTest 25-27 and their profile items removed (PS_LampsA back to 57 temps); view 49 kept; TileStats logs the cones'
+  state of its copy.
+- dev.275 at HALF (the user's second bench): lamps 2.88 ms ours (A 1.10, full size 0.72, glow 0.38, B 0.12, pre-pass
+  0.12, tiles 0.16). The 4 strongest's soft shadows + rays ~0 at half (test 7 -0.15, no ray -0.09, B 0.12 ms): no
+  longer a target. Shadow maps +0.47 (A +0.53, glow +0.10; the faces' drawing ~0, the shadow pass timer unmoved).
+- dev.276, the user's own A/B of LampShadowMaps: full res 1.86 ms, half 0.25 ms. The maps' cost scales with the lamp
+  pixels: per-pixel map reads, NOT a write->read depth transition (a hypothesis of mine, which would not scale) - no
+  dev.277 tests. dev.275's +0.47 at half likely grew with the PerfTest 25-27 code in A's loop. At half 0.25 ms: left as is.
+
+## 2.2.0-dev.275 (2026-11-24) - what the lamp loop costs: view 49 (lamps per tile), PerfTest 25-27
+- dev.274's profile (downtown): no gain anywhere: cones +0.53 (+-0.25) but pass A unchanged (the sky draw's noise);
+  cars at full size +0.35 (full size -0.26); the strongest's shadow at half -0.01 (full size -0.17, A / B +0.15);
+  glow at a quarter: its pass 0.43 -> 0.20, lost in the frame's noise (and light through thin objects: the user keeps
+  half). Pass A at full res 3.3 ms against 1.9 at half (4x the pixels): most of A is not per pixel / per lamp?
+- The user: the plaza dimming when walking away = LampFullCount 16 (simplified lamps: hard map shadow, not in B); they
+  note the half-res lamp light comes out brighter than the simplified one, so the switch shows (TODO).
+- View 49 (U, light): lamps per screen tile (C / D, LampShade's set), blue 1 .. red 63+, the tile grid; NewLook.log
+  every 2 s while on: "lamps per tile (cones on/off): ... average, the most, a histogram" (TileStats: staging copy).
+- PerfTest 25 / 26 / 27 (profile items "test: lamps: at most 8 / 2 lamps a pixel", "no lamp loop"; picture wrong):
+  LampShadeX's loop capped after the range check. Costs PS_LampsA 1 temp (57 -> 58): take it out after the measures.
+
+## 2.2.0-dev.274 (2026-11-24) - lamp tiles cut by spot cones; glow at a quarter; the strongest's shadow from half size
+- dev.273's profile, downtown (lamps 4.5 ms): A 1.93, full size before the sun 1.44 (the strongest ~0.35, the fallback
+  ~0.27, the rest ~0.8: likely the cars' every lamp at full size, LampCarFull), B 0.57, glow 0.41, tiles ~0.18.
+- LampTileCone (594, on): PS_Tiles drops a spot from a tile's C / D set (the surfaces' lamps) when the sphere round the
+  tile's surfaces (corner rays x nearest / furthest) lies outside its cone (axis LampD.xyz / |d|, cosine w / |d|, as
+  LampWindow; a sign's cone tip set back by half diagonal / tan); the dot (A / B) and the glow (E / F) untouched. Exact.
+  PS_Tiles 974 -> 1347 slots (LampD, LampA loaded 8 at a time).
+- LampGlowQuarter (595, off): the glow target (g_lampGQ) 1 / gd of the lamp light, gd 2 -> 4 (EnsureLampLT(w, h, gd)).
+  Note: the user's LampGlowEvery is 1 (default 2: half its cost).
+- LampBestHalf (596, off; 1 not on glossy (gloss exponent > 256 keeps full size), 2 everywhere): PS_LampsB works the
+  strongest's shadow out whole (bestWhole off) and flags B.x + 0.25; LampRestAt averages B.z over the lamp's texels
+  (gRestVis) and LampSurfAt takes it when all are flagged (gRestHalf): no LampShadowAt at full size. The light stays
+  full size. LampMisc5.x (a new float4 at the LampCB's end).
+- Profile items (lamps): "cars at full size" (589), "tiles cut by spot cones", "glow at a quarter (now half)", "strongest's
+  shadow at half size" (alt 1: + = saves).
+- NewLookCC 100 compiled, 0 failed. Not yet seen in game.
+
+## 2.2.0-dev.273 (2026-11-24) - the one lamp B pass again by default; the light pass's A and B timed apart
+- dev.271's split (B1 maps / stencil mark / B2 rays) measured a wash (dev.272, below): PS_LampsB in one pass by default
+  again, as dev.270. All the split's code kept (HLSL entries, EnsureRaySplit, EnsureCarBlk, the mark, the tint): it runs
+  for PerfTest 24 (the bench test is now "test: lamps: shadow maps / rays apart (the dev.271 split)": a + = the split
+  costs that much more) and for LampPenTiles 2 / view 48 (only the split knows which pixels cast which ray).
+- GPU timers PR_LPA, PR_LPB (newlook.cpp, kProfNames): the light pass's A (every lamp's light, PS_LampsA) and B (the 4
+  strongest's shadows) apart; the pass profile's leaves: "lamps: light pass A", "... B", "... the rest (bake pre-pass)"
+  (kPpLeafMod 35, kPpLeafN_ 37). In the timing line every 10 s too.
+- Installed (the game closed); the shaders unchanged (no NewLookCC).
+
+## 2.2.0-dev.272 (2026-11-24) - the split's bench test found by ProfileOnly; PerfTest to 30
+- The user's pass profile (ProfileOnly = lamps) had no dev.271 test: its name "lamp shadows: ..." did not start with
+  "lamps" (PpSec maps PerfTest's items by that prefix): now "test: lamps: shadow maps and rays in one pass, as dev.270".
+- PerfTest's max 10 -> 30 (hidden; the ini + Shift+P can set 23 / 24 for a by-eye A/B).
+- That profile (one spot, night): test 23 (dev.268's gather) +0.67 ms (+-0.24); screen-space shadows off -0.34 (+-0.25);
+  test 8 (no screen ray) -0.50 (+-0.31); lamps (all) 4.0 ms of the frame.
+- dev.272 measured (user, pass profile, lamps only, 3 spots; as set = the split, off = one pass): our passes downtown
+  -0.29 (+-0.17), tunnel +0.17 (+-0.11), street +0.20 (+-0.11: the light pass +0.18); frame +0.05 / +0.32 / +0.07.
+  The split is a wash: its fixed costs (B1's RGBA32F out, the mark pass, B2's inputs read again, the car blocks) ~ what
+  the rays' registers cost B. The rays themselves: 0.2-0.7 ms in all (screen-space shadows off). Picture: no change (user).
+
+## 2.2.0-dev.271 (2026-11-24) - the lamp shader B split: maps everywhere, screen rays under a stencil
+- Why: LampPenTiles (dev.270) by the user: penumbra tiles 0-5 % open roads, 10-20 % streets, 30-55 % downtown, up to
+  78 % in a tunnel. shstat: PS_LampsB's size is the screen rays (1556 slots / 49 temps; no rays 569 / 36), and the car
+  ray (LampCarShadows) runs nearly everywhere within 2 x LampDetailDist.
+- HLSL: LampShadowAtC = map vis + LampShadowRay (the ray part, same code); LampRayKind (0 none, 1 car, 2 long, 3 a car
+  candidate); CarOnPath: the 8 m segment's screen box against the car mask's blocks (16/128/1024 px, R8; conservative).
+  - PS_LampsB1 (39 temps / 607 slots): maps, the result where no ray; tLampMv RGBA32F per lamp: v >= 0 done, -v a ray,
+    -v-2 a car candidate, 2 none.
+  - PS_LampRayMark (15 / 192): stencil 1 where any ray (candidates tested with CarOnPath), else discard.
+  - PS_LampsB2 (37 / 1095): stencil EQUAL 1, depth off; the rays with B1's vis (same picture, mv's -v-2 loses ~2e-7).
+  - PS_CarBlk16 / PS_CarBlk8: the blocks from g_carMaskTex (only when the mask is this frame's; else no car rays,
+    as LampVis with no mask).
+  - PS_LampsB1D (debug: + RGBA16F pen, has, car, long), PS_LampRayTint (red long, yellow car, blue maps only).
+- C++: EnsureRaySplit (tLampMv, D24S8, g_dsMark / g_dsRay), EnsureCarBlk; t111-114 saved and restored round the split.
+  PerfTest 24 = the one pass (dev.270), bench test "lamp shadows: maps and rays in one pass, as dev.270".
+- LampPenTiles (593) 0..2 ("Debug: lamp penumbra / rays"): 2 = the rays tint; view 48 (U, shadows) the same with the
+  lamp light x4; the shares of car / long rays in the menu line and NewLook.log ("lamp screen rays (B2):").
+- NewLookCC: 100 compiled, 0 failed (120 s). Not yet seen in game.
+
+## 2.2.0-dev.270 (2026-11-24) - the lamp shader's register diet; LampPenTiles (the penumbra's tiles, a debug)
+- dev.269 measured by the user (Shift+B x 4 at the area): LampBaked +0.27 .. +0.49 ms in the light pass (~2.1 ms), no
+  picture change. area_light.nlb: rest light in 0.9 % of the cells, 1.31 lamps listed a cell: the bake there gives only
+  shadow states, the listed lamps stay live; a per-pixel skip pays only for whole 32-pixel groups: no win here (TODO 3.j).
+  The bench's FPS drop (74 -> 48 in one spot): its GPU padding (5.7 ms) where the frame was not GPU-bound: as meant.
+- Register diet (lossless): the 4 strongest lamps' places (bl0 .. bl3, 12 floats held through the lamp loop) read
+  again by index (LampP(k).xyz - camPos, the same value): PS_LampsA 61 -> 57 temps, 1430 -> 1410 slots; PS_LampsABk 63
+  -> 59; PS_Lamps 67 -> 62; PS_LampsLite 58. (bst from bk: no change, fxc had it.)
+- LampPenTiles (593, "Debug: lamp penumbra tiles", off): PS_LampsBD = PS_LampsB + a 3rd target (R16G16F with mips,
+  g_penRT / EnsurePen: x a pixel where the soft code mattered: a soft map shadow between 0.002 and 0.998 or the long
+  screen ray; y lamps for B), GenerateMips, PS_LampPenTint adds it to the lamp light (yellow pixel, red its tile, dim
+  green a tile without; tile = 32 x 32 screen px = mip log2(lamp width / tiles)); the tile mip read back every 30 frames
+  (PenCopy / PenRead): the shares in the menu line and NewLook.log every 2 s. For the next step (the soft code only in
+  the red tiles). kShN 93; g_frame's declaration moved up. Not yet seen in game.
+
+## 2.2.0-dev.269 (2026-11-24) - the bake's gather in a pre-pass; flat edges; lit baked lamps keep their place
+- The user: FPS lower with dev.268's bake (+0.71 / +0.91 ms in the light pass). Measured apart (TODO 3.j): the gather
+  0.19 ms (NewLookGBench), the rest the shader's size (PS_LampsABk 61 -> 67 temps, 1430 -> 1989 slots).
+- PS_BakePre (29 temps, 847 slots): before the lamp pass, at its size (PR_LPASS times both), BakeModeAt for every pixel
+  into 3 targets (g_bkPre, EnsureBakePre: 2 x RGBA32 uint, RGBA16F; 40 bytes a pixel, ~35 MB at 1280 x 720): up to 8
+  listed lamps (mode 1 << 31 | file index << 15 | edge << 14 | share 14 bits; mode 2 share whole), the rest's light
+  (BakeShade x the day scale, the LampBaked 2 tint in it), w the mode. Bound at t107 .. t109 (the split's PS_LampsB
+  inputs: B rebinds them; the far pass gets them again). PS_LampsBk / PS_LampsABk (bake 1) start the sum with the rest,
+  per baked lamp BakeListed (address + (k >> 30): else fxc hoists the 2 reads out of the loop: +4 registers): PS_LampsABk
+  63 temps / 1513 slots, PS_LampsBk 69 / 2977 (dev.268: 67 / 2029, 73 / 3514). PS_FarLamps reads them too.
+- A baked lamp lit in the cells keeps its place among the 4 strongest (its shadow slot -2: no shadow worked out, as
+  in A's left-out path and the q3 loop): live-equal for the others (dev.268 took it out: a weaker lamp got a soft one).
+- PerfTest 23 / bench "test: lamps baked: the gather in the lamp shader, as dev.268": PS_LampsBk0 / PS_LampsABk0 (bake 2),
+  no pre-pass, the far lamps' gather; also the fallback when the targets fail. kShN 91.
+- NewLookBake.exe: FlatTest (dev.269): an edge whose shadow in the game's own filter (VisLive, 16 turns) is one value
+  over all the pixels that take the cell (+- 1 cell round its middle, 17 x 17 on its plane + 5 x 5 off it by the
+  surfaces' spread) within 0.004 is lit / dark (dark: left out, the next lamp tested). Area 1265 1103: 24.6 % of the
+  edges (10.7 lit, 13.9 dark); cells with a live edge 76.5 -> 65.6 %. --noflat: as dev.268. The area bake 6 -> 29 s.
+  area_light.nlb baked again with it (the scan had grown: 1001904 cells). Over the cell alone it was 34.5 % (--stats).
+- Experiments (no change): edges as a finer grid over the cell (SubGridTest): within 0.004 at 6 cm 47 %: dropped.
+- Not yet seen in game. To check: LampBaked 2 colours as dev.268 (the tint now from the pre-pass); the bench's test 23
+  and "lamps baked" A / B at night in the area.
+
+## 2.2.0-dev.268 (2026-11-24)
+- LampBaked redesigned: "baked shadows" (the user: the dev.267 baked light looked half resolution, highlights gone in the
+  puddles; it should be the best quality, light and shadows). The bench (Shift+B): dev.267 saved 0.48 ms only (the lamp
+  pass 0.21, its full size 0.24): the pass's cost is its shader's size (dev.122), not the lamps skipped.
+- NewLookBake.exe: version 3. Cells apart by the side their normal faces (1..6: +y -y +x -x +z -z; a board's two faces, a
+  corner's). Per cell: its 4 strongest lamps that light it (by light x n.l eased; up to 12 tested) with their shadow over
+  the cell (State: 1 lit, 2 an edge; one dark over all of it is left out, the next taken), the rest summed as before
+  (irradiance, main direction, share) + the always-on lamps' share of it. State works as the game's soft shadow
+  (LampMapVis: bias 0.03 + 1 % d + 1.5 texels, receiver 4 cm off, a pixel's filter reach = its penumbra (1 .. blur) +
+  1.5 texels, blur and lamp size from NewLook.ini, written in the header): the cell +- 0.5 m (its 5 points: face,
+  near/far), then texel by texel against the cell's plane there +- its slope over the reach + its surfaces' spread
+  (2.5 sigma along N); lit only if no texel could shadow any of its pixels (then the live shadow is 1 there), dark only if
+  every one does. Lamps always on are baked now. Cells 32 B (key, 2 x 2 ids, states | N | always-on share, rest 3 halves
+  + direction, k | source | count). Area 1265 1103: 101 lamps, 955 k cells, 29.1 MB, 8 s; of the 2.64 M lamp x cell
+  tests 1.22 M dark (left out), 205 k lit, 1.22 M edges (86 % of those kept: mostly "mixed texels", the plane at a
+  slant and things near: worked out live; the speed side later).
+- bake.inc: reads version 3 only (2 → "bake again with 2.2.0-dev.268"); the table 2^19 cells x 32 B (16 MB; two GPU
+  buffers, two uint4 a cell, 2 MB a frame); key x | z << 10 | y << 20 | side << 29 (y: 9 bits, 512 cells from 128 m
+  under the camera). Map lamps matched also when always on (on 1 or 2, compared), their file index kept (MapLamp bkIdx);
+  LampCB bakeI[64] (float4): every slot's file index (-1 none); the far lamps' F[7] = index + 1.
+- NewLook.hlsl: BakeGather (8 cells round the point in the side the normal faces, else the next side: a normal map's
+  tilt; trilinear x normal match): the lamps they list, up to 8 (file index; their share of the cells, negative if an
+  edge in any) + the rest's light. LampShadeX (bake: a literal; PS_LampsBk, PS_LampsABk; the plain shaders carry none
+  of it): a listed baked lamp is worked out as a live one (its own light, normal, highlights) x its share; lit in all
+  its cells: added without a shadow (not one of the 4 strongest soft ones); an edge: the live shadow (the 4 strongest as
+  before). Not listed: in the rest (or dark). The rest x lerp(day scale, 1, always-on share). A zone or a live sphere:
+  the listed ones only, no rest, every other lamp live; the cars and round them: all live. The strongest lamp (gBest)
+  can be a baked one now: the sun pass redraws its light / highlight at full size as before (puddle highlights back).
+  PS_FarLamps: a baked far lamp x its share (0: left out). LampBaked 2: green baked, yellow an edge (live shadow), blue
+  a zone / sphere, red live. kShN 88.
+- Not checked in game yet. light.nlb (the whole map) is still version 2 (dev.267): only area_light.nlb is read now.
+
+## 2.2.0-dev.267 (2026-11-23)
+- LampBaked (592, "Lamps: baked light", lamps section; off by default; 1 on, 2 on + where: green baked, red live): the
+  baked lamp light read back. bake.inc: a thread reads NewLook_bake\light.nlb or area_light.nlb (the newer; checked every
+  2 s, replaced files picked up: FILE_SHARE_DELETE), the tiles within 96 m of the camera into a hash table (2^19 cells x
+  16 B = 8 MB, linear probing, <= 60 % full, key = the cell from the table's corner x | z << 10 | y << 20 | 1 << 31,
+  Fibonacci hash), rebuilt every 16 m; two GPU buffers (t116, Buffer<uint4>), the new one uploaded 2 MB a frame then
+  swapped (8 MB at once would be a 1-2 ms hitch). Map lamps matched to the file's baked lamps by their shadow hash +
+  colour, radius, aim, cone, shape, place, on (256 a frame; all at once for a new file): bit 19 of their flags; the file's
+  unmatched lamps (changed, moved, group off, always on since) and the baked lamps dimmed now (knocked, game lamp gone,
+  orphan: k < 0.98) give "live spheres" (BakeK, the 16 nearest that reach the table): no bake inside them.
+- NewLook.hlsl: BakeAt (8 cells round the point, trilinear x normal match (dot x 1.5 - 0.5), each cell's light turned to
+  the pixel's normal by its main direction and share; covered when the weights sum > 0.1), BakeShade (diffuse; the
+  highlight as one lamp from the main direction x its share), BakeHere (not a car pixel, not within 6 m of one of the 16
+  nearest cars while LampCarShadows is on, not in a light zone, not in a live sphere, within the table). LampShadeX: the
+  bake's light added (x the day scale), baked lamps skipped in the tile loop where it is there (+ its light counted in
+  allW); PS_FarLamps: a baked far lamp leaves a texel with the bake. The lamp pass's texels hold the bake, so the full
+  size pass, PS_Snap and the leaves get it through t35 as before; full-size pixels that work out every lamp (no texel of
+  their surface) decide for themselves. ps_4: the halves unpacked by their bits (no f16tof32).
+- NewLookBake.exe dev.267: light.nlb version 2 (header 32 B; the baked lamps 56 B each; a tile index 24 B each; per
+  tile its cells 16 B as the game's table holds them; written to .tmp then replaced). Baked = lit at night (not always
+  on) with all 6 faces; every receiver cell within a baked lamp's radius is written, lit or not (the game takes the
+  bake there). Test area 1265 1103 +- 150 m: 96 lamps baked of 102 reaching in, 493 k cells (201 k lit), 7.5 MB, 1.2 s.
+- The car mask is made with LampBaked on (water.inc). Off in the lamp editor (every lamp live there).
+- Not checked in game yet. Known limits: lamp edits need a bake again (live round them meanwhile, 16 spheres at most);
+  0.5 m cells (soft post shadows); the highlight approximated; beyond 96 m and unscanned places live.
+
+## 2.2.0-dev.266 (2026-11-23)
+- The lamp map page (tools\lampmap.html): "Карты теней ламп (для запекания)": each lamp by its shadow faces on the disk (red none, yellow some, green all 6, grey group off), "only those lacking", "to the nearest lacking one" (from the car), counts (and within 300 m of the car); the tooltip says N of 6 faces. Data: the game's new GET /lscache (maplink.inc: the folder NewLook_lampshadows listed, "<hash> <face bits>" lines) every 5 s; the page hashes each lamp as LscName (FNV-1a of floor(p * 20 + 0.5) in float maths: checked on 5 lamps against the export); without the game: NewLook_bake\missing.txt dropped on the page. Presets' "on" read (group off = not needed).
+- NewLookBake.exe: --area x z [--r 150] bakes only that square (its receivers; the lamps whose radius reaches in; area_light.nlb, no top.png); --here takes the car's place from the running game (GET /pos). Logs the area's lamps without all faces (1-based numbers). at_src.png: the receivers' source (blue scan only, orange faces only, white both); at.png's lamp crosses by faces (magenta all, yellow some, red none, grey off).
+- The user's first BakeScan drive (dev.265, 22:19-22:22, ~3 min): 6 blocks of ~0.6 M cells (a block every 30 s, one "table full" at 27 s), 125 M points, scan.bin 61 MB (~20 MB a minute of driving).
+- First area bake (1265 1103 +- 150 m, 1.1 s): 72 lamps in it (61 with all faces, 2 some, 9 none: 191 211 646 812 829 5594-5599), 102 reaching in; 450 k cells from the faces, 43 k more from the scan; 203 k lit (2.3 MB). The pools along both roads look right, the posts' shadows as thin rays. The roads there are elevated (decks): they ARE in the lamps' faces (sun casters); ground-level roads are not (lamp 171's down face).
+
+## 2.2.0-dev.265 (2026-11-23)
+- BakeScan out of the lamp pass (drawn only at night / near always-on lamps): after it, in the half-size block, with its own t28 (this frame's camera record) and t120 (car mask; now built while BakeScan is on too: CarMaskAfterDraw). By day too.
+- Menu: BakeScan selected -> "kept: N cells in B blocks, scan.bin X MB; P points; W waiting" (EN/RU, lang.inc kUi).
+- sections.inc: SecDef.adv 80 -> 96 (the lamps' row is 81: C2078 "too many initializers").
+- Not saved at exit: up to 30 s of the scan (no shutdown hook); the menu line shows what waits.
+
+## 2.2.0-dev.264 (2026-11-23)
+- Lamps going out on approach again (user): LampZones (500) false orphans (tunnel roof lamps: the probe found nothing where the game's lamp is). OrphanExempt: breakable 2 ("no"), the lamp's or its group's always-on, a tied prop seen lit. probeSeen: one "something there" (r 2) makes the lamp sure until it is 300 m away; "empty" looks count only beyond 12 m. OrphanStep clears an exempt lamp's orphan flag.
+- Ctrl+B cycles auto / yes / no; "no" (2) = never goes out (LampShownBreakable). Ctrl+E on a grouped lamp: the whole group always on (P.on 2 <-> 1; turning off clears the group's own A flags); Ctrl+Shift+E: this lamp alone. Menu: "(ALWAYS ON)" on the group line, "yes (its group)", the zone check's state per lamp (exempt / OUT / seen / N empty looks).
+- BakeExport(): scripts\NewLook_bake_lamps.txt (index, p, colour x power, R, dir, cone cos, half w/h, on 0/1/2, group, face hash, near) with every lamp map / groups save and once at load.
+- NewLookBake.exe (nlbake.cpp, build_bake.bat, x64): reads the export + NewLook_lampshadows\*.lsm + NewLook_bake\scan.bin; receivers = the faces' casters (normals from neighbour texels) + the scan's cells; per 0.5 m cell every lamp within R: the shaders' maths (window, cone, rectangle, n.l) x the cube face test (2x2, bias 0.06 + 0.015 d). Writes NewLook_bake\: bake.log, missing.txt (lamps without 6 faces), light.nlb (tiles of 64 cells; 12 B a lit cell: key, half RGB, oct dir), top.png, cover.png, at.png (--at x z --r m).
+- Found: the lamps' cube faces are drawn with the game's sun shadow casters, which have no roads / terrain: a street lamp's down face is ~94 % empty -> roads got no light. BakeScan (591, off): PS_SurfScan writes 256 x 128 world points + oct normal (car mask and sky left out, 1..120 m, R2 jitter) every 2nd frame; read back 2+ frames later (3 staging copies, DO_NOT_WAIT) into a 1 M-cell table (16 B a cell), appended to NewLook_bake\scan.bin ("NLSC" blocks) at 70 % full / every 30 s / when turned off.
+- First runs (test export from the lamp files, no scan yet): 6506 lamps, 6288 lit; shadow faces: 4091 all 6, 297 some, 1900 none, 8 stale. 3.2 GB of faces in RAM, 922 M caster points -> 33.8 M cells, 17.0 M lit (195 MB at 0.5 m; 55 MB at 1 m, 16 MB at 2 m); 14.5 s on 24 threads.
+- Shaders 86 (VS_SurfScan, PS_SurfScan). Not tested in the game yet.
+
+## 2.2.0-dev.263 (2026-11-23)
+- Star filter cost (user: too heavy): with the user's settings ~22 half-size passes of 7 taps and the smeared lens's last passes at 7 x 5 taps. (1) PS_StarStreak returns 0 at once where nothing bright lies within its reach (4 x step - 1 texels): one bilinear tap of the bright light's level whose texel is twice that (levels <= 7: the first 3 passes of each line); the bright light now has all its levels, mipped in every run. (2) The smeared lens's width across: PS_StarWiden (x then y, 5 taps, the old weights) on the bright light once a run, not in each streak's last pass (now isotropic: along the streak it is lost in its length). (3) The spectrum only where a tap has light. Shaders 84.
+
+## 2.2.0-dev.262 (2026-11-23)
+- The user's dev.261 start compiled in the game (and the game crashed 2 min later: MW2012FpsUnlock.asi's exception handler inside the NVIDIA driver's shader compile; NewLook's HkUpdSub in the chain): (1) CacheTidy emptied the whole cache at 632 files (NewLookCC's warm one with it): now the oldest only, the newest 300 kept; (2) NewLookCC.exe got "...scripts\" as its argument: the \" read as a quote, exit 3: now "...scripts\.".
+
+## 2.2.0-dev.261 (2026-11-23)
+- TyreBlack (590, 0, -1..1, P46.x: a new constant at the cb's end): the tyres' rubber x (1 - 0.9 b) / x (1 + 2 |b|): their albedo in PS_Sun and LampFullMain, and K (the game's sky light, its albedo in it) on a tyre.
+- First build with NewLookCC.exe warming the cache from the source before the install.
+
+## 2.2.0-dev.260 (2026-11-23)
+- NewLookCC.exe (nlcc.cpp, build_cc.bat, x64): the TODO's "compile out of the game's process". NewLook.hlsl's 83 shaders on all cores (PS_Sun first), below-normal priority, into NewLook_cache with CachedCompile's keys (FNV-1a 64: source = kCloudCommon + NewLook.hlsl, entry, target, defines, flags O3). Args: [scripts folder] [NewLook.hlsl path] (the 2nd: warm the cache from the build's source before installing). One at a time (mutex Local\NewLookCC). Log: NewLook_cache\NewLookCC.log.
+- Shared with the ASI: kCloudCommon -> cloudcommon.inc (sky.inc includes it), kShList -> shlist.inc. The ASI writes NewLook_cache\featurelevel.txt (the game asks for 10.0: a000 -> ps_4_0; the helper's default too) and starts NewLookCC.exe from StartShaderPrewarm if it is there; ShPrewarm waits for it (15 min at most), then reads the cache.
+- Checked: the dev.259 source: the helper found all 83 of the game's own cache files (keys match). One PS_Sun alone takes ~1-2 min, so the helper's gain in the game is small (155 s -> ~120 s with the game loading); the real gain: run it right after the build (the game closed or not), the user's start then reads the cache.
+- Release: ship NewLookCC.exe beside NewLook.asi.
+
+## 2.2.0-dev.259 (2026-11-23)
+- dev.258 undone (user: confusing, always wet); TyreWet's slider turned round: TyreWetNow x (1 - P45.w) (1 = none, 0 = dev.257's full wet).
+
+## 2.2.0-dev.258 (2026-11-23)
+- TyreWet the other way (user: 0 looked the wettest): wet = a broader sheen (gloss -> dry x 0.3), F0 x (1 + 0.8 w) kept, albedo x (1 - 0.15 w) (was 0.5: dusty), the sky 0.3..0.45.
+
+## 2.2.0-dev.257 (2026-11-23)
+- Tyres: at night never wet (user): the lamps had the game's material: TyreMat (Sp.rgb = TyreF0, power from TyreGloss) for the lamps in PS_Sun and LampFullMain (+ the wet albedo there). Wet at 1 grey by day (user): the sky (a blurred cube) on a tyre x 1.6 smoothstep(-0.1, 0.6, R.y) (the parts turned up), 0.3..0.4; wet gloss 0.84, albedo x (1 - 0.5 w).
+- LampCarFull (589, 1, LampMisc4.z): with the split half-size lamps a car's pixel (t120) is worked out whole (lampAll).
+
+## 2.2.0-dev.256 (2026-11-23)
+- Wet tyres white and flat (user): the tyres out of PS_SSR / apply again (tyreK 0 there); wet only in PS_Sun: albedo x (1 - 0.35 w), gloss -> max(dry, 0.72), F0 x (1 + 0.8 w), sky x 0.3..0.55 (grey); the tread's normal and the glints kept.
+- Halos round the cars with LampResolution half (user): LampRestAt weighs the 4 texels by the car mask (t120): a texel of the other kind (car / not) W 0 and Cf 0; none of this kind -> conf 0 -> worked out whole.
+
+## 2.2.0-dev.255 (2026-11-23)
+- Tyres (user: the tyre glowed with the sky; square shadows with high dry gloss): envS on a tyre grey and x 0.3 (wet 0.7); the sun mask on tyres averaged like the paint's (CarShadowSoft rings over the wheel pixels, tCarMask < 0); SSR wetness on a tyre x 0.6; wet gloss 0.78 (was 0.86). FastBoot: scripts\FastBoot\491012.BNDL.off (the patched boot screen hung on a black screen).
+
+## 2.2.0-dev.254 (2026-11-23)
+- Tyres (user: a wet look for tyres, stronger PBR on them): the car mask writes the wheel draws (VS with g_wheelConstants, carBits 1) negative (PS_PaintMaskP). TyreHere: wheel mask + this surface + dark albedo (< 0.04..0.10 linear) + not metal. PS_Sun: rubber roughness TyreDryGloss (587, 0.40) -> 0.86 wet, F0 4.5 % x TyrePBR (586, 1); wet (TyreWet 588 x RN2.x x the open sky 0.35..1): albedo x (1 - 0.45 w). PS_SSR / apply: on a wet tyre wet = its wetness, no puddle, its gloss, no flattening (the tread's normal kept), SsrNone not taken.
+
+## 2.2.0-dev.253 (2026-11-23)
+- Reflections missing in places (user, view 29): dev.251's late cut-outs took the G-buffer decals (2 targets, no depth write: road marks, skid marks) and particles (gDepthFade / vfx, no depth write): marked "something in front". Now only one target and writing depth (fences: materialDiffus, the glass).
+
+## 2.2.0-dev.252 (2026-11-23)
+- WetSlope (550) gone (user: the wet maps broken, dry patches with straight edges): RN6 0 0 (no limit), out of the menu.
+- A tyre's lower half different (user): the wet ground's car test was OnCarWet's box (from 0.3 m up): the tyres below it got the wet darkening. PS_SSR / PS_SSRApply: + CarHere (the car mask, t120 now bound in AirPass).
+
+## 2.2.0-dev.251 (2026-11-22)
+- Fences (user: reflections and leaves drawn over a railing): the cut-out draws in the main view that are not the G-buffer's (one target, or not writing depth) replayed into the water target (LateCutAfterDraw, water.inc) with the game's PS (holes kept), blend: alpha = blend factor 0.005, rgb kept; PS_SSR / PS_SSRApply skip pixels with 0.002 < w < 0.01. WaterEnsure factored out of WaterAfterDraw; the water target bound (P35.x) without RiverReflections too. Log: "late cut-out ..." once a shader.
+- Dots on the cars at sunrise / sunset (user): SunMaskAt on paint, graze = saturate((0.45 - ndl) / 0.4): lift + 10 cm x graze, the receiver plane x (1 - graze / 2), bias + 8 cm (search) / 6 cm (the penumbra's taps).
+
+## 2.2.0-dev.250 (2026-11-22)
+- Star rainbow (user: still too green along the rays): StarSpectrum's means were r 0.36, g 0.69, b 0.42 (x1.9: green twice red). The hue warped (green middle passes faster: h - 0.5 sin(2 pi h)/2 pi) and per-channel gains (2.40, 1.79, 2.24) so each channel averages 1.
+
+## 2.2.0-dev.249 (2026-11-22)
+- CarBurst (user, dev.248: the whole car glowed under a lamp, the headlights still nothing): the burst only inside the headlights' discs (~0.4 m, by facing the camera): traffic from CarLights (lit), the player's at night from g_playerMat (0.7 out, 0.65 up, 2.05 forward); StarHeadlights in rain.inc (after g_playerMat), StarCB + 32 discs (StHl). No discs: no burst run. CarBurstDebug (585) draws the discs. Threshold default 0.4.
+
+## 2.2.0-dev.248 (2026-11-22)
+- CarBurst barely visible even at 3 (user): the game's headlights are ~0.6 of white, not burnt out like the sun's glints: in the burst run (St3.y) a car's pixel over the threshold counts as a hot light (its own hue, brightness 4, smoothstep over 0.2), no contrast falloff; long rays made up (sqrt of length / 100 px) as the smear's; threshold default 0.5.
+
+## 2.2.0-dev.247 (2026-11-22)
+- StarWhere (584): the star filter from 0 everything, 1 the cars only (StarRun carOnly), 2 all but the street lamps: the on-screen map lamps (up to 512 nearest, within 600 m, lit groups) projected on the CPU (ProjectUV), discs ~1.2 m round each (at least 6 px) drawn black into the bright light before the streaks (VS_StarMask / PS_StarMask, instanced, cb at VS b2). Lit windows and signs are not map lamps: they keep their stars.
+
+## 2.2.0-dev.246 (2026-11-22)
+- LensStreakThreshold down to 0.05 (user). StarFullRes (577, default on): the streak textures at full size (were half). CarBurst (578..583; the user's reference: a headlight's burst of many rays): a third StarRun over the cars' pixels only (tCarMask; St3.y), 12 rays each its own length (40..100 %), its own glow (CarBurstGlow; the glow mips from the last run), rainbow. StarCB 64 bytes (St3: pixels a texel, cars only). 6 passes over 800 texels.
+
+## 2.2.0-dev.245 (2026-11-22)
+- Smeared lens (LensStreaks 570..576; the user's reference: long soft crossing streaks from every light, an unwiped lens / astigmatism): a second run of the star streaks (StarRun, grade.inc) with its own threshold, rays (4 = a cross), angle, length (60 % default; 5 passes over 200 texels), rainbow (0.15), no cars' factor, the last pass widened across (St2.zw, LensStreakWidth). Each run's strength now in its last pass (St0.w); StarCB 48 bytes (St2: threshold, cars' factor, widening). StarGlow only with the star filter on.
+
+## 2.2.0-dev.244 (2026-11-22)
+- Star filter (user, dev.243: only violet and green; wanted a glow): the rainbow now along the whole ray: each streak pass carries in alpha brightness x signed distance travelled (adds up over the passes), the last pass colours each tap by its distance from its light (alpha / luminance + its offset): spectrum blue to red repeating every 0.42 of the ray (grating orders), core white. StarGlow (569, 0.5): the bright light's mips 1..5 added round the glints (PS_StarAdd). StarRainbow marked changed.
+
+## 2.2.0-dev.243 (2026-11-22)
+- Star filter (user, dev.242: too violet, soapy): computed at half size (was a quarter): rays half as thick; the rainbow tints divided by their falloff-weighted mean (the near, strongest tap was violet: the whole ray violet): the ray stays white overall, its colour moving along it.
+
+## 2.2.0-dev.242 (2026-11-22)
+- Star filter remade again (user, dev.241: the sprite stars sharp but flat, "a 2D texture"; also dev.238-240 drew nothing: StarCar was put before StarThreshold in the table, the threshold read 5, fixed in dev.241). Now light streaks (Kawase): PS_StarBright (quarter size: light over the threshold, half sum half brightest of 4x4, only where brighter than round it (mip 5), cars x StarCar), PS_StarStreak per ray line, 4 passes of 7 taps both ways, taps 4^pass apart, exponential falloff to 3% at StarLength; the pass whose taps span the ray tints its taps by the spectrum, outward (StarRainbow); the last pass added into the sum; PS_StarAdd adds it over the picture. StarCB at b2.
+
+## 2.2.0-dev.238 (2026-11-22)
+- Star filter remade (user, dev.237: the gathered rays were dotted, coloured only green and violet; wanted x5 on cars): PS_StarBlk finds bright cells (16x16 px of the finished picture: light over StarThreshold, brighter than its surroundings (mip 6), colour, centroid; the car mask x StarCar); VS_Star draws one thin quad a ray from each cell brighter than its 8 neighbours (Draw cells x rays x 6, empty elsewhere); PS_Star: thin tapering ray, the spectrum outward from violet to red, each hue evened in brightness. Added (ONE, ONE) after PS_Grade. New StarCar (568, default 5).
+
+## 2.2.0-dev.235 .. 237 (2026-11-22)
+- The look (COLOUR) and so the star filter never ran in dev.234 (user: no stars, colour not working). dev.235/236 diagnostics: the final pass seen, GradeEnsure failing: its constant buffer E_INVALIDARG. Cause: dev.234's edit put "bd.BindFlags = ...; bd.CPUAccessFlags = ..." after the new comment on the same line. Fixed (dev.237). While it failed the 78 MB copy texture was made again every frame.
+- Diagnostics kept: why the look did not run (every 10 s), the final pass's count, GradeEnsure's failures.
+
+## 2.2.0-dev.234 (2026-11-22)
+- CarNormalSmooth (554) off by default: the user found it made the dark blue streaks on the bonnet (marked changed).
+- CarCoatSky: a soft horizon (smoothstep in R.y) instead of the step at 0: a sharp line along the curves (user).
+- Star filter (562..567, LENSFX in COLOUR; the user's reference photos: star rays with a rainbow from glints): in PS_Grade, each pixel gathers bright spots (over StarThreshold, the half-size mip of the finished picture) along StarRays directions (turned by StarAngle), 16 jittered steps each over StarLength % of the screen, falling off, coloured by a spectrum outward (StarRainbow). GradeCB 160 bytes (Gr8, Gr9). Off (0) by default.
+
+## 2.2.0-dev.233 (2026-11-22)
+- The player's paint colour (PaintFinish) did nothing (user): PaintAfterDraw drew the finish only with refl (CarPaintReflections > 0 and SSR on); the user has CarPaintReflections 0. The finish and the matte finishes now by PaintFinish alone (and the early return lets them through).
+- Petrol blue on the cars' strong curves (wheel arches; user): since dev.229 PbrMatteK = 1 on cars let the sky reflection (envS: the game's cube, blue) in at full, Fresnel near 1 at the grazing curves. On the paint envS off (CarCoatSky does the coat), on other car pixels 70 % by brightness; CarCoatSky's colour 85 % brightness.
+
+## 2.2.0-dev.232 (2026-11-22)
+- A band along the car's lowest 30 cm in the AO view (user: Relief): Relief was kept off cars by OnCar, whose box starts 0.3 m over the car's place. Now by the car mask too (gCarPix).
+- Car F0 floor: the full 4 % on car pixels (not SurfaceReflectance x 4 %): the paint's G-buffer specular is darker than that.
+
+## 2.2.0-dev.231 (2026-11-22)
+- AO dots on the car's lowest ~30 cm (tyres, sills, rims: the road in the AO's reach; user): CarAO (560) applied to every car pixel (gCarPix: the paint or the car mask), not the paint only.
+
+## 2.2.0-dev.230 (2026-11-22)
+- View 35 (user): the body fine, but the rims, tyres, seats, the driver still "matte": dev.229's gCarPix asked tCarMask, which was made only for the lamps' car shadows at night (or Thermal), and of a car's big parts only. Now made with modern lighting too, and for the player's car all its parts (traffic: big parts, the CPU).
+
+## 2.2.0-dev.229 (2026-11-22)
+- Dots / ripple in our sun shadow on the cars (user): CarShadowSoft (561, 1): on paint the mask averaged over paint pixels around (3 rings of 6 at 2 / 4.5 / 8 px, same cascade). Replaces the CarCare 5-tap there.
+- "The PBR gone from the player's car" (user): dev.213's PbrMatteK (no specular colour = matte) caught the cars: the white 918's G-buffer specular is that dark, so its GGX highlights and 4 % floor fell to MatteSheen. PbrMatteK = 1 on any car pixel now (gCarPix: the paint mask or tCarMask, this surface).
+
+## 2.2.0-dev.228 (2026-11-22)
+- The car body in a net of triangles in the shadow and reflection debug views (user): the sun mask took the surface's normal from the depth's derivatives, i.e. each flat triangle of the body, so near the terminator triangles turned away from the sun one by one (hard 0) and the receiver plane was the facet's. On paint (t93 now bound for PS_SunMask) the G-buffer's smooth normal, + 6 cm normal offset, + 5 cm bias. The reflection ray and its apply: on paint gN = the smoothed normal, NSmooth by the mask itself.
+- The player's spray gone above ~180 km/h (user): the place-derived speed reset to 0 when one frame's move passed 80 m/s; the game's steps now and then moved it twice in one of our frames at 50 m/s. A reset only for a jump of over 25 m now.
+
+## 2.2.0-dev.227 (2026-11-22)
+- Petrol-blue streaks on grey paint (user screenshots): CarCoatSky took the game's cube's blue sky x a Fresnel near 1 where the 8-bit normals graze the view. Now its colour 70 % its brightness and the Fresnel from max(N.V, 0.3).
+- The body's triangles / corners: the screen AO (user found it). CarAO (560, 0.3): the screen AO and contact shadows on the paint (the mask) at that strength, CarCare or not.
+- The spray: SprayTrafficCarry back to 1 (the user); SprayPlayerCarry (559, 1.4): the player's spray keeps more of the car's speed (it was left too far behind at speed to be seen).
+
+## 2.2.0-dev.226 (2026-11-22)
+- dev.225's NSmooth asked PaintAt, which is CarPaintReflections x the mask: the user has that at 0, so it never ran. PaintHere: the mask alone (P36.z or P41.y), used by PS_Sun's NSmooth and the new paint look.
+- The car paint (user: more volume, alive), PS_Sun on paint pixels with modern lighting: CarVolume (556, 1): the sky light (K) by the panel's facing (0.42 on the sills facing the road .. 1.08 on the roof); CarGlint (557, 1): the clear coat's sun glint (GGX F0 4 %, a 0.06, + 0.35 x a 0.22) x the sun's shadow / contact / clouds; CarCoatSky (558, 0.5): the game's sky cube in the coat by Fresnel (rough 0.08; below the horizon x 0.35), only with CarPaintReflections 0. LightCB P44.
+- The traffic's spray off for now (the user): SprayTraffic=0 in their ini.
+
+## 2.2.0-dev.225 (2026-11-22)
+- Car paint in hard-edged light / dark patches (the user's Shift+U: N.L in terraces on the bonnet): the game's G-buffer normals are 8 bits, and the paint's sharp reflection (gloss 0.93) and the sun's highlight showed every step. NSmooth: the normal averaged with paint neighbours facing nearly the same way (rings of 6 at 3 / 8 / 18 px), in the sun pass, the reflection ray and its apply. CarNormalSmooth (554, Look: 1; 0 off, 2 wider).
+- The traffic's wheel spray followed its car (each puff kept 30-65 % of the car's speed): SprayTrafficCarry (555, 0.1): it comes up at the wheels and stays behind. The player's car unchanged.
+
+## 2.2.0-dev.224 (2026-11-22)
+- The game hung at the load: dev.223 asked the lamp grid (MapNearestGrid: the beams by place) before its first build. The heads were all 0 and lamp 0's next was 0, so the loop never ended. Now: not built -> -1, plus a count and an iteration guard.
+
+## 2.2.0-dev.223 (2026-11-22)
+- FxDiag found: each beam-shader draw is one object with its world matrix in VS b1 (112 bytes, place at floats 24..26). The halo shader draws ALL halos in one instanced draw (DrawInstanced 4 x ~1350; per-instance data in a dynamic VB, stride 20); b1 is zero.
+- GameBeamsByPlace (553, default on): a beam draw within 4 m of a map lamp = GameLampBeams, elsewhere = GameGlows, whatever the texture. Logged every 20 s: how many at lamps, elsewhere, with no place.
+- Halos: splitting the instanced batch needs per-instance work (a GS on the game's VS output or a read of its VB); not done yet.
+
+## 2.2.0-dev.222 (2026-11-22)
+- Freezes of 0.3-1.5 s while the game streams ("ours round them" 300-400 ms in the hitch lines): Log opened and closed the file for every line on the calling thread (the render thread too), and that waited on the busy disk during the props' log bursts. The log is now queued and written by its own thread every 0.25 s. After CrashLogger it writes straight to the file again (g_logSync).
+## 2.2.0-dev.221 (2026-11-22)
+- tools/fxgallery.py writes scripts/NewLook_fx_gallery.html: every saved halo and beam texture with previews, a "lamp" tick each, and the two lists built for copying.
+- FxDiag: 4 halo and 4 beam draws every 900 frames are logged (draw counts, vertex buffers' strides, the VS constant buffers' sizes and first 40 floats, the camera). The aim is to find each sprite's place so the lamp glows can be split from cars and cranes using the lamp map.
+
+## 2.2.0-dev.220 (2026-11-22)
+- dev.219's blend split was wrong. The halo shader always draws premultiplied (ONE, INV_SRC_ALPHA); the beam shader always adds (ONE, ONE). So every halo fell into GameParticles, and GameGlows took the beam shader's glows on lamps, cars and cranes alike (the user).
+- Now by list only: listed = the lamps' (451 / 452); a texture not listed = GameGlows; no known texture (the full-screen pass) = GameParticles.
+- Logs each (shader, vertex shader, texture) combination once, to see whether the smoke and the lamp halos (same soft texture) differ by vertex shader.
+- Known limit: lamps, cars and cranes share the same glow textures, so a texture alone cannot split them; that needs the sprite's position against the lamp map.
+
+## 2.2.0-dev.219 (2026-11-22)
+- The "unknown" halo-shader draws were the screen (5120x1440) and the 1x1 exposure: a composite, not a smoke texture. With the lists in place, GameLampHalos off still hid the smoke, so the smoke uses a listed soft-glow texture.
+- FxKind: additive blend (dest ONE) + a listed texture = the lamps' (451 / 452); additive and not listed = GameGlows (552, new: cranes, signs, beacons); blended over = GameParticles (551). Each shader / blend pair is logged once.
+- Lists: halos without the red beacon 396302cc and the row of lights 02af3420; beams = the cone 6a758d5f and the warm oval 44a9bb26 only.
+- Open: the game's wheel spray is drawn by yet another shader (it stays with GameParticles off).
+
+## 2.2.0-dev.218 (2026-11-22)
+- Captured 7 halo and 7 beam textures. All are glows, flares and stars; 396302cc is the red beacon on cranes and buildings, 6a758d5f is the beam cone. None is smoke or spray. Lists written to scripts/NewLook_halos.txt and NewLook_beams.txt: listed = the lamps' (GameLampHalos / GameLampBeams), the rest = GameParticles.
+- The halo shader's draws without a hashed texture (slots 0 and 1 only: likely the particles) now save every texture once per size, format and slot as <dir>/unknown_s<slot>_<w>x<h>_f<fmt>_a<array>.dds.
+
+## 2.2.0-dev.217 (2026-11-22)
+- dev.216 did capture halo textures, but a lost backslash wrote them beside the folder (scripts/NewLook_halo_tex<hash>.dds); they are moved into the folder now. The 5 found (29add9f37b307ebf, 64c5259862bd12e0, df5adaa44b2f5f06, f4c5d0eeb1d01b19, f6821a3f899568ae) are all glows and flares; none is spray or smoke.
+- FxIsLamp: the same capture and split for the beam shader (fx 2: NewLook_beams.txt, scripts/NewLook_beam_tex/). Draws with no hashed texture are logged once per size and format.
+
+## 2.2.0-dev.216 (2026-11-22)
+- Halo texture capture: dev.215 read slot 0 only and found nothing (no log, no files, the user). HaloIsLamp now takes the first known game texture in PS slots 0..7, and logs the slots of its first 3 draws.
+
+## 2.2.0-dev.215 (2026-11-22)
+- Rain cover (RainOpen): the ring samples (up to 3.5 m off) met the slope's own ground uphill and counted it as a roof. Each sample now allows the surface plane's rise toward it (gRainUpN, set by Wetness, GlossFix, PS_Season) + 0.15 m per metre. View 27: red only under a cover, dim yellow = dry for another reason (colour, WetGround off-road, slope).
+- WetSlope (550, default 15 deg): wet ground and puddles fully up to it, none 7 deg steeper (RainCB RN6, buffer 912 -> 928 bytes). Hill sides showed mirror patches of the sky.
+- The game's halo shader b2dd1d22 also draws its wheel spray, smoke and dust. Each texture it uses is logged and saved once to scripts/NewLook_halo_tex/<hash>.dds. Hashes in scripts/NewLook_halos.txt = lamp halos (GameLampHalos 451); the rest = GameParticles (551). An empty list keeps the old behaviour (all hidden with the halos).
+
+## 2.2.0-dev.214 (2026-11-22)
+- The trees still shone at night (the user; view 34 showed the sky reflection already dark on them): the GGX highlights of the sun, the moon and the lamps go to full Fresnel at grazing angles whatever F0. PbrMatteK now scales those highlights too (PS_Sun, LampShade, LampOne).
+- View 35 (roughness): blue tint = treated as matte (MatteSheen applies there).
+
+## 2.2.0-dev.213 (2026-11-22)
+- Modern lighting (GGX): surfaces the game gave no specular colour (leaves, tree sprites, grass, earth) keep only MatteSheen (548, default 0.25) of the 4 % F0 floor and of the sky reflection (PbrMatteK). At night they turned grey and glassy; Blinn-Phong had them dark (user screenshots). foliage.inc (dev.212) matched 0 draws, so this covers it from the G-buffer.
+- Map lamps switch on by our sun's height: LampOnBy (546: 1 ours, 0 the game's key light), LampOnSun (547, default 2 deg: fully on below, off 5 deg above). P43.x/z in LightCB; LampDayF() replaces the 6 key-light day factors in the shaders; the full-day upload gate follows it.
+- Always on: group "its lamps" = 2 (ALWAYS ON), or per lamp Ctrl+E in the lamp editor (saved " A1" in NewLook_lamps.txt). Bit 23 of the lamp's w (LampFades); in full day only such lamps are sent. Far lamps/glows of them are not lit by day (near pass only).
+- Our eye adaptation: AeMaxUp (549, default 1 EV): by day the exposure goes at most this many EV over a clear day's (+1.5 EV x deck, +10 at night). Metering already took the sky in (top third x0.4, points clamped to +-1.5 EV of the mean).
+
 ## Renderer facts (verified)
 - D3D11 API, device at feature level **10.x** → shaders must be SM 4.0 (ps_5_0 creation fails with E_INVALIDARG 80070057);
   texture size limit 8192 → shadow atlas N×3N caps N at 2730.
@@ -559,9 +3537,9 @@ Loader: Ultimate ASI Loader (dinput8.dll from NFSMW2012 HD Effects). Our plugin:
   working (its NFSLight.log is needed). Asked for a full backup and an installer in the F: backup folder.
 - SkyCloudRes 0..3: 25 / 50 / 80 / 100% (cloud picture W*s, march W*s/2 with the 2x2 checkerboard).
   skytest3 whole 5120x1440 sky: 80% 6.9 ms, 100% 9.6 ms (in game less: partial sky, hidden pixels skipped).
-- Full backup: <backup folder> (game_folder: _NFSLight, _DroneCam, scripts,
+- Full backup: F:\DroneCam_backup_2026-10-12\9_full_backup_2026-10-15\ (game_folder: _NFSLight, _DroneCam, scripts,
   dinput8.dll, version.dll, DroneCam.ini; test_tools; game_saves). NFSLight_v071.asi.bak never existed.
-- Installer: <backup folder> [game folder] [/settings]: finds the
+- Installer: F:\DroneCam_backup_2026-10-12\Installer_2026-10-15\install.bat [game folder] [/settings]: finds the
   game (F:/C: Steam paths or asks), refuses while NFS13.exe runs (System32 tasklist/find: Git's find shadows it),
   saves replaced files to _backup_before_NFSLight_<date>_<n>, keeps existing settings unless /settings. Tested on
   a fake game folder.
@@ -1886,14 +4864,12 @@ Waiting for the user's screenshots of the current glitches.
 - LOOK (COLOUR): AntiAliasing (195, off by default), AASoftness (196, sub-pixel blend 0..1, 0.5): FXAA 3.11 quality
   (8 search steps) on the game's finished picture in PS_Grade, before CAS sharpening and the grading (needs LOOK on);
   GradeCB Gr5.w = 1 + softness. Compiled; cost not measured in game (FXAA: ~0.2-0.4 ms at 1440p is typical).
-  Backups *_v167.*.bak, NewLook_v167.asi.bak. Installed.
 
 ## 1.69 (2026-10-24, HLSL): cars shaded with care; dark dots in reflections
 - User (screenshots: blotches in steps on the white 911, a mirror's shadow in texels, blue patches; black dots in
   reflections). On car bodies (OnCar): our sun shadow from 5 mask taps 2 px apart (same cascade); screen-space AO and
   contact shadows a third as strong (half-res blotches on curved panels); the blue shadow tint 40% as strong.
   SSRBlur: a lone dark texel raised to half its neighbours' darkest (as the bright cap of 1.60).
-  Backup src/NewLook_v168.hlsl.bak. Installed (Shift+P).
 
 ## 1.70 (2026-10-24): cars in reflections, dark dots by a median, car paint layers
 - User: black dots in strong reflections again (a new approach asked); a tyre's top shining; the car missing from the
@@ -1906,7 +4882,6 @@ Waiting for the user's screenshots of the current glitches.
 - Paint (modern lighting, cars' boxes with a bright specular): the colour with a softer highlight (PaintSoft 198,
   0.4), a clear coat over it (PaintClearCoat 197, 0.6: GGX F0 4 %, roughness 0.045), metallic flakes on the player's
   car (PaintFlakes 199, 0.4: 3 mm cells on its body, tilted mirrors). MATERIALS group. LightCB P27.
-- Backups *_v169.*.bak, NewLook_v169.asi.bak. All 28 shaders compile. Installed.
 
 ## 1.70b (2026-10-24, HLSL): paint found by a paint-like specular; a bigger car box in reflections
 - User: the paint layers showed only on rims and tail lights; the car still missing from the puddles. Paint: specular
@@ -1919,7 +4894,6 @@ Waiting for the user's screenshots of the current glitches.
   unused). The outline round thin things (poles, window frames) in reflections: SSRApply took the 4 nearest half-size
   texels by place, weighted 1/(diff): on a thin thing none was its own, the background's reflection came in. Now a 4x4
   window, the ring weak by place, every texel by exp2(-3 x distance misfit): its own texel wins where there is one.
-  Backup src/NewLook_v170b.hlsl.bak. Installed.
 
 ## 1.72 (2026-10-24): the player's car in puddles as a plane; puddle rims; a denser storm; TODO refreshed
 - User: the box made a dark cube in the puddle: RayCars is now the player's car only (RN4.w), a flat 1.8 x 4.4 m
@@ -1938,7 +4912,6 @@ Waiting for the user's screenshots of the current glitches.
 - CarRainDrops (200, 0.7, REFLECTIONS; P27.w): on the player's car, with the wet-ground amount, out in the open: round
   beads on its tops (1.6 cm cells on its body), runs on its sides (0.9 x 7 cm cells sliding down with the frame count);
   each a small dome: its own sun glint (GGX, rough 0.03), the paint under it 15 % darker.
-- Backups src/NewLook_v172.hlsl.bak, newlook_v172.cpp.bak, menu_v172.inc.bak. All 28 shaders compile.
 
 ## 1.73b (2026-10-24, HLSL): car rain drops that look like water
 - User (a reference shot: dense beads, each with a bright sky rim): ours were only dark spots (the glint came from the
@@ -1961,7 +4934,6 @@ Waiting for the user's screenshots of the current glitches.
   rim, sun pin-point, darker middle; trails make the paint wetter. No procedural runs any more (the fence).
 - Harness crtest (no game): standing 10 s: 6134 drops, side runs; 25 m/s: top drops blown back (mean -1.45 m/s), top /
   sides cleared in 3 s; standing again: back to ~5900. All 28 NewLook.hlsl shaders compile.
-- Backups src/NewLook_v173b.hlsl.bak, newlook_v173.cpp.bak, NewLook_v173.asi.bak.
 
 ## 1.75 (2026-10-24): car rain drops: water caps that mirror the sky, teardrops with life cycles, denser runs
 - User: the drops did not look real, stuck on vertical sides, little motion or volume. How games do it (Lagarde's
@@ -1974,7 +4946,6 @@ Waiting for the user's screenshots of the current glitches.
   (lands, grows ~10 s, stays, goes; real time: LightCB P29.x).
 - Simulation: 16384 drops, spawned on the body's own extent (the car's place is its floor: y 0 .. 1.45, z +-2.4, x +-1)
   by area; runs from 1.4 mm on vertical sides; runlets up to 2.5 cm. crtest: 12148 on the body standing, ~25-50 running.
-- Backups src/carrain_v174.inc.bak, NewLook_v174.hlsl.bak, newlook_v174.cpp.bak. All shaders compile.
 
 ## 1.76 (2026-10-24): car rain drops readable from afar, a debug view; the under-car area rounded and soft
 - User: drops invisible from a distance (want shadows or so), a debug view, the dark rectangle under the car in the
@@ -1986,7 +4957,6 @@ Waiting for the user's screenshots of the current glitches.
 - View 37 (U list, surfaces): "car rain": red simulated drops held, green running, blue fine beads, yellow wet trails.
 - UnderPlayer and RayCars: a rounded rectangle (corners 0.5 / 0.55 m, half 0.9 x 2.2 m) with soft edges (RayCars
   returns its cover w); the puddle's darkening lerps by it.
-- Backups src/NewLook_v175.hlsl.bak, newlook_v175.cpp.bak, menu_v175.inc.bak. All shaders compile.
 
 ## 1.77 (2026-10-24): the player's car followed by place (it was lost now and then); drops on the body only
 - User: now and then the car lost its drops, its shadows and the rest (and showed dark seams: the car's own treatment
@@ -1995,7 +4965,6 @@ Waiting for the user's screenshots of the current glitches.
   per frame) and RainBind picks the player's: the nearest to where it was (within 8 m), or, lost for 60 frames, the
   nearest to the camera. A log line every 900 frames (candidates a frame, the pick's distance, rejects).
 - Drops only inside the body's extent (|x| < 1.05, |z| < 2.45, 0.05 < y < 1.5 m); OnPlayer's box is wider.
-- Backups src/rain_v176.inc.bak, NewLook_v176.hlsl.bak, newlook_v176.cpp.bak, menu_v176.inc.bak.
 
 ## 1.78 (2026-10-24): the player's car by its own part's mesh, its matrix of the same frame on the GPU
 - User: 1.77 worse: the car hardly found; when found, the drops slid as if fixed to the road. Causes: (1) the car's
@@ -2007,7 +4976,6 @@ Waiting for the user's screenshots of the current glitches.
   Every frame the draw with that key has its matrix copied on the GPU (DEFAULT buffer, t77; LightCB P29.y = there): the
   drops, UnderPlayer and RayCars take that pose (PlayerPose), so they ride with the car exactly. The drops' gate is the
   body's extent by that pose (InPlayerBody). The log line now says whether the GPU matrix was there.
-- Backups src/*_v177.*.bak, NewLook_v177.asi.bak.
 
 ## 1.79 (2026-10-24, HLSL): rain beads as lenses in the sun (DriveClub-like)
 - User: the drops ride with the car now (1.78 works); asked for DriveClub-like drops: the shadow not right.
@@ -2017,7 +4985,6 @@ Waiting for the user's screenshots of the current glitches.
 - The bead itself: its mirror at the true Fresnel (a bright arc only where its rim faces the sky; the rims had gone
   bright all round), the sun's glint; the paint through it a touch darker, its rim dark (0.1 .. 0.7), the sun thinned
   at its rim.
-- Backup src/NewLook_v178.hlsl.bak. Installed (Shift+P).
 
 ## 1.80 (2026-10-24): the car's rain drops by their physics: the car's shape, real merging, running, rain by flux
 - User (1.79): the shadow better, but the drops flat, on the sides too, not merging or running as in rain, too many;
@@ -2052,7 +5019,6 @@ Waiting for the user's screenshots of the current glitches.
 - MSVC: the HLSL raw string over 16 KB (C2026): split into three.
 - Not verified in the game yet: the bake (the log line "the car's shape baked"; view 37's green / red), that the
   main view's car shaders take our view matrix as the shadow ones do.
-- Backups src/*_v179.*.bak (+ rain, sunshadow), src/carrain_v180a.inc.bak, NewLook_v180a.hlsl.bak;
   NewLook_v178.asi.bak, NewLook_v179_installed.hlsl.bak. Installed.
 
 ## 1.81 (2026-10-24): the player's car kept; drops on the glass, not in the cabin; the drops' controls
@@ -2076,7 +5042,6 @@ Waiting for the user's screenshots of the current glitches.
   the density cap), CarRainSlide (the paint's hold / x), CarRainSpeed (the running drag / x), CarRainTrail (the track's
   life, 3 s; was 10), CarRainSize (spawn size, growth cap, chunks x), CarRainWind (the air's drag x), CarRainDry (x).
 - crtest as 1.80 (defaults); a tick 0.25 ms. All shaders compile (lampperf).
-- Backups src/*_v180.*.bak, NewLook_v180.asi.bak, NewLook_v180_installed.hlsl.bak. Installed.
 
 ## 1.81b (2026-10-24): the player's car read back through a 16-copy ring; the drops drawn over its glass
 - User (1.81): the car still lost now and then (the drops froze: 1.81's pause; the car's look glitched: dark seams,
@@ -2109,7 +5074,6 @@ Waiting for the user's screenshots of the current glitches.
 - The log ("car rain: ...", every 1800 frames) now has the CPU most in a frame of the glass passes, the tick and the
   read-back, and the frames over 40 ms (the longest): to tell whether a drop in FPS is ours.
 - Note: the Python edits (newline='') turned the edited sources' CRLF into LF (no other change).
-- Backups src/*_v181b.*.bak, NewLook_v181b.asi.bak, NewLook_v181b_installed.hlsl.bak. Installed.
 
 ## 1.81d (2026-10-24): the hitch finder; the drops' shaders compiled on a worker
 - User (1.81c): no flicker now; the drops in FPS when turning the camera happen with our effects off too; asked to
@@ -2142,7 +5106,6 @@ Waiting for the user's screenshots of the current glitches.
 - wxtest (sped-up time): rain 0.6 by hand: wet 0.88 at 2 min, puddles 0.55 at 4 min; no rain: dry at ~9 min, puddles
   gone at ~11; by itself 40 h: clear 13 / fair 17 / cloudy 18 / overcast 13 / drizzle 13 / rain 14 / heavy 12 % (before
   the shares' last trim), raining ~35-39 % of the time; off: every value back as set by hand.
-- Backups src/*_v181d.*.bak, NewLook_v181d.asi.bak, NFSLight_ini_before_182.bak (the ini not changed by us). Installed.
 
 ## 1.82b / 1.83 (2026-10-24): the hitch finder's findings; rain falling, splashes, ripples, the wind
 - The hitch finder's log (1.82, a session of ~10 min): (1) every 30 s exactly a ~90 ms frame: "ours round the draws
@@ -2170,7 +5133,6 @@ Waiting for the user's screenshots of the current glitches.
 - raintest (1280x720, a street): streaks 0.04-0.05 ms, splashes 0.01 ms of GPU; images checked (rain at 1 / 0.4,
   camera 0 / 15 / 25 m/s, wind 3 / 8 m/s): slanted streaks, droplet splashes; 1 px streaks came out dotted: 2 px.
 - Not yet: the wind in the trees' leaves (next: find the trees' draws, a vertex-displacement stage after their VS).
-- Backups src/*_v182.*.bak, NewLook_v182.asi.bak, NewLook_v182_installed.hlsl.bak. Installed.
 
 ## 1.84 (2026-10-24): the player's car from its draws' constants; the dark patch's switch; splashes on the ground; rain speed; rain on the lens
 - User (1.83): the car still lost now and then, rarely; then the rectangle round it shows (the dark patch under it in
@@ -2200,7 +5162,6 @@ Waiting for the user's screenshots of the current glitches.
 - raintest: splashes still on the ground with the depth test; the lens: standing 30 s ~50 drops (held), 20 m/s for 3 s
   ~118 (13 running, blown out); 1 px dots at first (sizes x3). "small" is a macro in the Windows headers (renamed).
 - Built while the game ran (its timings then meaningless): installed by a wait-and-copy when it closes (pending184/).
-  Backups src/*_v183.*.bak, NewLook_v183.asi.bak, NewLook_v183_installed.hlsl.bak.
 
 ## 1.85 (2026-10-24): splashes found on the ground; the lens drops lighter, growing, running, fewer in the middle
 - User (1.84): the car not lost any more (driven with the debug view: fine). No splashes on the ground. The lens drops
@@ -2213,7 +5174,6 @@ Waiting for the user's screenshots of the current glitches.
   inside; the drops grow in the rain (by the flux into the lens), hold radius 0.009 (from 0.016): they run; a running
   one wanders a little; the air past a moving camera pushes them out to the sides and down (1.84 outwards every way:
   up above the middle); spawns in the middle 15 % as many (rising to all from 0.25 .. 0.75 of the way out).
-- Backups src/*_v184.*.bak, NewLook_v184.asi.bak, NewLook_v184_installed.hlsl.bak. Installed.
 
 ## 1.86 (2026-10-24): the camera record's direction (rain in front, splashes, the lens); a lens switch; the wind's research tool
 - User (1.85): no splashes; the lens drops all crawl up, an odd shape; asked for a switch for them, a small fix, and to
@@ -2236,7 +5196,6 @@ Waiting for the user's screenshots of the current glitches.
   or what differs); and "wind census N: ..." the frame's G-buffer cut-out draws grouped by (VS, PS) with counts.
   gstest (offline): plain, packed (TEXCOORD0.xy + TEXCOORD1.zw in one register, TEXCOORD2.xyz + TEXCOORD3.w) and
   position-last signatures: all compile and match.
-- Backups src/*_v185.*.bak, NewLook_v185.asi.bak, NewLook_v185_installed.hlsl.bak. Installed.
 
 ## 1.86b (2026-10-24): the wind in the leaves, preparation step 1: the leaves' draws known
 - Shift+X x3 (user): the leaves = a cut-out PS "DiffuseTextureSampler | diffuseTintCol" with a VS of 3 outputs
@@ -2256,7 +5215,6 @@ Waiting for the user's screenshots of the current glitches.
 - The log: "wind: the leaves: N VS, M draws a frame, K with our GS"; "wind: the leaves' GS made for VS ...".
 - windtest (offline): a VS laid out as the game's leaves' (VP in cb0 at 16, world in cb1 at 0, 3 outputs): the GS made.
 - Not yet: the leaves' shadows (their shadow-pass draws) do not sway; the menu's double refresh (user) to look at.
-- Backups src/*_v186b.*.bak, NewLook_v186b.asi.bak. Installed.
 
 ## 1.88 (2026-10-25): the rain and the car's drops easier to see; rain lit in the headlights
 - User (1.87): the leaves move, fine (their shadows: not now). The rain hard to see at times, the car's drops only up
@@ -2267,7 +5225,6 @@ Waiting for the user's screenshots of the current glitches.
 - Headlights: in VS_Rain two spots at the player's car's nose (car-local +-0.7, 0.7, 2.2 m along +z, a little down,
   ~25 deg, ~45 m, 1 / (1 + d^2 / 120)) from its pose (t77, now bound to the vertex stage too); the PS adds warm light x
   RainHeadlights (235) x 6 / (1 + 30 x the sky's luminance): bright at night, faint by day. LightCB P31.y, P33.x / .w.
-- Backups src/*_v187.*.bak, NewLook_v187.asi.bak, NewLook_v187_installed.hlsl.bak. Installed.
 
 ## 1.88b (2026-10-25): the rain in the headlights from the game's own lights; the cost checked
 - User (1.88): the lit drops pure white, not like drops caught in a beam, and lit with the headlights off too.
@@ -2285,7 +5242,6 @@ Waiting for the user's screenshots of the current glitches.
   Game log (1.88): car rain CPU tick 0.17-0.28 ms, glass 0.04-0.11, read-back 0.04-0.26; frames GPU-bound (GPU
   frame 15.8-19.9 ms of 16.7-20.5); mod GPU 7.4-8.7 ms mostly the older passes (half-res 2.2-2.6, sun 2.0, snap
   1.4-2.0, reflections 1.2-1.6); our CPU round the game's draws 4.5-6.3 ms a frame (sun shadows 1.2, world editor 1.5).
-- Backups src/*_v188.*.bak, NewLook_v188.asi.bak, NewLook_v188_installed.hlsl.bak. Installed.
 
 ## 1.89 (2026-10-25): less sun through a thick cloud deck; the weather's kinds (presets), its walk, the change's time
 - User (1.88b, storm by hand): the sun shines through the overcast too strongly (a bright patch round it on the
@@ -2307,7 +5263,6 @@ Waiting for the user's screenshots of the current glitches.
   overcast 9, fog 2 (mostly morning), drizzle 5, rain 8, downpour 2, storm 1, after 4 %; raining 16 % of the time.
   Storm picked from clear: clouds 0.56 / 0.90 / 1.00 at 30 / 90 / 210 s, rain 0.81 at 90 s, wind 1.8 -> 6.6 m/s,
   gusts 0.28 -> 0.80, drops x1.25; weather off: the hand-set values back. The sky's 4 shaders compile (wxtest).
-- Backups src/*_v188b.*.bak, NewLook_v188b.asi.bak, NewLook_v188b_installed.hlsl.bak, NFSLight_ini_before_189.bak.
   The game was running: installed by a wait-and-copy when it closes (NewLook_v189_pending.*).
 
 ## 1.90 (2026-10-25): the rectangle round the car; the player's car picked by its mesh and its place in the view
@@ -2329,7 +5284,6 @@ Waiting for the user's screenshots of the current glitches.
 - picktest (new): the player's car followed, a rival 2.5 m beside with 12 parts, rubbing at 1.2 m, a teleport, a new
   car at a jack spot with a parked car nearer the camera, a wrong pick while the camera was elsewhere: all car 0 (the
   last replaced after 20 frames); 1.89's rule took the rival from the first case on.
-- Backups src/*_v189.*.bak, NewLook_v189.asi.bak, NewLook_v189_installed.hlsl.bak, NFSLight_ini_before_190.bak.
   The game was running: installed by a wait-and-copy when it closes.
 
 ## 1.91 (2026-10-25): the pick held on a car part (the rectangle all the time); the glow round the sun in a storm
@@ -2348,7 +5302,6 @@ Waiting for the user's screenshots of the current glitches.
 - picktest: rubbing now 1.95 m (1.2 m overlapped the cars; a first try by "the most draws within 2 m" took the rival
   there); new case: the pick stuck on the car's door (1 draw): car 0 again within 5 frames; all cases car 0.
   PS_Air / PS_Sun compile (fxc ps_4_0 with the clouds' common code).
-- Backups src/*_v190.*.bak, NewLook_v190.asi.bak, NewLook_v190_installed.hlsl.bak, NFSLight_ini_before_191.bak.
   The game was running: installed by a wait-and-copy when it closes.
 
 ## 1.92 (2026-10-25): no lamps found on screen, no adding lamps by key; the game's sun glare under our clouds
@@ -2367,7 +5320,6 @@ Waiting for the user's screenshots of the current glitches.
   (our clouds' shadow map at the camera towards the sun, read in the VS, bilinear)^2 x lerp(1, SkyOvercastSun^2,
   deck) (FlareCB 96 bytes: FL4 the map's origin / texel, FL5.x the deck's factor; t50 bound to the VS and restored).
   The glare VSs compile (fxc vs_4_0). If a glow stays: the game's corona on its fog shaders (SunCoronaDirection) next.
-- Backups src/*_v191.*.bak, NewLook_v191.asi.bak, NewLook_v191_installed.hlsl.bak, NFSLight_ini_before_192.bak.
   Installed (the game closed).
 
 ## 1.93 (2026-10-25): the game's sun corona (its air scattering) under our clouds
@@ -2383,7 +5335,6 @@ Waiting for the user's screenshots of the current glitches.
   camera towards the sun)^2 x lerp(1, SkyOvercastSun^2, deck), f >= 0.02: the peak (1 / 0.15^2 = 44x the side)
   flattens into the even haze (f 0: 0.0033 everywhere); the VS's x / w unchanged. The map's texel read back (sky.inc
   CsSunHere: 1x1 R16F staging ring of 3, DO_NOT_WAIT, smoothed 0.15 a frame; the sky off or no cloud shadows: 1).
-- Backups src/*_v192.*.bak, NewLook_v192.asi.bak, NewLook_v192_installed.hlsl.bak, NFSLight_ini_before_193.bak.
   Installed (the game closed).
 
 ## 1.94 (2026-10-25): the game's own reflections in our sky's colour; the reflected sky from the probe, not old views
@@ -2418,12 +5369,11 @@ Waiting for the user's screenshots of the current glitches.
   (sunrise), once in 20 s ("sun path: the game's moon while ours is up (..): our clock to ..").
 - suntest: new case (the night, our phase put at noon): our moon within 1 s; its 6 old checks (from 1.30) fail on
   1.94 as well: the harness is out of date (its moon fixed at azimuth 120, not on a line), to redo.
-- Backups src/*_v194.*.bak; the game was running: installed by a wait-and-copy (NewLook_v195_pending.*).
 
 ## 1.96 (2026-10-25): the menu for players (simple / advanced, sections on / off, quality); the quick bench (B); AMD
 - User (Zelef): the menu easier for players (simple settings and an advanced view with every one), each section
   switched off whole, quality presets, the items regrouped by meaning; extra checks that cost out of the code; a
-  bench players can read (2-3 min, every effect, day and night). Nexus (a Nexus player (AMD)): RX 9060 XT at 1080p, 120 FPS
+  bench players can read (2-3 min, every effect, day and night). Nexus (Timsterguy): RX 9060 XT at 1080p, 120 FPS
   (capped) without the mod, ~15 with it, the game's AA off. Zelef's RTX 3080: slow only with the game's AA on.
 - New sections.inc: 14 sections (sun & moon, sky, weather, shadows, AO & bounce, air, reflections, wet roads,
   materials, street lamps, car lights, rain effects, wind, colour), each a switch (params 242-255, Sec*) with a
@@ -2755,7 +5705,6 @@ Waiting for the user's screenshots of the current glitches.
   the mask shader ready (the signature matched).
 
 ## 1.97b: view 38 in the U list (surfaces), the grass log line every 20 s (also with no grass seen)
-- Backups src/*_v197a.*.bak, NewLook_v197a.asi.bak. Game running: NewLook_v197b_pending.asi (the hlsl unchanged).
 - In game (user): view 38 showed nothing; log: 25577 terrain draws, 0 with grass. Two Shift+X picks on a lawn: its
   shader is d89be45b33ada3f2 (the same terrain shader without the puddle / planar reflection / ambient-spec parts:
   TEXCOORD0..6 only, Tonemap at t10), mask d915b7a25b36abc8, Tiling1..3 all a2b6bb46a43d55e5.
@@ -3180,7 +6129,6 @@ Waiting for the user's screenshots of the current glitches.
   (CarAfterDraw), rain, grade; the game's draws a frame; our sky shader's binds, its draws, the cloud passes a frame and
   the cloud targets remade. For the traffic: the same lines with it on and off.
 - SkyTest 6 (and a profile item): our sky shader on the frame's first sky bind only (the other binds get the game's).
-- Backups *_v198f (+ hitch_v198f.inc.bak, sky_v198f.inc.bak, NewLook_v198f_installed.hlsl.bak).
 - fxc: all 37 entries clean (PS_Sun 10141 asm lines, ps_5_0; 9902 at 1.98e). Builds. Installed 15:17 (the game closed).
 - User's profile (1.98g, 15:23, the same street): night ~8.3 ms (as set minus the game alone; 1.98e ~9.9), day ~6.2.
   Relief at night 0.46 (1.18 at 1.98f; its sky part 0.12 from 1.26). "Ours on the first sky draw only" (SkyTest 6):
@@ -3209,7 +6157,6 @@ Waiting for the user's screenshots of the current glitches.
   (with its size; our sky off too), the game's sun-shadow pass start / end, its lighting (the sun draw), its final
   picture, our late pass; the frames alike summed, logged after the "cpu," line every 10 s ("frame map: ... | to view
   WxH ms, draws | ..."). For the traffic: which part of the game's own frame grows.
-- Backups *_v198g (+ sections_v198g.inc.bak); the hlsl unchanged.
 - Installed 15:53 (the game closed).
 - User's profile (1.98h, 16:18): day as set 12.32 ms, the game alone 5.12 (NewLook 7.20); night 14.79 / 5.93 (8.86).
   The SkyViews items ~0: no view was "other" (below). "Sky: the game's sky shader" still +0.84 day / +0.61 night in the
@@ -3232,7 +6179,6 @@ Waiting for the user's screenshots of the current glitches.
 - sky.inc SkyBeforeDraw: the main view is the first a frame of the screen's width (as MainTarget: not 8 px narrower
   than the back buffer), not of g_rtW x g_rtH. The views' log line: each view "main" / "other", the screen's size, the
   fallback flagged.
-- Backups *_v198h.
 - Installed 16:32 (the game closed).
 - User (1.98i): the clouds shake, the buildings' edges smear up into them, the rims round things before them grew
   (the main view's cloud history, first used in 1.98i, is broken).
@@ -3249,7 +6195,6 @@ Waiting for the user's screenshots of the current glitches.
   the world editor; the CPU's staging capture every other frame (its tracking goes by time).
 - sky.inc: cs->hist = false for the main view too (as before 1.98h); the sets per view kept (no targets made anew).
 - SkyViews default 1 (ours without our clouds in the game's reflections); profile item "with our clouds" (alt 2).
-- Backups *_v198i (+ carlights_v198i.inc.bak). Staged as NewLook_v198j_pending.asi (the game running), copied on close.
 - Installed 17:29 (after the game closed).
 - User (1.98j): the clouds no longer shake, no smears, puddles fine; traffic no longer costs by day; at night 56 / 64
   FPS with / without traffic. Also: the car paint reflects the game's clear-day clouds in a storm; the far mountain
@@ -3295,7 +6240,6 @@ Waiting for the user's screenshots of the current glitches.
   KeyLightColour x our clouds at the camera (g_csSunHere) x the deck's (SkyDeckSunK), the way SkyReflBefore swaps
   its buffer. Logged every 900 frames: "game's glass (skyrefl.inc): N shaders, draws, its sun x k".
 - Open: the light when the sky is out of view: the game's eye adaptation? (asked the user).
-- Backups *_v198l (+ skyrefl_v198l.inc.bak). Staged as NewLook_v198m_pending.asi (the game was running).
 - Installed 18:09 (after the game closed; cmp checked).
 - User (1.98m): the scene brightens over a couple of seconds when the sky is out of view, shadows seem visible; the cars
   still reflect the game's sunny sky (paint and glass), the glint is still there, the car looks lit by a sunny day.
@@ -3311,7 +6255,6 @@ Waiting for the user's screenshots of the current glitches.
   cube ... WxH, mips, format, bind, usage: our sky probe instead / kept".
 - NewLook.hlsl PS_Sun: Fc (our sun) x lerp(1, SK12.x, CloudDeck()), the same rule as the sky's glow ("the sun through
   a thick cloud deck", P236): with 0 no direct sun in a storm.
-- Backups *_v198m (+ NewLook_v198m_installed.hlsl.bak).
 - Installed 18:17.
 - User (1.98n): the cars still reflect the game's; log: "game's car reflections: cube 512x512, 10 mips, format 9, bind 28
   (render target): kept". The cars' cube map is the game's own 512^2 view around the car (6 faces a frame, each a
@@ -3324,7 +6267,6 @@ Waiting for the user's screenshots of the current glitches.
   the deck), off the main view only (MainTarget: there our sun pass).
 - KlVfxSkip: the game's effects (gVfxConstants + TonemapSampler) are not drawn off the main view while that factor is
   under 0.3 (the sun hidden): the sun sprite in the car's cube map glinted in the glass.
-- Backups *_v198n.
 - Installed 18:23.
 - User (1.98o): the sun glint is gone; the cars' reflections still look the game's.
 - The paint (28 CrumpleTextureSampler shaders): its clear coat reflects cubeReflectionSampler (the game's 512^2 view
@@ -3335,7 +6277,6 @@ Waiting for the user's screenshots of the current glitches.
 - skyrefl.inc CrDump: at the first car draw after Shift+U, the cube bound at cubeReflectionSampler (mip 0 of its 6
   faces, half floats) saved as NewLook_capture\carcube_0..5.png (v / (1 + v), gamma 2.2), the mean in the log ("car
   cube: face N saved"). To see what the cars reflect before changing it further.
-- Backups *_v198o. Staged as NewLook_v198p_pending.asi (the game was running).
 - Installed 18:29 (after the game closed; cmp checked).
 - User (1.98p): the cube's 6 faces (NewLook_capture\carcube_*.png): our storm sky (the probe) and a dull grey city:
   our clouds are in the cars now ("all good"). Left: the car looks matte in a storm (its reflection darker than the
@@ -3350,7 +6291,6 @@ Waiting for the user's screenshots of the current glitches.
   (day / night still follow over ~20 s). Default 0.3.
 - Param 268 "Eye adaptation (1 = the game's)" in COLOUR after the exposure; kNewParams (red dot).
 - Not verified: whether the game's own adaptation reads this texture back (then ours feeds it).
-- Backups *_v198p (+ sections_v198p.inc.bak). Staged as NewLook_v198q_pending.asi (the game was running).
 - Installed 18:42 (after the game closed; cmp checked).
 - User (1.98q): the car still looks matte in a storm (no gloss on its curves); with SkyViews 2 at 80 % cloud resolution a
   seam in the reflected clouds (seen in carcube too) and they are very noisy; EyeAdapt changed nothing; the user thinks
@@ -3364,7 +6304,6 @@ Waiting for the user's screenshots of the current glitches.
   deck): it was the sun's sky light (lumS) whatever the cover.
 - sky.inc SkyBeforeDraw: the other views' cloud picture at half size at most, and the march / resolve viewports the
   picture's whole size (cw, ch): 512 x 80 % = 409.6 left its last column unwritten (the seam).
-- Backups *_v198q (+ NewLook_v198q_installed.hlsl.bak). Staged as NewLook_v198r_pending.asi / .hlsl (the game was running).
 - Installed 18:57 (after the game closed; asi and hlsl cmp checked).
 
 ## 1.98s: the deck reaches the horizon in a storm; the sky's gradient grey under it; EyeAdapt's unused channels
@@ -3379,7 +6318,6 @@ Waiting for the user's screenshots of the current glitches.
 - sky.inc Setup: s.grad desaturated by CloudDeck x 0.85 (the sky and the clouds' sky light). main(): the grey of heavy
   cover max(ov x 0.8, CloudDeck()).
 - ExpoAdapt: channels the game leaves 0 (rgb; it uses .w) written as 0 (1.98r wrote 1 there).
-- Backups *_v198r (sky, newlook, menu, bench) + NewLook_v198r.asi.bak. NewLook.hlsl unchanged. fxc: main / clouds /
   resolve / shadowmap with and without SKY_SEC. Staged as NewLook_v198s_pending.asi (the game was running).
 - Installed 19:15 (after the game closed; asi cmp checked).
 
@@ -3398,7 +6336,6 @@ Waiting for the user's screenshots of the current glitches.
 - NewLook.hlsl PS_Sun: the game's non-sun light (ambient) grey under the deck by day (x 0.85; not at night: lamps);
   shadowAmt (the fill darker / bluer in the sun's shadows) x Fc / F: none where our clouds take the sun (the sun's
   shadow pattern stayed in the fill in a storm). AirLight under the deck x lerp(1, 0.35 - 0.15 rain) (was 0.55 - 0.2).
-- Backups *_v198s (sky, newlook, menu, bench, skyrefl, NewLook.hlsl) + NewLook_v198s.asi.bak +
   NewLook_v198s_installed.hlsl.bak. fxc: sky main / clouds / resolve / shadowmap +- SKY_SEC; PS_Sun / PS_Air / PS_Half (9 ok).
 - Installed 19:38 (the game closed; asi and hlsl cmp checked).
 
@@ -3409,7 +6346,6 @@ Waiting for the user's screenshots of the current glitches.
 - skyrefl.inc GfBefore: one copy (ours) for all of them; each frame the one bound at the first fog draw copied to the
   read-back ring; any gradient of the same size and format gets ours (16 looked-at pointers cached, reset when full).
 - The user's second shot also had the minimap garbled (once?): watch for it.
-- Backups *_v198t (skyrefl, newlook, menu, bench) + NewLook_v198t.asi.bak. NewLook.hlsl unchanged.
 - Installed 19:44 (the game closed; asi cmp checked).
 
 ## 1.98v: overcast light: the game's sky light swapped for the deck's under a thick deck (+ SkyOvercastLight, 269)
@@ -3425,7 +6361,6 @@ Waiting for the user's screenshots of the current glitches.
   1.98t's greying of the ambient replaced by this.
 - newlook.cpp: param 269 SkyOvercastLight "Sky: light under a thick deck" 1 (0..2) -> P34.y; SKY & CLOUDS after 236;
   kNewParams + 269.
-- Backups *_v198u (NewLook.hlsl, newlook, sections, menu, bench) + NewLook_v198u.asi.bak + NewLook_v198u_installed.hlsl.bak.
   fxc PS_Sun / PS_Air / PS_Half 9 ok.
 - Installed 20:01 (the game closed; asi and hlsl cmp checked).
 
@@ -3438,7 +6373,6 @@ Waiting for the user's screenshots of the current glitches.
 - ExpoAdapt: w (all non-zero channels) x (1 + (SkyOvercastExpo - 1) x SkyDeck()); also with EyeAdapt 1 (then the
   game's value as read, 2 frames late). Log line: "... (the deck's x N)".
 - param 270 SkyOvercastExpo "Sky: brightness under a thick deck" 0.6 (0.2..1.5); SKY & CLOUDS after 269; kNewParams + 270.
-- Backups *_v198v (newlook, sections, menu, bench) + NewLook_v198v.asi.bak. NewLook.hlsl unchanged.
 - Installed 20:09 (the game closed; asi cmp checked).
 
 ## 1.98x: 1.98w's exposure out; the sun under a full cover gone whatever the rain clouds (SunDeck)
@@ -3451,7 +6385,6 @@ Waiting for the user's screenshots of the current glitches.
   (dkA), AirLight's greying and mie, the sky's sunK (glow, disc, the clouds' sun), its gradient greying, the far deck
   fill, the grey of heavy cover; CPU: SkyDeckSunK (glass, corona), SkyDeck (fog gradient), the flare cb's deck.
   CloudDeck (with the rain part) kept for the clouds' own density / scattering.
-- Backups *_v198w (sky, NewLook.hlsl, skyrefl, sunshadow, newlook, sections, menu, bench) + NewLook_v198w.asi.bak +
   NewLook_v198w_installed.hlsl.bak. fxc: sky 8/8, PS_Sun / PS_Air / PS_Half 9 ok.
 - Installed 20:21 (the game closed; asi and hlsl cmp checked).
 
@@ -3462,7 +6395,6 @@ Waiting for the user's screenshots of the current glitches.
   1.98v's overcast light) never reached it; only the debug view and the non-blend variant used it.
 - NewLook.hlsl PS_Sun: ambD (the change) kept and added to S: (add - sunOrig x K + ambD x K) x hazeT. (Never below 0:
   what is taken out is at most max(ambient, 0) <= dest.)
-- Backups *_v198x (NewLook.hlsl, newlook, menu, bench) + NewLook_v198x.asi.bak + NewLook_v198x_installed.hlsl.bak.
   fxc PS_Sun / PS_Air / PS_Half 9 ok.
 - Installed 20:30 (the game closed; asi and hlsl cmp checked).
 
@@ -3816,7 +6748,6 @@ Waiting for the user's screenshots of the current glitches.
   - The cause: its static state locked at "not copied" after any one frame where the sizes differed (a menu or a load), and it logged only the first time. g_grassDepthOutRes stayed the old pointer, which is why the sun-draw counter still said "the one the blades went into".
   - Fix: checked every call, logged on change, counted (copied / not) in the 20 s log. GrassSunDepth kept as a second guard.
   - Mode 15's red tint over the whole picture is bloom from the bright red / green written into the HDR picture.
-  - Backup grass_v198c23.inc.bak.
 
 - 1.98c grass see-through, round 6 (the likely root cause):
   - User: no change; in mode 15 the blade colour goes by HEIGHT, not distance: green at the feet, red up the blade. So the depth holds no blades at all, only the ground. At the foot a blade is within tolerance of the ground; up the blade the ground behind is farther.
@@ -3829,7 +6760,6 @@ Waiting for the user's screenshots of the current glitches.
   - Log: the G-buffer's DSV is format 45, flags 0 (already writable, so round 6's guess was wrong). The terrain's depth test is 4 (LESS_EQUAL); the blades' state writes depth (ALL) and stencil 144. The blades' depth copied into the depth read every frame (941-1041 / 0 per 20 s).
   - The earlier car-paint case (3707: a car drawn before a wall left its paint mask behind the wall) was the same kind of thing: a screen mask from an earlier draw, valid only where the depth still matches. Here every depth-matched test of ours (SoftGroundPx, PaintAt) and the game's lighting need the depth read to hold the blades.
   - GrassDepthProbe (mode 15, every 3 s, at the sun draw before our copy there): staging read-backs of the DSV, the depth read (t0), the mask and the mask before the blades. On the blades' pixels (mask y changed by them) and the bare lawn's, it counts DSV = mask y, read = mask y, read = DSV, and logs one failing blade pixel's values. No shader of ours is involved.
-  - Backup grass_v198c25.inc.bak.
 
 - 1.98c grass see-through, round 8: the probe settles it.
   - User log: on the blades' pixels (101 247), the G-buffer depth = theirs 101 247; the depth read = theirs only 10; read = G-buffer depth 0. On the bare lawn (797) all equal.
@@ -4547,3 +7477,1808 @@ User: when a pursuit starts (you pass a cop, he is triggered), time slows down s
 - The seasons' settings (307..324) are orange (kExpParams): experimental like the grass and WEATHER.
 - menu.inc taken back from the release copy (kNewParams had been emptied after packaging), rebuilt as 2.1.0;
   kNewParams emptied again afterwards for the next cycle.
+
+## 2.2.0-dev.1 + DroneCam 1.1.0-dev.1 (2026-11-04): the photo mode
+Asked for: a photo mode like the Realistic Plugin's shots (the car sharp, the road and walls streaked), with the values
+shown on screen. DroneCam's free camera (the ' key) is the photo camera:
+- DroneCam: Z / X zoom (FOV written at the camera's +0x80; the mouse slower when zoomed), Q / T roll, Backspace both
+  back; C follows the car (carried by the look-at point's step); G freezes time, , / . the game's speed 1 .. 1/50
+  ([[0x10EDAD0]+8]+0x1531C, written every update, 1 back when the camera ends or stops); the camera glides
+  (FreeCamSmooth, 0.25 s). The car's speed per game second kept while frozen (for the blur). DroneCam_GetPhoto exports it.
+  A watch thread: the camera's updates stop for 0.4 s with our speed written: the speed back to 1 (a menu); if a
+  freeze (0) itself stopped them, freezes write 1e-4 from then on (not known yet whether 0 stops the camera update).
+- NewLook (photo.inc, PS_PhotoBlur / PS_PhotoDof): right after the game's last post pass, before our grading:
+  the motion blur of a camera following the car (each world point's streak = its screen place with the camera moved by
+  the car's travel over the shutter, -/+ half; the player's car's box (t77 or the CPU copy) not blurred and not smeared
+  over the rest; the sky not streaked); depth of field by a real lens (the vertical FOV from the camera record ->
+  focal length on a 24 mm frame, f-number, focus = the car's middle or by hand), a 48-tap golden-angle gather.
+  The HUD hidden (draws after the last post pass skipped). A panel at the bottom middle: zoom, FOV (mm), roll, time,
+  following, DOF f/ and focus, shutter and the car's speed, the keys; V hides it.
+- Keys in NewLook while it is on: [ ] focus, \ on the car, - = aperture, 9 0 shutter, N DOF, M blur, V panel; NewLook's
+  Ctrl+T, Shift+T, Shift+X off meanwhile (T rolls, X zooms).
+- Settings 427..437 (green): DC_FreeCamSmooth, DC_FreeCamSpeed (a third DroneCam range P_DC3), PhotoDof, PhotoAperture,
+  PhotoFocus, PhotoBlur, PhotoShutter, PhotoStreak, PhotoHideHud, PhotoPanel, PhotoBlurMax; in the DRONE CAM group
+  under "photo mode".
+- Not yet verified in game (built, shaders compiled offline with fxc). Open: is the depth buffer still the scene's at
+  the last post pass; is the game's FOV vertical (the panel takes the FOV from our camera record).
+
+## 2.2.0-dev.2 + DroneCam 1.1.0-dev.2 (2026-11-04): the photo mode reworked after the first test
+- The panel, the hidden HUD, NewLook's photo keys did nothing: DroneCam_GetPhoto (stdcall) was not in version.def
+  (only the cdecl exports come out undecorated): added.
+- Time stops as soon as the free camera comes on (FreeCamPhoto=1).
+- Keys cut down (Z, W, - are the game's, C another mod's): ESDF move, R / Space up, A down (W freed), Shift faster,
+  the mouse wheel the speed (x1.2 a notch, saved as FreeCamSpeed; a WH_GETMESSAGE hook on the game window's thread,
+  the wheel taken from the game meanwhile), Ctrl+E / D zoom, Ctrl+S / F roll, G time. Everything else in a new menu
+  group PHOTO (under DRONE CAM): FreeCamPhoto (its switch), camera smooth (FreeCamGlide, off: plain as before, the
+  "stiff, physical" feel was the 0.25 s glide), glide time, speed, follows the car, game speed; depth of field, aperture,
+  focus, biggest blur; motion blur, shutter, longest streak; hide HUD, panel. NewLook's photo keys gone.
+- Bounce light noisy and in patches at its full strength (the user's shot: blotches on the car's paint): BounceRays
+  (438: 8 / 16 / 24 rays, 16 default, in the quality presets 8 8 16 24; P39.w & 16 / 32), and the 4x4 blur weighted by
+  the full-size G-buffer normal too (a panel no longer takes the light of the one next to it).
+
+## 2.2.0-dev.3 + DroneCam 1.1.0-dev.3 (2026-11-04): stopped time is not 0
+- The user's test: with time stopped the picture froze (our panel drawn, the game's HUD over a still frame). The camera
+  updates went on (no watch message), but at the game's speed 0 the game draws no new world picture (its last frame
+  composed again, no last post pass: our HUD skip and effects never ran). Stopped now = FreeCamFreeze (0.0005 by
+  default; 443 DC_FreeCamFreeze in PHOTO). The menu shows 4 decimals for steps under 0.001.
+
+## 2.2.0-dev.4 (2026-11-04): the frozen screen was our HUD skip
+- dev.3 did not help: the screen still showed old frames, the menu left trails. The cause: the photo mode's HUD skip
+  left out every draw after the game's last post pass, the frame's own (opaque) copy to the back buffer among them.
+  Now only blended draws are skipped there (the HUD's). The stopped time's 0.0005 kept (FreeCamFreeze; 0 may work too).
+
+## 2.2.0-dev.5 / DroneCam 1.1.0-dev.4 (2026-11-04)
+- Motion blur did nothing: time stops on entering the free camera, so the car speed was never measured (0). DroneCam now takes the speed from before entering (log: photo: car speed at entry).
+- Photo mode with time stopped: bounce history weight 0.985 (more frames averaged; less noise on a still picture).
+- Open: user reports noise with BounceRays 24 (AO vs bounce?) and pixelated shadows; asked to isolate by toggling.
+
+## 2.2.0-dev.6 (2026-11-04)
+- Photo blur: the car mask began 6 cm above the floor, so tyre bottoms (and the spray over them) were streaked with the road: a piece of the wheel missing. Wheel zones (|x|>0.5, 0.85<|z|<2.0) now count down to -8 cm; the road under the sills between them stays streaked.
+
+## 2.2.0-dev.7 (2026-11-04)
+- dev.6 wheel zones left sharp road patches round the wheels. Now: below 25 cm a surface facing up (normal from neighbouring depths, |n.up|>0.9) is road, not car; wheel zones still count down to -8 cm otherwise.
+
+## 2.2.0-dev.8 (2026-11-04)
+- Blocky flickering bounce light on the lower body of a moving white 918: HistPoint dropped the history for everything on the player car below 0.8 m that is not paint, and the paint mask misses this car. Now only in the wheel zones (|x|>0.45, 0.8<|z|<2.1). Affects GI, sun-shadow and SSR history alike.
+
+## 2.2.0-dev.9 (2026-11-04)
+- Snowfall: the 36 m box only followed the camera, so a free-camera / zoomed shot of a car far away had no flakes round the car. When the car (SK[0]) is over 14 m from the camera, every other flake slot is centred on the car instead (VS_Leaf).
+
+## 2.2.0-dev.10 (2026-11-04)
+- dev.8 reverted (history on the low body smeared GI, SSR and shadows into mush while driving: PlayerPrev uses a few-frames-old matrix).
+- PS_GIBlur on the player car (OnPlayer): no history at all; a 16x16 half-res average of this frame (distance + normal weighted) instead.
+
+## 2.2.0-dev.11 (2026-11-04)
+- Grain on the player car low body: AO x sky occlusion (PS_ABlur) had no history there (HistPoint) and only a 5x5 blur. On the player car (OnPlayer) now a 12x12 half-res average of this frame, distance + normal weighted, no history (as PS_GIBlur in dev.10).
+
+## 2.2.0-dev.12 (2026-11-04)
+- HalfChecker flicker on the player car: with no history there (dev.10/11) the half-samples-a-frame and the frame-shifted noise changed every frame. In PS_Half on the player car (static sCar): all samples each frame, IgnStill and an unshifted GI pattern.
+
+## 2.2.0-dev.13 (2026-11-04)
+- Map lamps: a spot cone and a shape. MapLamp + cone (half angle, deg; 0 all round), aimYaw / aimPitch (deg), width /
+  height (m: a rectangle facing the aim). Saved as 5 optional columns after the zone channel (lamps file header says so).
+  Lamp editor (view 24): props 5..9 (I/O pick, K/L change); a new cone points down; Ctrl+C / Ctrl+V copy them too.
+- Lamp buffer t33: 5 entries a lamp (was 4): + A (half width, half height). PS_LampFix and the CPU buffers / viewport
+  follow. LampNear(): the rectangle's point nearest the shaded point stands in for the lamp (LampShade loop, LampOne,
+  the screen shadow ray of the picked lamps). The air glow, tiles and editor dots still use the centre.
+- Not done: auto light from emissive objects (signs); baked light off (to research: are the lightmaps in a G-buffer
+  target of their own or in the game's ambient?).
+
+## 2.2.0-dev.14 (2026-11-04)
+- Lamp editor: MMB adds a lamp at the cross again (MapAddAtAim, removed in 1.92 with Shift+K; now the middle button only, view 24 only). Keys moved: post template Shift+I -> Shift+H (Shift+H elsewhere still saves), tie to object Shift+O -> Shift+N. Shift+I/O in view 24 now switch sections as elsewhere.
+
+## 2.2.0-dev.15 (2026-11-04)
+- Lamp editor: the selected lamp's cone and shape drawn. Cone: the circle where the light lands (3x the gizmo length
+  out), 4 lines to it, the axis; the orange square on the rim drags the angle (1..85 deg), the square in the centre
+  drags the aim. A shape without a cone: an arrow where it faces, its tip drags the aim. Rectangle: its frame, blue
+  squares on the side / top drag the width / height (both ways from the middle, 0.05..30 m).
+- LampCB + selD (aim, cone cos), selA (half w, half h, drawn length, on). Handles are drag ids 11..14 (hover 14 px).
+- Untested in game.
+
+## 2.2.0-dev.16 (2026-11-04)
+- Map lamps: their own glow in the air. MapLamp + glowSet, glow (x; 0 = none), glowR (m; 0 = the Lamps' light radius,
+  capped by it: the glow tiles are cut by that radius). Lamp editor props 10 / 11 ("glow in air", "glow radius"), K/L;
+  copied by Ctrl+C / Ctrl+V. Saved as 2 more columns after the shape (written with zero shape fields when only these set).
+- Upload: A.z = glow - 1 (0 = x1 for every lamp not from the map), A.w = glow radius; glow 0 sets X.z = 1 (left out of
+  the glow, as a group without it). LampGlow: radius min(A.w, P8.z), strength x max(1 + A.z, 0).
+- Untested in game.
+
+## 2.2.0-dev.17 (2026-11-05)
+- AMD player's log (2.1.0, RX 9060 XT, ReShade dxgi.dll): "paint mask: a 4096x4096 / 1920x1080 target" and "season: the
+  leaves' mask 4096x4096 / 1920x1080" 16305 times each: the game draws its G-buffer into a square 4096^2 view too every
+  frame (the sun pass skipped it since 1.98a, MainTarget() did not). The paint mask was remade twice a frame and the
+  screen-size one left uncleared (its clear was spent on the 4096 one): garbage in the reflections on the paint (sharp
+  dark-blue blotches on a blue car). Fix: MainTarget() also rejects views not of the screen's shape; a new paint mask is
+  cleared first. Likely also the cause of "snow only in races" (the season pass guarded by MainTarget could run in that
+  view first, g_snFrame then spent): unconfirmed, the log was autumn only.
+
+## 2.2.0-dev.18 (2026-11-05)
+- AMD player: blocky sky. His log: "sky: the game's views a frame: ... 4096x4096 main, 1920x1080 other": the square
+  4096^2 view came first and SkyBeforeDraw took it as the main view (only the width was checked); the screen then got
+  the other-view clouds (half size at most, no history, lowest quality): big blocks. isMain now also needs the screen's
+  shape (as MainTarget, dev.17). Left as they are: objtools.inc:213, worldedit.inc:1173 (editor tools, width only).
+
+## 2.2.0-dev.19 (2026-11-05)
+- Lamp shadow maps flickered: pieces of a lamp's light (cube faces) went dark and came back one by one, several times a
+  minute. Cause: 32 slots for 4300 map lamps; a slot taken over (or a face redrawn: lamp moved, reach changed, camera
+  much closer) was drawn into the face in place over several frames (100 casters a frame) while the shader read it:
+  another lamp's depth, or half a map. Fix: faces drawn into g_lsScratch (one 256^2 D32) and copied into the array when
+  finished; LsSlot.valid[f] per face (cleared on takeover, a move > 25 cm, another reach; kept on a redraw for the camera
+  coming closer or a tiny move); LsSlotOf returns slot + mask / 32, LampMapVis skips faces not in the mask (lit).
+
+## 2.2.0-dev.20 (2026-11-05)
+- dev.19 broke the lamp maps: with them on no lamp light anywhere (the user's screenshots). The faces read were the
+  array's, filled only by CopySubresourceRegion from the scratch face: evidently it did nothing (never cleared: 0 =
+  all shadowed); not found why (whole-subresource depth copy, same typeless format; our hook on the context's
+  CopySubresourceRegion is a suspect). Replaced: no copy. The array has 2 layers a face (320 slices, 84 MB); a face is
+  drawn into the layer not read (g_lsDrawLayer, cleared at its start) and LsSlot.front[f] flips when it is finished.
+  X.x = slot + (valid mask | front mask << 5) / 1024; LampMapVis reads slice (slot * 5 + face) * 2 + front.
+
+## 2.2.0-dev.21 (2026-11-05)
+- Lamp editor gizmo glowed (drawn into the HDR scene before the game's exposure and our bloom: at night x many).
+  PS_Editor's colour now x DbgScale() (1 / the game's exposure, t56 bound for it) x 0.7.
+- Tilt at -85 and below broke the rectangle and lost the turn: U = cross(up, dir) fell back to (1, 0, 0) at
+  |dir.y| >= 0.99 (pitch beyond ~82 deg). Now the CPU keeps the tilt within +-89.9 for dir (upload, editor axes) and
+  U comes from the turn (CPU: (cos yaw, 0, -sin yaw); HLSL: normalize(dir.z, 0, -dir.x), both places).
+
+## 2.2.0-dev.22 (2026-11-05) - lamp performance
+- Pass profile (5120x1440, night, STREET LAMPS alone, dev.21): lamps 3.5 ms of the frame: lamp pass 1.50, the strongest
+  lamp at full size in the sun pass 0.81, the snapshot 0.65 (for the lamp finder only), glow in the air 0.56, tiles 0.12;
+  screen-space shadows 0.43, shadow maps 0.44 (NewLook_profile.txt).
+- The lamp finder removed (`lamps = false`: PS_Emit and its read-back no longer run; the camera has CamReadBack since
+  dev.22f). The snapshot (g_hrt[4] / [6]) now only for the bounce, the reflections, the rain's drops and the smoke
+  (g_snapUsed: set where rainfall.inc / smoke.inc bind t80; kept made 8 frames after).
+- The glow in the air (and the headlight beams in it) in a pass of its own, PS_LampGlow, at half the lamp light's size
+  (g_lampGQ; PS_Lamps then gets P14.x = P15.x = 0); GlowAt reads its size from the texture (LampTexAtS); GlowSrv()
+  picks g_lampGQ when it was drawn this frame.
+- Lamp shadows by distance: the map's soft blocker search within 30 m only (2 taps further), the screen-space ray within
+  60 m (was 120).
+- Not done: the strongest lamp at full size cheaper (item 4), checkerboard + history for the lamp pass (item 5).
+- Untested in game.
+
+## Research (2026-11-06): the "E3 graphics" mod (nfsmods.xyz 7977) and the environment keyframes' layout
+- The mod replaces GLOBALEFFECTS.BNDL (116/214 effect resources, +10 materials, +6 textures), POSTFX.BNDL (bloom: 7
+  floats) and HAWAII/ENVIRONMENT.BNDL (all 25 timelines -> one 17-key day, 9 colour cubes, 24/27 sky textures).
+  Installed for viewing; originals in _backup_mod7977_originals (RESTORE_ORIGINALS.bat).
+- The schemas (type 0x14) carry the type names (Genesys.Gen.EnvironmentKeyframe{.Camera,.Clouds,.Fog,.HeatHaze,
+  .LightRig,.Mini_DOF,.Sky,.Vfx,.Weather}, EnvironmentTimeline{.TimelineKeyframe}, LayerFog, EnvironmentSettings{...});
+  field names only as hashes (not CRC32/FNV/djb/lookup2/3/murmur3 of the names tried; no field names in NFS13.exe).
+  Field entry = 0x1c bytes from schema +0x28: type hash, 0, name hash, size, offset, flags, 0 (count = byte 2 of
+  word 0; flags 0x0204000N = array of N; 0x01xx0001 = pointer to a sub-struct). A keyframe object: sub-struct offsets
+  at +0x20..+0x40 (Camera, Clouds, Fog, HeatHaze, LightRig, Mini_DOF, Sky, Vfx, Weather). A timeline: +0x10 the
+  entries' offset, +0x14 their count (u16); entry 0x1c: the keyframe as an import at +0xc, its hour at +0x18.
+- Tools: worldtools/env/gen.py (schema reader, decode), tod.py (timelines, value at an hour); table.txt = each field
+  at 0..21 h, the original's median over the timelines vs the mod.
+- Guesses from the values: LightRig#2 = the key light (sun / moon) colour (noon ~7.9/5.9/3.5); LightRig#1/#3/#4 fill /
+  ambient colours; Fog#0 the fog colour, Fog#6 its distance (orig ~1400 m by day, 20000 at night; mod 450..940);
+  Sky#0..#2 the sky's colours; Weather#1 the wet road (0.23 -> 0.8 at night in the mod).
+- User looked at it in game: "так себе", not wanted; originals restored (md5 checked). No E3 preset. The keyframe
+  layout and tools stay for our own time-of-day work.
+
+## 2.2.0-dev.23 (2026-11-06): the world editor's middle button picks a piece again
+- User: in Ctrl+J the middle button no longer selects one piece of an object (the lamp editor's MMB add works).
+- Log: every MMB pick ran its 8 tries "reading the object's pieces..." then "cannot be split", with no mesh failure
+  logged. Cause: the pieces table (g_weMesh, 512) never freed an entry (each holds its buffers); with 127 part edits
+  and the world's streaming bringing new buffers it filled up: WeMeshOf found no free slot in its 32 probes, so the
+  wanted model's mesh was never read.
+- worldedit.inc: 2048 entries; WeMesh.used (the last lookup's frame); with no free slot the oldest ready / failed
+  entry unused for 600+ frames in the probes is dropped (WeMeshDrop: buffers released, memory freed) and reused at
+  once (no hole in a probe chain; the per-frame job limit is checked first). Log lines: "an old mesh given up",
+  "no slot for a mesh's pieces".
+
+## Research (2026-11-06): turning the game's baked light off (not done, the plan)
+- Where it is: the G-buffer materials write o3 = sqrt(lightmap x albedo + vertex light + planar reflection + emissive)
+  x exposure (G3.rgb, "the additive"); our PS_Sun adds G3 squared. So it cannot be told apart in the sun pass alone.
+- The baked street lamps: the materials' constants LightmappedLights{Red,Green,Blue,Alpha}ChannelColour (+ the
+  texture LightmapLightsTextureSampler): channels of a lamp lightmap, coloured / switched by those constants.
+- Plan A (precise, lamps only): as skyrefl.inc does for SkyReflectionAverage*: at shader creation find the PSs with
+  LightmappedLights*ChannelColour by reflection (slot + offsets), at their draws swap the buffer for a copy with
+  those colours x a new param "BakedLamps" (0 = off; our lamps replace them). Reflections and windows kept.
+- Plan B (quick, coarse): texreplace a black LightmapLightsTextureSampler texture.
+- Plan C: the day's baked GI (the LightMap on uv2): a separate multiplier in the same swap, if a constant scales it;
+  otherwise its texture only.
+
+## 2.2.0-dev.24 (2026-11-06): the game's baked street lamps off (plan A)
+- New BakedLamps (444, lamps section, default 1 = the game's): skyrefl.inc's note now also finds, per PS, the cbuffer
+  holding LightmappedLights{Red,Green,Blue,Alpha}ChannelColour (offLm[4], -1 absent; entries made for shaders with
+  them even without SkyReflectionAverage*); SkyReflBefore swaps the buffer for a copy with those colours x BakedLamps
+  (with or without the sky tint; the copy's version keyed on both). Shaders with the lamps in another buffer than the
+  first matching one: counted (log "with them in another buffer: not done"). Log line every 900 frames: "baked lamps: N
+  shaders, M draws x k". Not checked in game.
+- dev.24 in game (user): BakedLamps 0..1 changed nothing seen. Log: 22 shaders, 17612 draws swapped at 0: the
+  channels' colours are not what lights the streets (or not alone).
+## 2.2.0-dev.25: the lamp lightmap texture black (BakedLamps < 0.5)
+- skyrefl.inc: for those shaders the texture named LightmapLights* (texLm) bound to a 1x1 black SRV at their draws,
+  put back in SkyReflAfter; every texture name with "ightmap" logged once ("baked lamps: a shader texture ..."), to
+  know what else bakes the light if this is not it. Not checked in game.
+- dev.25 in game (user): no change either. Log: 4504 draws with the LightmapLights texture black at 0.35, only one
+  such name (LightmapLightsTextureSampler, t6) among those 22 shaders. So the street lamps' light seen on roads / walls
+  is not drawn by these shaders' lamp lightmap. Next suspects: the materials' own LightMap (uv2: day GI + night light
+  together) and the per-instance / per-vertex baked light ("InstanceAdditiveAndAO" blocks in the units' instance
+  lists, o3's vertex light). Next step: log every PS texture / vertex input name with "ight" or "Additive" across all
+  shaders, pick a lit road pixel's draw (the texture picker) to see its shader and inputs. BakedLamps kept (harmless).
+
+## 2.2.0-dev.26 (2026-11-06): the lightmaps' global intensities
+- Offline scan of SHADERS1.BNDL (worldtools/env/shader_scan.py: every DXBC's RDEF / signatures): 680 PSs, 266 write
+  the 4-target G-buffer. Their light inputs: LightMapTextureSampler (90), AOMapTextureSampler (99),
+  LightmapLightsTextureSampler (22), IlluminanceTextureSampler (17); constants gGlobalCB.
+  DynamicLighting_GlobalLightMapIntensities (float4, 153 shaders), gMaterialCB.AdditiveIntensities (float2, 130; in
+  gObjectCB in 16), gMaterialCB.lightMapIntensity (50), LightmapColour (31), gObjectCB.InstanceAdditiveAndAO (11).
+- skyrefl.inc: SrSh.offGli; BakedLamps also scales that float4 (all 4) at those draws; its min / max over 900 frames
+  logged ("GlobalLightMapIntensities in N: min .. max .."), to tell which channel is the lamps (night vs day).
+  g_sr 512 (was 256). Not checked in game.
+- dev.26 in game (user, screenshots): at 0 all the baked light goes (windows too, the light on buildings from lamps
+  that are not there), the street lamps' own glow-dots stay. GlobalLightMapIntensities at night: 1 1 1 0, constant.
+## 2.2.0-dev.27: which channel
+- BakedLampsCh (445, 1..15, default 15): the bits of GlobalLightMapIntensities it dims (1 x, 2 y, 4 z, 8 w): to find
+  the channel of the lamp light on buildings vs the windows. Not checked in game.
+- dev.27 in game (user): channels 1..15: the baked light flips on / off with bit 1 only (y z w: nothing seen).
+## 2.2.0-dev.28: the lightmap's light without the windows
+- A window facade PS disassembled (SHADERS1; d3dcompiler D3DDisassemble): lightmap light = LightMap.rgb x GLI.x x
+  gMaterialCB.AdditiveIntensities.x (+ the AO map's), windows = spec.a^2 x AO.w x LitWindowColour x GLI.x x
+  AdditiveIntensities.y, all x albedo. So GLI.x dims both.
+- skyrefl.inc AiNote / AiBefore / AiAfter: the buffer with AdditiveIntensities (130 PSs, mostly gMaterialCB) swapped
+  at their draws for a copy with .x x BakedLamps (cache of 64 copies keyed on the buffer + its fill number + k);
+  skipped when that slot is already swapped by SkyReflBefore. BakedLampsCh (GLI bits) now 0 by default (a test).
+  Log every 900 frames: "baked light: AdditiveIntensities in N shaders, M draws x k". Not checked in game.
+- dev.28 in game (user): BakedLamps 0 with channels 0: no change seen (log: 146 shaders, ~1.8M draws a 900 frames
+  swapped); channels 1: the windows and part of the map's light go, the lamp light on the roads stays. The road PS
+  with IlluminanceTextureSampler (disassembled): light = AI.x x LightmapColour x GLI.x x Illuminance.y, so .x should
+  have done it: either the swap does not reach the picture, or the road pools come from elsewhere.
+  (Crashes reported at the car's start, 11:55 / 11:56: MW2012FpsUnlock's crash guard emulated 4.6M game faults
+  (first at 0x8AA08B / 0xED9AD7), then itself faulted at 0 -> the game died; dev.28's swap was inactive then. User:
+  skip for now.)
+## 2.2.0-dev.29: a test of the swap
+- BakedLampsCh 16 (+ GLI bits, range 0..31): AiBefore also scales AdditiveIntensities.y (the windows): if the windows
+  do not go at BakedLamps 0 + channels 16, the material swap does not reach the picture.
+- dev.29 in game (user, screenshots): BakedLamps 0 (AI.x): the billboards' light, the bridge's and some buildings'
+  uplights go; channels 16 (AI.y): all the windows go -> the swap works. The road lamp pools stay.
+## 2.2.0-dev.30: the roads' and terrain's lightmap
+- Offline: the G-buffer PSs without AdditiveIntensities that read LightMapTextureSampler are the roads (RoadDepth,
+  Line_*, ColourMap / DetailMap) and the terrain (Tiling1..3): x gMaterialCB.lightMapIntensity (float). AiNote takes
+  it when AdditiveIntensities is absent (AiSh.ai false: only [0] scaled, the test bit 16 not). Not checked in game.
+
+## 2.2.0-dev.31 (2026-11-07)
+- dev.30 result (user): BakedLamps 0 removes billboard/bridge/building uplights (AdditiveIntensities.x); windows kept; channel 16 (AI.y) kills windows only. Road lamp pools stay with every lightmap factor at 0 and NewLook lamps off.
+- dev.31: hypothesis — the road pools are the game's deferred point lights (LightKindOf == 1, deferred_lightPositions/Colours). GameLightSkip() skips those draws while BakedLamps < 0.5 (headlights = kind 2 untouched). Log line "the game's point lights skipped N" every 900 frames.
+- Build fix: g_glSkipped declared before #include "skyrefl.inc" (its log uses it).
+
+## 2.2.0-dev.32 (2026-11-07)
+- dev.31 result: "point lights skipped 0" — the road pools are not the batched deferred_lightPositions lights. User: knocking a lamp down removes its pool -> a per-object light.
+- Log showed gObjectCB layouts with deferred_lightColour + deferred_lightPosition (singular) and + deferred_lightDirection: per-object light volumes. dev.32: NameShader collects PSs reading deferred_lightPosition (not kind 1/2) into g_objLightPS; GameLightSkip skips them too at BakedLamps < 0.5.
+- Road shader (pick f0aaf6ee): o3 = albedo*v5 (vertex light) + albedo*LightMap*lightMapIntensity(8) + planar reflection. Test bit BakedLampsCh 32: planarReflection texture bound black in lightmapped shaders (range now 0..63).
+
+## 2.2.0-dev.33 (2026-11-07)
+- dev.32 result: no change in any mode; log: object-light PSs found 0 (deferred_lightPosition lives in a VS's gObjectCB, not a PS), reflections black 25-45k draws with no visible change -> pools are not the planar reflection.
+- New debug tool dbgskip.inc: DbgSkipPS (446) / DbgSkipVS (447) skip all draws of the N-th pixel / vertex shader (numbered in first-drawn order, immediate ctx, lists fill only while the tool is on). Menu line "DEBUG skip: ..." shows name and draws/frame; PS disassembly -> NewLook_textures\picked\dbg_ps_N.txt; for VS the log lists the PSs drawn with it. In the lamps section advanced list.
+
+## 2.2.0-dev.34 (2026-11-07)
+- dbgskip found the road pools: PS 195 (spot light volume: deferred_depth/normalBuffer + DiffuseSampler + SpecularSampler, light data from the VS, TEXCOORD3 = direction) and PS 194 (point: parks/walls). The rest of the user's map in TODO.md.
+- NameShader marks them by that signature (GameLampOf 2 spot / 1 point, logged "the game's lamps: a ... light shader"); new params GameRoadLamps (448), GameWallLamps (449) skip their draws in GameLightSkip.
+
+## 2.2.0-dev.35 (2026-11-07)
+- dev.34: road lamps OK; "park lamps" switch killed all lighting: the signature also caught the world's own deferred lighting PSs (they bind AdditiveSampler at t2, Diffuse/Specular later). Now a lamp needs DiffuseSampler bound before AdditiveSampler (lamps: depth t0, normal t1, Diffuse t2, Specular t3, Additive t4).
+
+## 2.2.0-dev.36 (2026-11-07)
+- dev.35 still caught the world's lighting (bind-point compare useless: GetResourceBindingDescByName finds the sampler entry of the same name). Now the PS's resource-name list must contain "normalBufferSam,DiffuseSampler," (lamps) — the world's lighting has "normalBufferSam,AdditiveSampler,".
+
+## 2.2.0-dev.37 (2026-11-07)
+- dev.36: park/wall lamps switch OK (user).
+- Y (mod off) now leaves the game's light as is: GameLightSkip, AiBefore and the lightmap part of SkyReflBefore check g_enabled.
+- dbgskip dumps now dbg_ps_N_<codehash>.txt (the N differ per run; dbg_ps_106 had been overwritten by a car-paint PS).
+- Next: the lamps' halo PS (to find again with DbgSkipPS) -> its own toggle; the road's remaining warm pools with all lamp settings 0: road PS = albedo*v5 (VS-made, TEXCOORD4) + albedo*LightMap*lightMapIntensity + reflection; LM already x0 -> v5 or another road shader: needs a Shift+X pick on a lit road spot.
+
+## 2.2.0-dev.38 (2026-11-07)
+- User's dbgskip finds: lamp beams = PS 28 (TonemapSampler,DiffuseSampler,|gVfxConstants; code FNV low32 f922023d), lamp halo = PS 214 (GenericSamplerA,TonemapSampler; b2dd1d22); VS 24 = all glows at once.
+- New toggles GameLampHalos (451), GameLampBeams (452): LampFxNote matches the PS code hash at creation; GameLightSkip skips them (Y off: not).
+- The road's remaining overall light: the Shift+X pick on it was OUR road POM shader (matpom.inc): o3 = col * v7.xyz (TEXCOORD5 from the game's road VS: light baked in the road) + reflection. New RoadBaked (450) x v7 via PomCB PM2.x (cbuffer 16 -> 32 bytes). Only while our road relief is on (else the game's own road PS).
+
+## 2.2.0-dev.39 (2026-11-07)
+- dev.38: halos, beams, road toggles OK (user). Markings and kerbs still lit: picks fa08e928 (road Line_*), c7e8a682 (Decal_*), c9e86a7c (MaterialDiffuse, kerb) — game PSs, light from a VS interpolant.
+- Offline (shscan/vsdis.py on SHADERS1): the road VSs read COLOR + gGlobalCB DynamicLighting_GlobalLightMapIntensities; e.g. VS 0x10000084d37a746: o8 (TEXCOORD5) = COLOR.rgb^2 x GLI.x x 0.318. So the road's baked light = vertex colour x GLI.x.
+- VsGliNote (HkCreateVS) notes every VS reading GLI; VgBefore swaps its gGlobalCB copy with GLI.x x RoadBaked (450) (PS-side GLI untouched: windows kept). matpom's PM2.x back to 1 (the VS does it; else k^2).
+
+## 2.2.0-dev.40 (2026-11-07)
+- dev.39: markings and kerbs go with RoadBaked (user: all good).
+- Our lamps' glow in the air (LampGlow, NewLook.hlsl): points keep the closed form; spots and shaped lamps (LD.w > 0 or LampA.xy) now integrate 12 jittered samples along the view ray inside the lamp's radius: source = LampNear (the rectangle's nearest point: halo follows the shape), cone factor with a softer edge (x1.6, +0.35 bias, squared) and a small all-round halo within 0.6 m of the mouth. Offline compile check: scratchpad hlslc.py on sky.inc kCloudCommon + NewLook.hlsl (PS_LampGlow, PS_Lamps OK).
+
+## 2.2.0-dev.41 (2026-11-07)
+- dev.40: the cone shows but dotted (user): the jitter at the glow's quarter size. Now 16 even steps, no jitter.
+- Per-object baked light (user's ask): WeEdit.dim (0..4, x (1 - dim/4)); world editor Ctrl+J: , / . dim / brighten the selected objects' baked light by 25% (undoable), saved as "baked k" in the world edits file; WeKeep (hidden | moved | dim) keeps such edits. WeBakedK() (g_weKey of the draw, model edits only, not parts / copies) multiplies AiBefore's factor (AdditiveIntensities.x: windows kept). WeBefore runs before BeforeDraw, so g_weKey is the same draw's.
+
+## 2.2.0-dev.42 (2026-11-07)
+- dev.41: cone smooth but "slides on the ground" (even 16 steps over up to 2 x radius = ~7 m apart, cut by the surface). Now equi-angular sampling about the ray's nearest point (t = tc + h tan a), weight pd2 / d2, x da / h: dense near the lamp, stable.
+- Per-object baked light did nothing: edits saved (baked 0.75 / 0.00) but the log's AI draws stayed 0. Diagnostics added to the "baked light" log line: draws keyed (WeKeyed), with an object's own factor (g_aiObj), of them baked-light shaders (g_aiCand).
+
+## 2.2.0-dev.43 (2026-11-07)
+- dev.42: cone OK; per-object baked light works (the user had tested inside Ctrl+J, where our effects are off).
+- Our spots' glow split: LampBeam (453, P38.z) the cone in the air, LampHalo (454, P38.w) + LampHaloSize (455, m, P5.z) the all-round halo round the lamp's own shape (was a fixed 0.25 within 0.6 m). Point lamps keep the closed form (LampGlow only).
+
+## 2.2.0-dev.44 (2026-11-07)
+- Per-lamp cone and halo in the air (user): MapLamp.beam / halo (default 1), lamp editor props 12 "glow: cone", 13 "glow: halo" (K/L 0.1 steps, 0..6.3), saved after glow / glowR in NewLook_lamps.txt (old lines: 1 1), Ctrl+C / Ctrl+V copy them. Upload: LampX.w = -(1 + 64 round(beam*10) + round(halo*10)) for map lamps (car lights use X.w > 0; PS_LampFix passes X.w < 0.5 through); LampGlow decodes and multiplies P38.z / P38.w.
+
+## 2.2.0-dev.45 (2026-11-07)
+- dev.43/44: cones and halos gone (user): P38.zw were set only in AirPass's constants; the lamps' glow (PS_LampGlow) uses SunPassLocked's cb (lcb = cb), where they stayed 0. Now set there too (next to P5.z).
+
+## 2.2.0-dev.46 (2026-11-07)
+- dev.45: cones back (user). Rectangles still had a hard start: in front of the plate the nearest point is ~0 m away (a flat bright plate with sharp edges). Now a soft core by the shape (0.3 + 0.5 min + 0.15 max half-size, m) added to d2 (and to the weight's pd2), halo exp(-2.5 d2s / size^2) instead of (1 - d2/size^2)^2.
+
+## 2.2.0-dev.47 (2026-11-07)
+- Lamp groups made in the game (lamp editor): Ctrl+G = a new group from the selected lamp (its colour, power, cone,
+  shape, glow, cone/halo in the air, zone channel), then its name is typed (letters, digits, Space/- = _, Enter, Esc);
+  Ctrl+R renames the selected lamp's group. Preset grew: set bits (1 cone 2 shape 4 glow 8 cone/halo 16 channel) +
+  the values, extra columns in NewLook_lamp_presets.txt (old lines: nothing shared).
+- A lamp put in a group (K/L on "group", MMB add with the last group) takes the group's shared values; place and aim
+  stay its own. K/L on a group lamp's cone/shape/glow/channel (and handle drags) go to the group and all its lamps
+  (Ctrl held: this lamp only); hue/saturation/power on a group lamp now edit the group itself.
+- Knocked-down lamps without a tie (LampGameKnock, 456, on): GlNote in GameLightSkip reads each game lamp draw's VS
+  gObjectCB (slot 1, 96/112 bytes: deferred_lightPosition at 16/32, world matrix after) and marks the map lamp within
+  4 m seen (3 tries: as given, + camera, the matrix's translation; votes in the log). A lamp seen 20+ times goes dark
+  when near (0.75 x the farthest seen, 15..60 m), on screen, the game drew 3+ lamps that frame and it was not drawn
+  for 40 frames; back when drawn again. CB copies kept on for it. Untested in game.
+
+## 2.2.0-dev.48 (2026-11-07)
+- Knocked lamps go out at once: unseen 6 frames (was 40), checked by 4 points from the lamp down 6 m (its light's
+  pool: the game draws the volume whenever that is in view), 0.25 a frame. The lamp head alone was above the view
+  when the post is hit next to the car (the user: it went out only when looked at).
+- Lamp editor panel in sections with icons (GROUP, COLOUR, SHAPE, AIM, GLOW, ZONE; kLampOrder, I/O follow it),
+  colour swatches, the group's shared values blue with a diamond.
+- Group list (Ctrl+G): all groups 3 a row (swatch, name, lamps), typed letters filter, arrows/PgUp/PgDn/Home/End,
+  Enter puts the selected lamp(s) in, Ctrl+N new group (from the lamp, the selection joins), Ctrl+R rename, Ctrl+D twice
+  delete (its lamps custom with their colour; undo cleared), Esc clears the filter / closes.
+- Several lamps selected: Ctrl+click adds / takes off (cyan ring, bit 20 of P.w in the editor), Ctrl+A all of the
+  group (custom: within 30 m). K/L and handle drags go to all selected (aim as a delta, the rest copied; their groups
+  too unless Ctrl), Ctrl+V pastes onto them.
+
+## 2.2.0-dev.49 (2026-11-07)
+- False knock-outs driving past (the user). Log: the game's lamp positions are camera-relative (matches only with +camera:
+  ~160k / 15 s, as given 0, the matrix a few hundred); our camera record lags, so at speed lamps were missed. Now the
+  mean offset of a frame's matches corrects the next frame (logged "camera offset"), with the plain +camera as a
+  fallback. "no data" draws (up to 900 / 15 s: the constants copy not ready) froze no lamp before: now a frame with any
+  of them counts as not seen for none. Not within 7 m of the camera (possibly inside the light's volume).
+
+## 2.2.0-dev.50 (2026-11-07)
+- DroneCam's free camera held (DroneCam_HoldFreeCam: keys, arrows, mouse, Ctrl+E/D zoom) while a group name is typed or
+  the group list is open; let go on close (only on our own transitions: the benchmark's hold left alone).
+- Hints shorter (the editor's 5 lines, the group list's 2): the menu was as wide as the screen.
+- Ctrl+click on no lamp keeps the selection.
+- The cone gizmo: at most the lamp's light reach (2..12 m), no longer 0.36 x the camera's distance.
+- Picking: only lamps sent to the shaders within the last 4 frames (MapLamp.upFrame), within 300 m and not farther than
+  the surface in the cross + 4 m (lamps blocks away behind buildings were picked).
+
+## 2.2.0-dev.51 (2026-11-07)
+- Far lamps (LampFarReach 457, 400 m; 0 off): the map lamps beyond their near reach (or left out by the 256 cap, 30 m+)
+  up to 400 m, in view, into t98 (Buffer, 3 float4: place+radius, colour x knock x weight, spot dir+cos; max 2048);
+  VS_FarLamps: a quad facing the eye at the sphere's front (1.25 r), PS_FarLamps: depth -> world, n.l diffuse x the
+  radius window x cone x day scale x albedo, added to the lamp light target after PS_Lamps (g_blendAir, src.a 1: alpha =
+  the distance kept). No shadows, zones (channel > 0 lamps left out), glow. Near lamps fade out over their last 25 m
+  while the far ones fade in. Untested in game.
+- Knock-outs only for breakable lamps (the user: lamps on no post went out): Ctrl+B (lamp editor, the selection too)
+  marks breakable (saved: channel + 256), Shift+N tied ones count; LampGameKnock 2 = also any at a game road lamp
+  (spot, glType 2). Match radius 3 m. Ctrl+B no longer starts the quick benchmark in the lamp editor.
+
+## 2.2.0-dev.52 (2026-11-07)
+- Lamp editor: dots, picking and the Shift+J/K targets only within "Lamps drawn up to" (LampReach + 2 m), not 300 m.
+- The game's baked light coming back while flying past lamps: the constant-buffer copies (which RoadBaked 450 / BakedLamps 444
+  dim through) were on only while lamps were near (g_lampUse); off -> the game's baked ground light in full, and every toggle
+  dropped all copies. Now always on while 444 or 450 < 1 (worldedit.inc WeFrame).
+- Lamp shadow maps: 64 lamps (was 32, ~160 MB now); a slot taken from the furthest lamp not wanted for 0.2 s (was the one
+  unused longest: near lamps' maps lost and redrawn: "forgotten"); faces with no map first; twice the budget for them;
+  LampShadowBudget default 400 (was 100); redrawn when the camera is within 0.6 of the distance drawn from (> 40 m).
+  The maps' far plane = the widest light radius incl. groups' own (was the Lamps' radius: a group lamp's light beyond it had
+  no shadow at all) -> LampScr.y in the shader.
+
+## 2.2.0-dev.80 — static lamp shadows kept between frames; simplified lamps by view; Ctrl+B, picking fixes
+- Groups: "static shadows" (474, Preset.stat, 20th field): bit 22 of LampP.w. PS_Lamps writes a 4th target (RGBA32_UINT
+  ping-pong at the lamp pass size, LsHistEnsure, <= 64 MB): 4 shadow-slot ids (slot + 1, 8 bits), their map visibility
+  (8 bits), the pixel's distance. Next frame (t102 + last camera t103, ReprojectOld; same surface within 2 % + 5 cm) a
+  static lamp's soft map visibility (LampMapVis, 18 taps) is taken from it; every pixel redoes it once in
+  LampStaticRefresh (475, 4) frames (2 x 2 pattern). The screen ray (cars, detail) stays per frame (LampShadowAtC).
+- LampFullCount ranks by upRank = Lum x R^2 / (d^2 + R^2) x priority, R = the light's real reach (to LampCutoff); a lamp
+  whose real light sphere is out of view is not sent at all (glow-off groups; glow-on groups keep their old sphere).
+- The hard map shadow (non-top-4 / simplified lamps): 4 taps at 1.5 texels (was 2 at 1.2: blotchy and dark).
+- Ctrl+B on a tied lamp (Shift+N) now makes it unbreakable (breakable 2, saved as channel + 512; PropLight ignores the
+  post); the menu shows the effective state. Knocked-out lamps stay sent (dim) in the lamp editor: they can be picked.
+- Not found / not mine: "baked light maps broken again" = BakedLamps=1.000 in the ini (the dev.78 log had it at 0).
+  dev.79's slower lamps pass (4.2-5 ms vs 1.3-1.8) came with LampFullCount 52, LampDetailDist 120 in the ini.
+
+## 2.2.0-dev.79 — lamps: tiles by their real reach, group priority, full-quality budget
+- The user: window_blue_dot (11 lamps, power 0.04, the Lamps' radius) cost ~7 FPS (62 vs 69 at 5120x1440).
+- PS_Tiles: the surfaces' sets (A/B, C/D) by Rs = min(radius, sqrt(maxch(LC) x max(1, P8.w) / LampCutoff - 0.25)):
+  beyond it LampShade's LampCutoff drops the light anyway (same picture); the glow's set (E/F) unchanged.
+- Groups: priority 0..5 (472, Preset.prio, 19th field in NewLook_lamp_presets.txt; written only when not 2): the score
+  x 2 / 2^prio (0: x1e6, never dropped). LampFullCount (473, 24): beyond that many by score a lamp is simplified (bit
+  21 of LampP.w): not one of the 4 soft-shadow lamps (the map's hard shadow), the glow 1 point; priority 0 never.
+  The timing log line: "(N simplified)".
+- Answered: the lighting is not baked anywhere (only the shadow maps' depth faces, disk cache). Next candidate: a
+  screen-space history of the static lamps' shadow visibility, refreshed 1/4 per frame, cars always fresh.
+
+## 2.2.0-dev.78 — the wipers removed
+- The user: not what was wanted; WiperTick, LensWiper, params 472/473 taken out (files from the dev.76 backups).
+
+## 2.2.0-dev.77 — the old stars back, wipers; DroneCam 1.1.0-dev.6 (jump camera room)
+- sky.inc: the dev.76 stars reverted to the old block (the user: too many problems; ours improved later if needed).
+- Wipers (472: 0 off, 1 near views = camera within 3.5 m of the player's car, 2 every view; 473 WiperSpeed), rainfall.inc
+  WiperTick: two screen arms (pivots below the picture at 0.24/0.62 of the width, lengths 0.80/0.72 screen heights),
+  a stroke 1.03 s / speed up to 100 deg and back (cosine eased), pauses 0..3 s by the rain (1.5 s after it while drops
+  are left); the blade (outer 70 %) wipes the lens drops it passes. Drawn by PS_Lens (instances with d1.w 1 arm, 2 blade:
+  LensWiper). Idea from the Dec 20 2011 PS3 build: VEH_*_MS.BNDL has "<car>_Wipers_Behaviour", a
+  Genesys.Gen.TriggerAnimationBehaviour (field Loop) pointing at an AnimationList (31 frames at 30/s, 3 channels) on the
+  car's skeleton; the steering wheel the same way (SteeringWheelBehaviour). Retail NFS13 has neither the type nor
+  wiper bones in its vehicle bundles, so ours is a screen effect. Bundle notes: bnd2 v5 PS3 big-endian, 72-byte entries
+  (id u64, 4 uncompressed sizes, 4 disk sizes, 4 offsets, import offset, type, import count u16), 4 data blocks,
+  zlib per resource, debug XML string table names every resource.
+- DroneCam 1.1.0-dev.6: JumpVertRoom (2.5 m): the vertical limits (DroneVertUp 1.0 / Down 0.3) held the dev.5 lag and
+  dip to centimetres; the room opens with a jump or a hard vertical kick of the car (|carAcc.y| 8..20) and closes over
+  ~1 s, the drone eased back in (0.15 s). Logs the landing's jolt/dip and the camera's travel per jump.
+
+## 2.2.0-dev.76 — Thermal vision, stars like a real sky
+- New Thermal (471, COLOUR section): 0 off, 1 white hot, 2 black hot, 3 ironbow, 4 rainbow. PS_Sun (P40.x, new CB float4 after P39): a heat value 0..1 out instead of the lit scene (x DbgScale: the game's exposure taken out): the air's temperature (+ by day), the sun's heat in what it lit (dark more), the ground keeping heat, plants cooler, metal/glass mirror the cold sky; cars (RC boxes + the car mask t120, now built with Thermal on too): body warm, engine bay (front, +z assumed), tyres/brakes, exhaust hot, cabin cooler; the sky cold (warmer at the horizon); fades to the air's over ~700 m. PS_Grade (Gr7.y): auto gain round the picture's average, detail lift from the local average, palette, sensor noise; grade runs with Thermal even with the look off. The game's later effects (lamp sprites, headlights) stay bright = hot.
+- Inspired by the 2011 PS3 prototype (its VisionModeThermal shaders are in retail NFS13.exe too); our own heat model, nothing taken.
+- DroneCam 1.1.0-dev.5 (same install): VertAccelUp/Down 10/20 m/s^2 cap the drone's world vertical acceleration (a take-off leaves it behind, a landing it follows faster), JumpLandShake 0.6 (a landing jolt by its speed, own state, no flash), JumpFov +4 deg in the air, RoadShakeCm 0.5 (bumps from the quick part of the car's vertical acceleration x speed).
+- Stars (sky.inc): were hash cells on an atan2/asin grid (crowded at the zenith, all alike). Now: cube-face cells (uniform), ~11 % hold a star, magnitudes 0..6.5 weighted to faint (2.5x a step), colours blue-white..orange, Milky Way band (more stars + faint glow), the sky turning round the pole (38 deg N, north +z) with the sun's hour angle (SK10), twinkle and dimming near the horizon, a star ~1 px at any resolution / FOV (fwidth).
+
+## 2.2.0-dev.75 — lamp shadow atlas in two textures
+- View 43 showed every lamp purple (no map); the log: "lamp shadow maps: texture failed (768 layers)". dev.71's R32 atlas of 64 x 6 x 2 = 201 MB is over D3D11's one-resource limit (~128 MB; dev.69's 120 MB and dev.70's 113 MB passed): dev.71-74 had NO lamp shadow maps (only the screen shadows: "Screen shadow detail does nothing", "the old screen shadows came back").
+- Now two textures of 384 layers (100 MB each): layer k -> texture k & 1, slice k >> 1; the second at t100 (tLampSM2, bound in LsBindCache); the shader: uvs.z + 1000 = the second; readback copies from the right one.
+- Lesson: check the log for "texture failed" after any atlas size change.
+
+## 2.2.0-dev.74 — debug view 43: lamp shadows
+- User: LampScreenMode new vs map only: no difference. HLSL paths compared with dev.68: same maths (LampScrMix, LampVis 2 x 6 steps), so the data is suspect. View 43 (shadows group): the strongest lamp's full-size split pass: grey = map vis, green = penumbra (detail ray run; faint = car ray only), red = screen ray hit, blue = face from disk (dim blue: no face / not ready), purple = lamp without a map, dark grey = not worked out. Statics gLsDbg / gLsSt set in LampShadowAt / LampMapVis.
+
+## 2.2.0-dev.73 — LampScreenMode switch
+- New LampScreenMode (470, default 1) for lamps with a shadow map: 0 map only (+ car rays), 1 new: map + LampScreenDetail inside its shadow, 2 old: full screen ray x map (LampShadowAt early-out) -> LampMisc2.y; LampMisc.z (detail) sent only in mode 1. User: after dev.72 no noise, but Screen shadow detail still shows nothing: to compare.
+
+## 2.2.0-dev.72 — lamp shadow disk cache ver 2
+- dev.71 still showed noisy (stippled) lamp shadows, the map-checked screen detail acting everywhere like the old screen shadows: 1348 of the 1605 cached faces were saved under dev.70 from the 16-bit atlas (coarse depth), and dev.71 kept loading them (a loaded face isn't saved again). LscHead ver 1 -> 2: they are not read; the faces are drawn and saved anew.
+
+## 2.2.0-dev.71 — lamp shadow maps 32-bit again
+- dev.70's D16 atlas made the lamp shadows noisy (acne: 16-bit perspective depth too coarse with small near planes) and the poles' shadows bad: back to R32/D32, kLsSlots 64 (201 MB), LsNearQ[16]; the 2-bit slot code kept.
+- LampDetailDist default 60 (user: 30 hurt the look, little gained).
+- Editor: a knocked-down lamp kept at 3 % (was 8 %: taken for "not quite out").
+
+## 2.2.0-dev.70 — lamps: levels of detail, cut-off, 72 shadow slots, settings cleanup
+- New LampDetailDist (468, 30 m): soft map shadows < D, screen/car rays < 2D, sun-pass recompute of the strongest lamp < D (beyond: lamp pass's bb.z), glow occlusion 4/2/1 points (< D, < 3D, beyond), spot glow 16/8/4 steps. Reuses LampMisc.x (was 462).
+- New LampCutoff (469, 0.0007): a lamp's irradiance under it is skipped (smooth 1x..2x fade) -> LampMisc2.x (new float4 after LsNearQ). Non-top lamps under 3 % of the strongest skip their map lookup.
+- Shadow atlas R32/D32 -> R16/D16, kLsSlots 40 -> 72 (113 MB); slot code 2 bits a face (0 none, 1/2 layer, 3 disk), / 4096; cache readback reads uint16. More slots = far lamps in view get maps: their glow/cone no longer leaks through decks.
+- Hidden: 459, 460 (BakedLampMaps, forced to the game's), 462 LampScreenWithMap (0), 32 ManualLampPower (new lamps power 1).
+
+## 2.2.0-dev.69 (2026-11-08)
+- Dev.68: car shadows appear (rough). Reported: "not loaded" patches that never recompute (a sign lamp lit only in a small square; a big blocky shadow at a junction), and FPS dropped a lot. Timing at 44-54 FPS: lamps 5.7 ms GPU, air 4.1, our CPU around the game's draws 7.7 ms. The car mask replayed about 400 car draws a frame (717k in 1800 frames).
+- Cache fix: dev.67's CopySubresourceRegion from R32_FLOAT into the R32_TYPELESS depth atlas evidently did not take, so the layer kept another lamp's map. Loaded faces now go to their own R16_UNORM array tLampSMC (t99, 240 layers, slot*6+face, distance/far, 31 MB). LsSlot.cached marks them, and LsSlotOf packs those bits << 12 (fraction / 2^18). In HLSL, LampMapVis and LampMapVisGlow pick the layer, and LsDepthAt with nr < 0 reads distance * far. A face being drawn is no longer aborted on load; its finished drawing replaces the cached copy (cached = false).
+- Perf: the car mask now takes only parts larger than 1.2 m (by g_mesh bounds). New LampShadowAt computes the map first, then runs a screen ray only where it can matter: inside the map's soft shade (full length, 12 steps), else a short car-only ray (8 m, 6 steps: LampVis nb = 1), and none in the map's full shadow. The glow test went from 5 taps to 3.
+
+## 2.2.0-dev.68 (2026-11-08)
+- Dev.67 car shadows never appeared. The log has no "paint mask: a WxH target" line: the paint mask is only built with REFLECTIONS on, and the user has that section off (and CAR LIGHTS, so there are no RC car boxes either). Added our own car mask: water.inc CarMaskAfterDraw replays every VsInfo car draw (player, traffic, parked) with PS_PaintMask into an R32 target (t120 tCarMask), gated by LampCarShadows, the maps and g_lampUse > 0.
+- Screen shadows without their artifacts: LampScreenDetail (467, LampMisc.z, which was free since dev.65). For a map lamp the screen ray runs full length and LampVis reports carHit. LampScrMix gives vis = mv * lerp(1, sv, w) with w = max(car, saturate((1 - mv) * k)). So screen detail shows only inside the map's own shade, and car hits always. LampScreenWithMap now applies only when both 467 and 465 are off.
+- Cache: works (log: 1480 saved, 765 loaded, 2500 "not usable", 630 files). The user reports occasional missing patches of light that come back when fitting changes. A loaded face now gets g_lscCheck and is redrawn once, quietly (double layer), when the camera is within 40 m, so a stale or partial file can't stay. The first 12 not-usable files are logged with their mismatching fields.
+
+## 2.2.0-dev.67 (2026-11-08)
+- Car shadows. The lamp maps have no cars: LsAfterDraw skips e->car draws, which move. Their shadows came from the screen shadows, which the user turned off for map lamps (LampScreenWithMap 0). New LampCarShadows (465, LampMisc.w): for a map lamp, LampScrLen gives -1, which makes LampVis run the full screen ray but count hits only on tPaintMask (t93, the cars' paint from water.inc, built when CarPaintReflections and Reflections are on). t93 is now bound for the lamp pass and PS_Sun. Glass and tyres don't stop the ray.
+- Fitting is shared per group: GS_FIT = 32 (GS_ALL 63) and Preset.lFit, saved as the 18th field in NewLook_lamp_presets.txt. The K/L fitting change goes to the group (Ctrl: this lamp only), and MultiApply passes on GS_FIT.
+- Shadow maps on disk: new LampShadowCache (466). A face finished within 40 m (drawnDist <= 40; never redrawn for closeness) is copied to a staging ring (6) and written about 3 frames later to NewLook_lampshadows\<hash of pos at 5 cm>_<face>.lsm. The header holds pos, far, near, res, tan and flags (461, cut). The data is linear distance as uint16 (/far), runs packed as 0xFFFF n v. When a slot is taken, its near changes, or the lamp moves, g_lscTry is set; at the cascade start LscTick loads up to 2 lamps a frame: it decodes to z, then UpdateSubresource into an R32_FLOAT texture and CopySubresourceRegion into layer 0 (front 0, valid, done). If the face being drawn gets loaded, its drawing is aborted. Immediate context only. Not verified in game yet; the copy R32_FLOAT -> R32_TYPELESS depth layer still needs checking.
+
+## 2.2.0-dev.66 (2026-11-08)
+- Dev.65 confirmed: shadows now hold when turning. New complaint: on double-globe posts, when circling them, first one lamp glows, then the other, then both (flicker). Cause: the glow occlusion (dev.61/62) used LampMapVis at points on the view ray clamped to T. When looking at the globe, T is its shell, so the points sat on the shell itself and were lit or not by a hair. Fix: a new LampMapVisGlow cuts the glow only for a blocker clearly between the lamp and the point (depth < d*0.7 - 0.3, and never within the near plane + 5 cm). It takes 5 point taps and no normal offset. A lamp under the ground is still cut. Not verified in game yet.
+
+## 2.2.0-dev.65 (2026-11-08)
+- Per-lamp shadow fitting. The lamp editor has a new property 14, "fitting, m" (section SHADOW, after GLOW). MapLamp.fit: 0 means LampShadowFitting (464). It is saved as " F<m>" at the end of the map line. Templates store it after " ^" (before "~ name"), and multi-select applies it. K below 0.05 returns to the global value. Each shadow-map slot has its own near_ (LsNearFor), and LsMatrix takes it. When a slot's near changes, only that slot's faces are redrawn; the dev.64 global LsInvalidate on a 464 change is gone. LampCB has lsNear[40] (HLSL LsNearQ[10], after LampMisc). LsDepthAt and LampMapVis use LsNearOf(slot). LampMisc.z is still filled but unused.
+- "Lighting keeps disappearing and recalculating when I turn away." Cause: lamps whose light sphere is out of view are not sent, so LsAssign doesn't want them. After 200 ms their slots went to new lamps in view (the furthest unwanted first), and turning back redrew all 6 faces. Since dev.59 there are 40 slots, and dev.61's all-cascade casters make faces slower. Fix (hysteresis): an unwanted slot is taken only by a lamp clearly nearer (candidate d^2 >= newcomer d^2 * 1.5 + 25) or after 15 s unwanted (was 3 s). Otherwise the newcomer goes without a map for now. Not verified in game yet.
+
+## 2.2.0-dev.64 (2026-11-07)
+- Dev.63 shadows confirmed sharp. New: lamps in glass globes (double lanterns). A source above the globe made a huge shadow under it; inside, no light; in the middle, wrong shadows both ways. Added LampShadowFitting (464, default 0.35 m): the shadow maps' near plane (was kLsNear 0.1 fixed), so nothing that near the lamp casts. With DepthClipEnable the geometry is clipped. C++ g_lsNear sets LsMatrix; on change every map is invalidated. The HLSL kLsNear comes from LampMisc.z.
+
+## 2.2.0-dev.63 (2026-11-07)
+- User: dev.62's glow and blocks fixed; shadows "great". New complaint: up close (the soft path within 30 m) they smear and some almost vanish. Cause: penumbra up to 12 texels, with only 8 taps. Added LampShadowBlur (463, LampMisc.y, default 4) as the widest penumbra (it also caps the blocker search); taps raised to 12.
+
+## 2.2.0-dev.62 (2026-11-07)
+- Glow occlusion: dev.61's share of 4 points drew shadow streaks in the glow that slid and turned with the camera. Now the glow goes out only when none of the 4 points is seen (max, x2, saturated), so the underground case is still cut.
+- LampScreenWithMap (462, default 0, LampMisc.x in LampCB, which got a misc[4] field): the screen shadow ray of a lamp that has a shadow map. Was 2.5 m in dev.60/61, which made false dark blocks next to thin posts (on the pavement at the pole's foot, on the awning by its top). With 0, those lamps cast only their map's shadow.
+
+## 2.2.0-dev.61 (2026-11-07)
+- dev.60 near lights: the log has the layout lines (gObjectCB b1: deferred_lightColours@0[4], Directions@64, Positions@128). But it has no "GameNearLights 2" stats line, so NlSwap was never reached: the kind-1 PSs never draw while we watch. The user saw no effect from GameNearLights or BakedLampMaps in any mode, and the flashes came back, so the flashes are something else again. Reverted on request: GameNearLights max is back to 1. The flashes stay open; the user will think about it.
+- Glow occlusion: the share of 4 equi-angular points (within the glow radius, clamped to the surface) the lamp's map sees, instead of 1 point. The old single point gave hard dark blobs under bridges and sharp sign shadows in the air.
+- LampShadowSmall (461, default 1): lamp shadow maps take casters from every sun cascade, not only the widest. Reason: the game leaves posts and poles out of the widest one, and the user's post shadow was missing on the wall.
+- Re-making a template (Shift+H) now updates its lamps already placed on standing posts (PS_LIT): cone, shape, glow, channel and aim, matched to the nearest template lamp. Checked: templates do save cone, width and height (the quad_factory_lamp line has 59.1 / 1.77 / 1.0).
+
+## 2.2.0-dev.60 (2026-11-07)
+- GameNearLights gets a third value: 2 = off only at our map lamps, so traffic lights and similar keep their light. NlReflect reads the near-light PSs' constants (deferred_lightPositions or deferred_lightPosition, and a deferred_light*Colour var) and logs the first 6 layouts. NlSwap copies the constants and zeroes the colour of each light within 4 m of a map lamp, trying the position both as world and as camera-relative. With no colour var, the draw is skipped only if all its lights match. The counts are logged every 900 frames. Not verified: the light-space guess, and whether the colour var exists.
+- Glow in the air: each lamp's glow is multiplied by its shadow-map visibility at the ray point nearest to it, so an underground lamp no longer glows through the ground.
+- Screen shadows: the margin at the lamp is 0.6 m + 6 % of the distance (was 0.6). A lamp with a shadow map gets only a 2.5 m contact ray, since its map casts the far shadows. This addresses shadows in the air and a lamp shadowing its own light.
+
+## 2.2.0-dev.59 (2026-11-07)
+- Flashes: solved by the user with GameNearLights 0 while keeping BakedLamps 1. BakedLampMaps (dev.58) showed no visible difference.
+- Lamp picking ignores the surface in the cross: lamps can be picked through walls and objects, up to LampReach + 2.
+- Underground lamps lit buildings above through the ground. The lamp shadow maps had no "up" face, and LsFace returned lit for v.y > 0. Added face 5 (up: f +y, r +x, u -z). Slots 48 -> 40 (40 x 6 x 2 x 256^2 x 4 B = 120 MB, under the 128 MB limit). The face mask is now 6 bits plus front << 6, packed / 4096 (was 5, << 5, / 1024), and the HLSL uses slot * 6.
+
+## 2.2.0-dev.58 (2026-11-07)
+- BakedLamps must stay at 1: bridges, billboards and buildings need their baked light, and below 0.5 the world is more than 2x darker. New setting BakedLampMaps (460, "Game's lamp light maps"): 0 none, 1 as the game, 2 not on the ground. In mode 2 the LightmapLights texture is bound black only at "ground" draws, meaning the current VS is a road VS (g_vg) or the PS reads lightMapIntensity (g_ai !ai). The black binding moved into LmBlackBind and is now independent of the constant-buffer swap. Log: "lamp light maps: black on the ground at N draws".
+- Not yet confirmed: that the flashing pools come from these ground draws (pavements might use other shaders).
+
+## 2.2.0-dev.57 (2026-11-07)
+- Flashes found (confirmed by the user): the game's baked lamps. With BakedLamps < 0.5 they go at once. Below 0.5 the LightmapLights texture is bound black and the kind-1 lights are skipped. Above 0.5 only the channel colours / AdditiveIntensities scale, and the lamp lightmap the game streams in near the camera stays. That is by design, not a bug; the help text now says so. The user should use BakedLamps 0.
+- The cyan line from the selected lamp to the last picked object stayed on untied lamps. The last picked object is now shown only while connecting (Shift+N) or with no lamp selected.
+- dev.56 (ground lightmap x RoadBaked) reverted: a wrong guess, and it could darken the terrain.
+
+## 2.2.0-dev.56 (2026-11-07)
+- The dev.55 "light back:" log showed no new light shader when flying past lamps (only the game's lamps, which are skipped, and HDR / VFX). There are no deferred contexts (exec-lists 0).
+- Hypothesis: near the camera the game streams in the roads' and the terrain's own lamp lightmaps (PS lightMapIntensity, AiNote !ai). These were scaled only by BakedLamps (1 for the user). AiBefore now also scales the !ai shaders by RoadBaked (450). Not confirmed yet.
+
+## 2.2.0-dev.55 (2026-11-07)
+- Baked light flashes persist with GameNearLights 0. Added a diagnostic: "light back:" log lines (at most 600). Each line is a pixel shader drawn additively, or a known light shader, that is drawn again after 2 s unseen. It logs the name, kinds and camera position.
+- Double lamps blinked: the game's single light matched one head of a post, then the other. GlNote now marks every lamp tied to the same post as seen.
+- Shift+H on a lamp already from a template reuses that template's mesh, so no re-tie is needed. The old message said Shift+O (the key is now Shift+N) and was too long.
+- Template list: I/O move too.
+
+## 2.2.0-dev.54 (2026-11-07)
+- Baked light flashes: the dev.53 log showed the road's light has a copy at every draw (0 misses), so the flashes are not RoadBaked. Likely cause: the game's point lights it turns on near the camera (deferred_lightPositions batches of 4, LightKindOf 1, and the objects' deferred_lightPosition PSs). They were skipped only with BakedLamps < 0.5. New setting GameNearLights (459, "Game's near lamp lights", STREET LAMPS after GameWallLamps): 0 skips them. Not yet confirmed in game.
+- Post templates get names: typed right after Shift+H (Esc keeps template_N); saved as "  ~ name" at the end of the template line.
+- Map lamps remember their template (MapLamp.tpl, saved as " T<n>" at the line's end). AutoPlace sets it. TplMake sets it on its post's lamps. AutoHasLamps adopts older lamps tied exactly to a post of that kind.
+- Template list: Ctrl+H in the lamp editor. Up/Down; Enter selects all its lamps; Ctrl+R renames; Ctrl+D twice deletes the template and keeps its lamps; Ctrl+X twice deletes it and its lamps. Undo is cleared, as with a group deletion. The lamp panel shows "from template: name".
+
+## 2.2.0-dev.53 (2026-11-07)
+- Lamp shadow maps were off entirely in dev.52: 64 slots = 160 MB texture > the 128 MB a resource is always allowed
+  ("lamp shadow maps: texture failed"). Now 48 slots (120 MB).
+- False knock-out of a far tied lamp: the game draws small lamps only near; now a lamp goes out only nearer than 0.8 x the
+  furthest the game was seen drawing its lamp there (MapLamp.glFar). In the lamp editor a knocked-out lamp stays (dim) and
+  can be picked.
+- Road's baked light flashes: constant-buffer table 8192 (was 2048, could fill while driving); a buffer never filled while
+  watched is read back once (staging copy, 2 frames, never waiting); the log counts why a road draw had no copy
+  ("road's baked light: draws with no copy ...").
+- Templates (Shift+H): every lamp's aim kept in the post's own axes (+ cone, shape, glow, channel, breakable); a new post
+  gets them turned with it. File: old lines still load ("|" then the new fields).
+- New LampShadowDist (458, "Screen shadows up to, m", default 60 = before, 20..400): LampShadows' reach (was 60 fixed) ->
+  LampScr.w.
+
+## 2.2.0-dev.81-ab78 (2026-11-09): A/B test build
+- The user: FPS lower right after dev.79/80 at the same spot, even with 4 lamps. Log (dev.80): GPU 24.4 ms, mod 11.4; the game's draws 9168 a frame, main view 3239 draws; lamps 52 used, 28 simplified; view 24 (lamp editor) most of the session.
+- No cause found by reading the diff (dev.79/80 changes are lamp-shader only, plus the selection scores x0.5 at priority 2, hard map shadow 2 -> 4 taps). Built dev.78's code as dev.81-ab78 (_NFSLight/ab78) and installed it for a same-spot comparison; dev.80's asi/hlsl and all scripts/NewLook* files backed up in _NFSLight/ab78/backup_dev80 (dev.78 code drops lamp priorities/static and saves breakable 'never' as breakable).
+- Result: the A/B build (dev.78 code) gives the same ~50 FPS at the spot: not the code. The bench (A/B build, most sections off): night game alone 8.1 ms, with NewLook 16.7 ms; STREET LAMPS 6.4 ms (74 %). At the spot the game's own share is ~12.6 ms (a heavier place). NFS13 logs one access violation in NewLook.asi just after the world loads (both builds, caught by the FPS Unlock crash guard): to look at.
+
+## 2.2.0-dev.82 (2026-11-09)
+- dev.80's code back, plus GameNearLights (459) back in the street lamps' menu (after GameWallLamps), no longer forced to its default (dev.70 did that, undoing the user's dev.59 fix for the baked-light flashes: GameNearLights 0, or 2 = off only at our lamps). Max 2.
+- Same-spot A/B with benches (2026-11-09): dev.78 code: in game 66 / 62 FPS (window_blue_dot off / on), bench night 15.4 ms (lamps 6.2); dev.82: 61.7 / 60, bench night 17.2 ms (lamps 9.3; the as-set windows 16.7 / 18.4 / 16.5). The regression is real but ~1 ms, in our lamp pass (mod passes 7.5 -> 8.6 ms at night); the game's part the same.
+
+## 2.2.0-dev.83 (2026-11-09)
+- The hard map shadow (every lamp past the 4 soft ones: LampShade's other lamps) back to 2 taps (dev.80 made it 4 everywhere); 4 only for a lamp giving over a quarter of the strongest's light at the pixel (gHard4).
+- PS_Lamps split: the plain one (3 targets) has none of the static history's work; PS_LampsH (4 targets) bound only when a static group is in view and LampStaticRefresh > 1. Shader list 66.
+- dev.83 checked by the user: FPS back to normal.
+
+## 2.2.0-dev.84 (2026-11-09)
+- The user: simplified lamps' light goes through everything. Cause: a simplified lamp (past LampFullCount) never joins the per-pixel 4 soft ones, so it only gets the map's hard shadow; with no map slot (64 slots, LsAssign keeps slots with nearer lamps) or faces not drawn yet it had no shadow at all (before dev.79 the screen ray covered it). Now a simplified lamp with no map can still be one of the 4 (its screen ray).
+
+## 2.2.0-dev.85 (2026-11-09)
+- Dark blots in the lamps' halos (user screenshot): taken to be our leaves / flakes (season.inc, PS_Leaf): drawn after the air, they hid the glow in front of them and had no lamp light. Now: their lamp light from t35 (the surface behind's / 0.25, a road's albedo, capped) and the glow in front (t41 x their share of the way). t35 bound in SeasonAirDraw (saved / put back). Not confirmed that the blots are the leaves.
+
+## 2.2.0-dev.86 (2026-11-09): lamp shadows by hardware comparison
+- LsCmpAt: SampleCmpLevelZero, s9 (LsBindCache makes g_lsCmp: bilinear, LESS_EQUAL; the callers save / put back s9..s13 now). A live face: z >= a - nr a / dr; a disk face: dr / far. One fetch = 2 x 2 texels filtered.
+- Soft filter 12 point reads -> 6 fetches (2 when the penumbra is under 2 texels); hard 2 / 4 point -> 1 / 2 fetches; the glow's test 3 point -> 2 fetches. Blocker search unchanged (6).
+- SM 4.0 has no SampleCmp on texture arrays: with feature level >= 10.1 (logged at the device hook) every ps_4_0 entry compiles as ps_4_1 with LS_CMP; else LsCmpAt falls back to 2 point tests.
+- dev.86 result: the device is feature level 10.0 (a000): LS_CMP never on, the fallback 2 point tests (no gain). SampleCmp on a texture array needs ps_4_1; at 10.0 the maps would have to become one 2D atlas (Texture2D: SampleCmp works in ps_4_0). Not done yet. The "unknown prologue, not hooked" lines are normal (the vtable is patched instead). The blots were not the leaves (the user turned them off).
+- Static shadows: no FPS change (log: up to 25 static, history 2560x720 made). With LampFullCount 4 (62 of 66 simplified) the lamp pass is still ~6.2 ms: the soft shadows are not its main cost.
+
+## 2.2.0-dev.87 (2026-11-09)
+- Lamp editor: priority and static shadows per lamp (MapLamp prio / stat, -1 = the group's; saved " P<n>" " S<n>"). K/L on a lamp using the group's value changes the group's (all its lamps); Ctrl+K/L its own (cycling back to the group's). The selection takes the lamp's own first.
+- Reflections: the lamps' glow (t41) added to the reflected colour (a puddle in a halo was black); t41 now bound for the SSR apply also when not merged with the air.
+- PerfTest 7-10 (pass profile, Ctrl+Shift+B, night): the 4 strongest hard, no screen ray, no hard map shadow, no lamp specular: to find what the lamp pass spends its 6 ms on.
+- dev.87: the blots stay with our reflections off (the user, Shift+U capture): 02_with_mod min -0.47: negative colour.
+
+## 2.2.0-dev.88 (2026-11-09)
+- The black blots in the lamps' halos (puddles, sign edges): LampShade's strongest lamp (gBestK) is taken out of the half-size sum and drawn at full size by the sun pass (split, P15.w) with gBestVis; gBestVis was set only for the 4 soft ones. Since dev.79 a simplified lamp (never one of the 4) can be the strongest: its light in the sum carried the hard map shadow, but its whole light (vis 1) came off: below zero where it is shadowed (or its puddle highlight). Now gBestVis = 1 when a new strongest is found, and the hard path sets it when the lamp it shadows is the strongest.
+- Quick bench (dev.87, night): game 7.4, with NewLook 16.0, street lamps 4.8 ms (with them off the game's own lamps are drawn again: frame 11.8 with our passes 1.3).
+- Pass profile (dev.88, night, 2026-11-09): lamps 4.85 ms (29.5% of the frame). Off saves: lamps all 5.6 (ours); shadow maps 1.7; glow in the air 1.1 (0.43 in the lamp pass, 0.64 in the air); the 4 strongest hard 0.19; hard map shadow (the rest) 0.30; screen ray ~0; specular ~0; full res instead of half costs +11.9 ms. So: the per-pixel lamp loop itself is most of it, and it scales with the pixels: fewer pixels is the lever (LampFarDist); the atlas for hardware PCF (~0.5 ms at best) and the screen ray (0) not worth it now.
+
+## 2.2.0-dev.89 (2026-11-09)
+- Pass profile: items of a switched-off section skipped (PpSec: the setting's section, the PerfTest / SkyTest items by their names).
+- LampFarDist (476, default 40 m, in STREET LAMPS): beyond it the lamp light comes from a quarter pass (PS_Lamps at half the lamp size into g_lampLQ, P15.w -1: only pixels beyond 0.85 x the distance), fetched depth-aware (t104) by the main pass; far pixels no split (lo.b 0). Only with LampResolution half.
+- Pass profile (dev.88, night, 2026-11-09): lamps 4.85 ms (29.5% of the frame). Off saves: lamps all 5.6 (ours); shadow maps 1.7; glow in the air 1.1 (0.43 in the lamp pass, 0.64 in the air); the 4 strongest hard 0.19; hard map shadow (the rest) 0.30; screen ray ~0; specular ~0; full res instead of half costs +11.9 ms. So: the per-pixel lamp loop itself is most of it, and it scales with the pixels: fewer pixels is the lever (LampFarDist); the atlas for hardware PCF (~0.5 ms at best) and the screen ray (0) not worth it now.
+
+## 2.2.0-dev.89 (2026-11-09)
+- Pass profile: items of a switched-off section skipped (PpSec: the setting's section, the PerfTest / SkyTest items by their names).
+- LampFarDist (476, default 40 m, in STREET LAMPS): beyond it the lamp light comes from a quarter pass (PS_Lamps at half the lamp size into g_lampLQ, P15.w -1: only pixels beyond 0.85 x the distance), fetched depth-aware (t104) by the main pass; far pixels no split (lo.b 0). Only with LampResolution half.
+- dev.89 LampFarDist: the user: no gain at any setting, the picture worse. Taken out.
+
+## 2.2.0-dev.90 (2026-11-09)
+- dev.88's code + dev.89's pass-profile fix (off sections skipped). LampFarDist removed.
+- Noted (the user, not to fix now): the excavator casts almost no lamp shadow: the lamp maps take only the game's sun-cascade casters (lampshadow.inc), and it is not one of them; the screen ray (used while a face is not ready, e.g. moving the lamp) sees it in the depth buffer. A fix would add G-buffer draws near a lamp as casters (as sunshadow.inc does for our sun maps).
+
+## 2.2.0-dev.91 (2026-11-09) — the wet car, step 1
+- carrain.inc: the trail map R8 -> R8G8: y = a run's old track, kept CarRainTrack s (478, 40): wiped of the mist, drawn
+  as a chain of small beads (3.5 mm cells); later drops are held less on it (TrW). D10.x = CarRainStick (479): pinning
+  spots in Pin (VN^6 spikes): a running drop slows, stops, fills, breaks loose; it leaves more water on a fresh path
+  (shrinks, gets caught). cb 160 -> 176 bytes.
+- g_crFilm (P40.y): the car's wet film, ~25 s to soak in the rain, ~4 min to dry (CarRainDry x); 0 when the drops clear.
+- PS_Sun: the mist (CarMist 476, P40.z): fine beads 1.6 mm and 0.7 mm cells (density x film, less where blown off at
+  speed: P28.yzw now used, none on old / fresh tracks), only when the pixel is under ~2 mm / ~0.9 mm; its average far
+  away; a damp film (paint 6% darker, a grazing sky sheen).
+- PS_CarGlass: fog (CarGlassFog 477, P40.w): milky glass x film (~16% at full), clear on tracks and under drops; drawn
+  even where no drop is (it discarded there before).
+- Not yet: mist beads on the glass, drops' own zigzag on glass, drops on other cars. Not seen in game yet.
+
+## 2.2.0-dev.92 (2026-11-09) — the wet car, step 2 (the user's dev.91 shots)
+- The user: drops unseen at night / under lamps; hidden under the paint's reflection and the custom finish (they were
+  under them: PS_SSRApply adds the coat's reflection and the finish after PS_Sun shaded the drops); the glass wiped fully
+  by every run; CarMist did nothing visible; the wind blew the drops flat across the glass; drops only on the rain's
+  side; the tracks looked unnatural.
+- SsrApplyAt: on the player's paint, CarDropAt (new shared helper: the atlas' drop, else CarBeadAt's beads) -> the coat's
+  reflection and the finish's add x (1 - cov), k toward 1, + the drop's mirror of what the reflection found there (r x
+  0.15 + 1.4 Fresnel at its tilted normal): lamps / signs glint in the drops at night. CarRainBind now also before the
+  apply draw.
+- PS_CarGlass: t80 (g_hrt[6], the last frame's scene, mips; g_snapUsed kept) bound in CarGlassDo: drops mirror the scene
+  along rv (RfClip; else the blurred light round them); the fog x film x 2.5 (faster), 22%, a run clears 70%, an old
+  track 25%; the light round it in the fog.
+- carrain.inc: the weather's wind x 0.35 on the body; + 0.1 x |rain| landing on the faces away from it (n.y > -0.5);
+  the old track narrower.
+- CarBeadAt: old-track beads sparse (3 mm cells, 30%); mist cells 2.4 / 1.1 mm, seen to 4 / 2 mm pixels; far average
+  0.35 x mist; the film darkens 10%, an old track 4% more.
+
+## 2.2.0-dev.93 (2026-11-09) — the wet car, step 3 (the user: drops unseen at night and at the usual camera distance; the
+fine beads in rows like a repeated texture)
+- PS_Sun: the drops lit by the lamps: lampIn = lamps / max(Lum(albedo), 0.15) (<= 8); a GGX pin-point (a2 0.0025)
+  towards the pixel's strongest lamp (LampP(bk), kept as dropLampP; else from above), + 0.3 x lampIn in the lens, +
+  its glint spread over a sub-pixel drop.
+- DropSpread: a sub-pixel drop's share of the pixel 1 / Rs^1.2 (was 1 / Rs^2, its true area: unseen from the chase
+  camera). In PS_Sun, CarDropAt and PS_CarGlass.
+- BeadWarp: each bead layer turned its own way (golden angle x salt) and its lattice bent by two slow waves; mist
+  densities 0.6 / 0.75 (were 0.7 / 0.85).
+
+## 2.2.0-dev.94 (2026-11-09) — the wet car, step 4 (the user: unseen from the chase camera; at night no shadows, clear)
+- PS_Sun: what the drops darken (K / K before them) now darkens the sun's and the lamps' light on the paint too (K
+  is the sky / game light alone: lamp-lit, the drops looked clear). The strongest lamp's shadow and focused spot per
+  resolved drop, as the sun's (lampsSurf: the lamps without their glow in the air).
+- Sub-pixel drops: darker through them (0.6, was 0.75), more sky in them (0.12 / 0.06).
+- Installed by the waiter (the game was running).
+
+## 2.2.0-dev.95 (2026-11-09)
+- The user: CarDropsVisible changes how strong, not how far the drops are drawn; a white car grey under an overcast day.
+- carrain.inc: g_crDens (R16F, the merging grid's 16 mm cells): each drop's share of its cell added up (ps_dens, points,
+  additive) after the sim; t104 (CarRainBind). PS_Sun / CarDropAt: a pixel over 3 .. 10 mm takes that share (x
+  CarDropsVisible) as its drops' cover (s 0: the average shading) where it beats the nearest atlas drop's.
+- CarOvercast (480, default 1, P41.x; menu: by the sky's overcast light): the deck's sky-light ratio (fA) not on cars
+  (max(carK, OnCar(world)), also without CarCare): their sky light is our probe's, dark under a deck already, the
+  ratio darkened them twice. New cbuffer slot P41.
+- Installed by the waiter (the game was running).
+
+## 2.2.0-dev.96 (2026-11-09) — fix
+- dev.95 put P41 BEFORE P40 in the HLSL cbuffer but after it in LightCB: the shader read CarOvercast (1) as P40.x =
+  Thermal: the whole world in the thermal palette (the user). P41 moved after P40. Lesson: a new cbuffer slot goes at
+  the end in both, same order.
+
+## 2.2.0-dev.97 (2026-11-09)
+- The user (shot): with CarOvercast the 918's sills (lowest ~0.3 m) another colour again (the 1.98c band), and an Audi
+  parked beside it lit by halves. dev.95 tested "a car" by OnCar's box: from 0.3 m up (the sills out) and 2.9 x 8.7 m
+  (a car beside it half in).
+- Now by the cars' paint mask (t93, water.inc), this pixel's own surface (its depth within 1% + 3 cm), bound in both
+  sun-pass paths; P41.y = the mask there. Without it: max(carK, OnCar, OnCarLow).
+- Installed by the waiter (the game was running).
+
+## 2.2.0-dev.98 (2026-11-09): rain on the car stays while driving; no wait for the shaders at the start
+- Slow start (minutes): after every new NewLook.hlsl all 66 shaders compile again (~110 s, log: "shader cache: ready in the
+  background in 109766 ms"), and EnsureResources waited for that on the render thread. Now it returns false while the
+  prewarm thread runs: the game loads and plays without our effects, they switch on when the cache is ready. With an
+  unchanged hlsl (the cache hit) nothing changes.
+- Drops at speed: the air drag 6e-5 -> 2.5e-5 (the boundary layer next to the paint): a 2 mm drop runs at ~70 km/h, 1 mm at
+  ~100, the fine ones stay (all were blown off from ~45 km/h). Blown fine beads: 0.04 -> 0.012 per m/s, at most 0.35
+  (was 0.95), the refill by the rain x (1 + 0.1 x speed).
+
+## 2.2.0-dev.99 (2026-11-09): the shader wait back
+- dev.98 crashed (MW2012FpsUnlock.asi+702a, then a call to 0 in NFS13, at a swap-chain resize): the game loaded while the 8
+  compiler threads ran; free address space fell to ~200 MB (1100-1500 normally). EnsureResources waits for the prewarm again.
+  Lesson: nothing big in parallel with the game's own loading in this 32-bit process. The minutes' load is only after a new
+  NewLook.hlsl (a cache miss); the dev.98 drop changes stay.
+
+## 2.2.0-dev.100 (2026-11-09): the shader compile within the address space
+- dev.99 crashed too (the same place, later): free address space 998 -> 160 MB in the menu while the prewarm ran. Measured
+  offline: one PS_Sun (ps_4_1, O3) takes ~250 MB and ~50-60 s now; up to 8 at once. Now 4 threads at most, and a PS_Sun
+  starts only with over 700 MB of address space free (or none running). The cache hits cost nothing.
+
+## 2.2.0-dev.101 (2026-11-09): a status line while the shaders compile; more drops at speed
+- dev.100 did not crash (32 compiled in 169 s, the least free address space 777 MB) but the game hung meanwhile: the render
+  thread waited. Now EnsureResources returns false while the prewarm runs (the dev.100 memory gate keeps it safe) and
+  CompileStatusDraw puts "NewLook: compiling shaders n / 66 (s)" with a progress bar top left: GDI into a texture of the
+  back buffer's format (BGRA / RGBA / R10G10B10A2), CopySubresourceRegion onto the back buffer (no shader of ours yet).
+- CarRainSpeedHits (481, 1.0, 0-3): the spawn tries x (1 + 0.06 x speed m/s x it), about x2.8 at 110 km/h; the merging
+  grid's room for drops (D8.y) x the same, at most 2.5. The front faces get most by the flux already.
+
+## 2.2.0-dev.102 (2026-11-09): CarDropsFar
+- The user (dev.101): more drops at speed now, but unseen from the chase camera. CarDropsFar (482, 2.0, 1-4): DropGrow(pxs)
+  = 1 + (it - 1) x smoothstep(1.2 mm, 6 mm, pxs) scales a drop's radius in PS_Sun, CarDropAt and PS_CarGlass (the atlas
+  look-up's 2x2 texels of 4 mm bound how far a grown drop reaches), and the far density x its square. P41.z.
+
+## 2.2.0-dev.103 (2026-11-09): the compile order
+- dev.102's status line stood at "0 / 66 (41 s)": the 4 threads all started on PS_Sun (the list's first 4 entries,
+  ~1 min each, longer with the game running), so nothing had finished yet (the user: "not compiling at all"). The jobs now
+  go one PS_Sun, then 4 light ones, in turn, so the count moves from the start; the line says the big ones take ~1 min.
+
+## 2.2.0-dev.104 (2026-11-09): CarDropsFarMax
+- The user (dev.103 shots): far drops grown "into giants". CarDropsFarMax (483, 2.0 mm, 0.5-6): DropFarR(r, pxs) = r x
+  min(DropGrow, max(1, cap / r)): grown at most to that radius, a bigger drop kept as it is. P41.w (m).
+- TODO: the out-of-process 64-bit compile helper noted under Later (not now), with the compile-time measurements.
+
+## 2.2.0-dev.105 (2026-11-09): CarDropsFarMax in pixels
+- The user (dev.104): with the 2 mm cap the far drops were gone again (a pixel is 3-5 mm of paint at the chase camera).
+  The cap is now a radius in the screen's pixels (1.0, 0.2-4): cap = it x pxs, so a far drop keeps a size on the screen
+  and is never grown beyond it (nor beyond CarDropsFar's factor).
+
+## 2.2.0-dev.106 (2026-11-09): GameReflDeck
+- The user: with REFLECTIONS on the whole picture and the car much darker (overcast, rain). The section's GameReflOurSky
+  (skyrefl.inc SrTint: gGlobalCB's SkyReflectionAverageColour/Light, ~2 million draws per 900 frames, the cars' too) set
+  their brightness x (1 - 0.55 x deck): x0.50 in the log. Now GameReflDeck (484, 0.8, 0.2-1): k = 1 - (1 - it) x deck.
+  (A first try added 484 to the section's kill list by mistake: C2078; it is in the menu rows, after 239.)
+- Also darker with the section on: wet ground k = 1 - 0.35 wet - 0.1 puddle in SsrApplyAt (not on car paint): not changed.
+
+## 2.2.0-dev.107 (2026-11-09): CarSkyProbe
+- The user: Reflections 0.0 -> 0.05 darkens the car at once (so not the reflections' amount). With Reflections > 0 the
+  sky probe is drawn (sky.inc SkyProbePass), and with it CrBefore swaps the cars' static cube (the game's clear day) for
+  the raw probe (not matched to the seen sky as PanoSky does), and SrTint gets our sky's colour. CarSkyProbe (485, 1,
+  0/1): 0 leaves the game's cube (the city cube still kept for CarCubeMiss). To compare in the game; then a brightness
+  match of the probe for the cars if 1 is the darker one.
+
+## 2.2.0-dev.108 (2026-11-09): ReflSkyLift
+- The user: "Reflections: our sky where the screen has none" (SsrSky, 166) is what darkens the car: the sky probe is the
+  sky's draw without the haze / the deck's glow seen on the screen, darker than the seen sky; the cars' paint gets it raw
+  (CrBefore) and PanoSky's match never brightened it (ratio clamped to 1). ReflSkyLift (486, 1, 0-1): the probe x a gain
+  in its draw (sky.inc SK13.w = g_probeGain): the seen sky's luminance (the panorama's 8x2 mip read back, now each second,
+  x the sky's level when kept divided by it) over the probe's own (5 faces' last mip but the lower, over the gain it had),
+  1 .. 4, smoothed. Logged with the panorama line (every ~10 s).
+
+## 2.2.0-dev.109 (2026-11-09): the new parameters' indices fixed
+- Since dev.102 each new parameter was inserted BEFORE the last one in g_p[] (the table is positional), so the indices
+  the code, the menu rows and kNewParams used were shifted: in dev.108 481 was CarDropsFar, 482 ReflSkyLift, 483
+  CarSkyProbe, 485 CarDropsFarMax, 486 CarRainSpeedHits (the user could not find CarSkyProbe; the REFLECTIONS rows showed
+  "far drops at most" and "more drops hit at speed"; the sliders drove other things). Reordered to 480 CarOvercast,
+  481 CarRainSpeedHits, 482 CarDropsFar, 483 CarDropsFarMax, 484 GameReflDeck, 485 CarSkyProbe, 486 ReflSkyLift.
+  Lesson: a new parameter goes after the LAST entry of the table, and its index is checked by listing the table.
+- CarOvercast up to 2 (over 1: brighter than the clear sky's light; the user wanted the car lighter).
+- The user's dev.108 findings: SsrSky (166) and ReflSkySource "seen sky only" make the car normal, the latter at the
+  cost of the edges' sky; ReflSkyLift (now really at 486) is meant to fix that with the probe kept.
+
+## 2.2.0-dev.212 (2026-11-22): matte foliage (foliage.inc)
+- User: the modern lighting (GGX/PBR) makes trees and leaves, esp. flat 2D sprites, glossy.
+- After each foliage draw in the main G-buffer (WindIsLeaves || SeasonTexLeaves || hash in scripts/NewLook_foliage.txt):
+  replay (own VS/GS, depth EQUAL) with a PS writing target0 = normal buffer alpha -> lerp(own, 1 - 0.12*545, 544),
+  target1 = spec buffer rgb x (1 - 544) (blend factor = amount, write masks A / RGB). The buffers' slots found by
+  matching g_air.normal / g_air.spec resources against the bound RTVs. Hooked in AfterDraw HKT(18).
+- Diag: cut-out PSs in the main view not counted as foliage are logged once each ("foliage diag: ...", texture hash) to
+  find the tree sprites' shader / textures. Log every 20 s: draws made matte / skipped.
+- Params 544 FoliageMatte (1), 545 FoliageSheen (1), in MATERIALS after the model's settings.
+
+## 2.2.0-dev.211 (2026-11-22): spray lit by the scene only
+- User: drops bright beige in one place, right in another (storm, sun 19 deg up). Log: our sun's light stays 1.00 under a
+  storm's clouds (clouds 1.00), so the sunlit-by-shadow-map spots got full sun on the drops.
+- PS_Smoke spray: no own sun term; mist 0.9 bgL(mip3) + 0.25 bg(mip5) + 0.05 sky; drops (bgL + 0.3 bg) x (1 + 0.35 fwdS) + 0.07 sky.
+- Open: our sun's light not dimmed by full cloud cover (check the leaves / tyre smoke too).
+
+## 2.2.0-dev.210 (2026-11-22): no tyre smoke on wet roads (it was the angular white sheets)
+- Log showed ~100-300 non-spray puffs beside ~190 spray ones: the "angular, bright mist" in the rain was TYRE SMOKE
+  (wheel slip in the wet; user's SmokeLife 10 s, SmokeSize 0.4), drawn with the smoke's noise threshold and lighting.
+- With spray on and the road wet: smoke emission x (1 - wet); the slip emits spray mist instead (25/s x e x wet x 533 x 541).
+- Drop texture: clusters thin out to the edge (gaussian radius, fewer drops) - no disc rims; drop s0 0.18..0.30, grow 0.25.
+
+## 2.2.0-dev.209 (2026-11-22): spray lit by the scene; softer mist texture; drops/mist settings
+- User: drops hardly visible; mist in game angular and white unlike the renders; glows in overcast weather.
+- PS_Smoke spray light: mostly the scene behind (tRainBg mip 3 x0.85-1.0, + mip 5 x0.2), sky 0.12-0.18, our sun 0.1 / drop
+  glints only (was 0.5*(sky+sun) + 0.45 bg: glowed under a grey sky).
+- Mist texture: softer threshold, faded to 0 inside the cell's circle (turned sprites cut the corners: angular edges).
+- Drops alpha x2 (0.12..0.24).
+- New params 538 SprayDrops, 539 SprayDropSize, 540 SprayDropVis, 541 SprayMist, 542 SprayMistSize, 543 SprayMistVis
+  (WET ROADS list, kParamVer 209, lang_p2).
+
+## 2.2.0-dev.208 (2026-11-22): spray drops: loose, round, half size; player speed from positions
+- User: the streak fan keeps its heading in a turn; wants just loose drops; drops 40-50 % too big; after a crash spray flew on.
+- Texture G regenerated: loose drops only (make_spray.py; v204 kept as make_spray_v204.py). VS: no streak quad, drops
+  rotated like the mist; velocity no longer packed in o[5].
+- Drop s0 0.22..0.38 -> 0.11..0.19, grow 0.35 -> 0.18.
+- Player car velocity = smoothed (0.1 s) position delta of DroneCam's frame, reset on >80 m/s jumps (physics velocity
+  kept going in crashes).
+
+## 2.2.0-dev.207 (2026-11-22): spray: less, traffic drops only, none over lawns, sits on the wheels in turns
+- Player rates: mist 22/6 -> 12/3, drops 32/8 -> 18/4. Traffic: mist off (looked like smoke), drops 22/6.
+- Inherited car speed: drops 0.72.. -> 0.5..0.65, mist 0.5.. -> 0.3..0.5 (in a turn the spray kept the old heading, off
+  the wheels). SprayBack: each particle born at a random moment within the frame (placed back along its relative path).
+- VS_Smoke LawnAt(xz): grass map (t86/t87, bound for the VS in SmokeDraw, saved/restored) -> spray alpha 0 over lawns.
+
+## 2.2.0-dev.206 (2026-11-22): lamp editor: no hiding lamps behind walls
+- LampHiddenYield (505, dev.179) off while g_viewR == 24: map lamps, far lamps and car lights are not dropped as hidden
+  behind the scene in the lamp editor (user: they vanished behind walls while editing). Gameplay keeps the optimisation.
+
+## 2.2.0-dev.205 (2026-11-22): spray tuning after screenshots
+- User: much better; player's spray = walls of white (too much), traffic's mist = smoke puffs on the road, the streak fan
+  should fly apart, not trail after the car.
+- Drops' streak oriented by velocity minus g_camVel (as seen): behind a moving car they fly back/out. Length cap 0.8 m.
+- Drops: a0 halved, player rate 70/25 -> 32/8, traffic 35/12 -> 28/8; light bg 0.6 -> 0.35.
+- Mist: a0 ~0.4x, bigger (s0 0.2..0.32, grow 0.55..0.85) and more often (player rear 22, traffic 24/8): a veil, not clumps.
+
+## 2.2.0-dev.204 (2026-11-22): spray = textured mist + flying drops; no wind
+- User: dev.203 looked like small tyre smoke; asked for a real spray texture; spray blown half across the map by the wind.
+- Own texture, generated: _NFSLight/assets/make_spray.py -> spray.dds (512x512 RGBA8 + mips; R mist clumps with fine drops,
+  G a fan of drop streaks along +u; 2x2 cells). Installed to scripts/NewLook_textures/spray.dds (ship it in releases!).
+  Bound at PS t19 (tDiffuse's slot, aliased: fxc allows it when one shader uses only one of them), saved/restored.
+- Puff kind 2 = drops: life 0.25..0.65 s, gravity, drag 0.8/s, die at the road; velocity packed into o[5] (3x8 bit,
+  0.25 m/s, +-32); VS draws a streak quad along the on-screen motion (length w + |v|*45 ms).
+- Mist + drops ignore the wind (relax to still air). Rates: player rear mist 18 / drops 70, front 6 / 25; traffic 10/4, 35/12.
+- Half-size pass keeps the kind: o[7] = floor(o[7]/10)*10 + 2.
+
+## 2.2.0-dev.203 (2026-11-22): spray was opaque white balls (user screenshot) -> thin low mist
+- a0 ~1/4 (0.008..0.022), s0 0.08..0.14, grow 0.35..0.55, growth 0.25+0.8*sqrt(age), life x0.4..1.0, up 0.25..1.05 m/s, settles 0.5.
+- PS: shape^3 edge, road-contact soft fade rad*1.5 (no flat-bottom domes), fade near the eye 2..6 m, light 2.0 -> 1.1, bg 0.45.
+- Wet needs the WEATHER section on or WetGround > 0 (RAIN EFFECTS alone does not wet the road).
+
+## 2.2.0-dev.202 (2026-11-22): water spray from wheels (Driveclub-style rain, step 1)
+- smoke.inc: Puff + kind (0 smoke, 1 spray) + grow; kSmMax 1000 -> 2000 (HLSL SmP[4000], within 4096 float4).
+- SprayEmit: player car 4 wheels from DroneCam_GetNitro (rear 45/s, front 18/s x amount x wet x speed factor (sp-6)/22, cap 1.6);
+  traffic from g_car (age>=2, not parked, seen <1 s, within 130 m fading from 80), wheels from bounds (rear 26/s, front 10/s).
+- Spray sim: drag exp(-2dt) to the wind, settles 0.25 m/s^2; radius s0 + grow*(0.3+1.2*sqrt(age)).
+- Wet = SecOn(S_WET) ? g_p[65] : 0; spray only above 0.05. Smoke now only if 411 on; SmokeDraw runs if smoke or spray.
+- o[7] = pixel size + 10 marks spray; VS_Smoke decodes, PS_Smoke: finer/softer noise, white-blue, forward scatter, 0.55 bg light.
+- g_sprayCars: carlights tracks traffic by day too while spray wants it.
+- Params 533 CarSpray, 534 SpraySize, 535 SprayLife, 536 SprayTraffic, 537 SprayLight (SmH.z) in WET ROADS & PUDDLES.
+- Log: "smoke: up to N puffs ..., M of them spray (wet W)".
+- Again caught a mid-line comment swallowing code (g_smData[3] time) before install: append comments only at line end.
+
+## 2.2.0-dev.201 (2026-11-22) — the seasons back
+- The user: "the seasons broke: switching only takes the grass away". dev.200's edit of SeasonInit put a comment in the
+  middle of the season buffer's line ("bd.ByteWidth = 114 * 16;   // ... bd.Usage = ...; bd.BindFlags = ..."): the
+  usage, bind and CPU flags were commented out; the buffer was made as a plain one (no Map, no binding as constants):
+  PS_Season / VS_Leaf read nothing (every season did nothing, the trees' map never made). The flags back.
+- Lesson: a comment added inside a line in an edit script: put it at the line's end.
+
+## 2.2.0-dev.200 (2026-11-22) — Spring (Season 3)
+- The user: "make spring, spectacular, I'll check it all at once". On the autumn's machinery (season.inc, PS_Season,
+  VS_Leaf / PS_Leaf), the spring's own settings mapped into its slots (SN0.yzw, SN1.x, SN2.z) + SN8 (x on, y colours,
+  z flowers; SeasonCB 114 float4s):
+  - trees: a share in bloom (a 7 m noise vs SpringBloomShare): pink / white / deep pink by SpringColours, clusters over
+    the crown (green between), the game's shading kept and brightened; the rest a fresh light green;
+  - lawns: a lush green; flowers in patches (two rotated grids of 0.11 m cells): dandelions, daisies with a yellow eye,
+    crocuses; far: a faint tint;
+  - the ground: petals instead of leaves (cells 0.085 m, round, no midrib, a few browning), far a pink average; the car
+    sweeps them up (the same swept map), whirls carry them;
+  - the air: petals (hl 9..15 mm), slower (0.3..0.75 m/s), more of them, tumbling (60 %), fluttering to the sides; PS_Leaf
+    draws them round with a notch at the tip (b.w 0.25).
+- Season max 3 (label); SeasonWinter() now 1.5..2.5; grass.inc: the blades stay in spring (they were off for >= 1.5).
+- New: 527 SpringBlossom 1, 528 SpringBloomShare 0.6, 529 SpringFlowers 0.7, 530 SpringPetals 0.6, 531 SpringPetalsAir 1,
+  532 SpringColours 2 (WIND & SEASON, after Season). Thrown up / whirls: the autumn's settings.
+- Installed by the waiter (the game was running).
+
+## 2.2.0-dev.199 (2026-11-22) — the night sky turns round our sun's own axis, by the clock
+- The user: the sky "turned once and that was it": fast at first, then still (time switched by hand too). dev.198's angle
+  was our sun's place seen round a pole of its own (38 deg N, +z), but our sun's path (SunPath: E, H, the noon height m)
+  turns round another axis: the angle ran unevenly and stalled.
+- Now (sunshadow.inc, SunPath): g_starPole = E x U (U = cos m H + sin m up: the sun's circle's axis) and g_starAng = the
+  hour (15 deg an hour, 0 at midnight), into SK17 (SkyCB 288 bytes, k[72]); sky.inc StarFrame / StarDir turn round it
+  (the same way as the sun). The aurora's "north" = the side of that pole above the horizon.
+- Installed by the waiter (the game was running).
+
+## 2.2.0-dev.198 (2026-11-22) — the night sky turns; the moon's glow and ring
+- The user (shots of dev.197): "all great", but the Milky Way turned into a rectangle on one side, the aurora cut off
+  sharply at its edges; asked for the stars and the Milky Way tied to the time (the Earth turning) and a glow / halo
+  round our moon.
+- Milky Way: the early-out at |v| > 0.42 cut the band near its wide core (a straight side): now 0.8, faded from 0.5.
+- Aurora: the top faded out (0.55..1.2 of the height span; was cut at 1), its hem wavy (noise on the height), softer
+  towards east / west (dh.y 0.05..0.45).
+- SkyTurn (526, on): StarFrame / StarDir: the sky turned round the pole (38 deg N, north +z) by our sun's hour angle
+  (SK10, also at night under the horizon), 0 at midnight (the Milky Way where dev.197 had it). The old stars on rows of
+  equal-area cells in that frame (no crowding at the pole; the atan2 grid's look otherwise kept).
+- Moon: MoonGlow (524, 1): a tight + a wide glow, also over our clouds (x 0.45..1 by their transmittance); MoonHalo
+  (525, 0.5): the 22 deg ice ring, reddish inside / bluish out. SK16.yzw.
+
+## 2.2.0-dev.197 (2026-11-22) — the Milky Way and the northern lights
+- The user's fun request ("в духе Осени и Зимы"): both, then Spring (next). The dev.77 stars kept as they are (dev.76's real
+  sky was reverted for "many problems"): the new layers are smooth, no point stars of their own, no rotation.
+- sky.inc main: MilkyWay(d): a band fixed in the sky (north +z), its core low SSW, across the zenith to NE; ragged edges,
+  mottled star clouds, a dark rift (3D value-noise fbm, Nz3 / Fbm3 from a hash: no seams); old stars' threshold lowered
+  along it (more stars there, the extra ones fainter). Aurora(d, el): 3 folded curtains 95..255 km high, ~650 km north
+  (SkyAuroraHigh -> 60 km: overhead); each view's hit on a sheet by a damped fixed point along the ground; bright lower hem,
+  drifting rays, slow pulses, colour by height (0 green, 1 violet hem/green/red-violet top, 2 red, 3 rainbow); a faint
+  glow low in the north. Both x night x (1 - SunDeck()), drawn before the game's layers / our clouds (they cover them);
+  in the reflections and the sky probe too (the same shader).
+- SkyCB + SK15 (MilkyWay 522, Aurora 519, colour 520, speed 521), SK16.x (523 SkyAuroraHigh): g_skyCb / g_probeSkyCb 272
+  bytes, k[68]. Menu: SKY after "Sky: stars"; Russian labels in lang_p2.inc.
+- Strengths are guesses (aurora peak ~0.03 like the brightest star, the Milky Way ~0.0035): to tune by the user's shots.
+
+## 2.2.0-dev.196 (2026-11-22) — the far mountain, take two: it is in the G-buffer
+- dev.195 did nothing (the user: "Ничего не изменилось"): no "far backdrop" line in the log; the Shift+X pick was a G-buffer terrain shader (6397da70d4d1dc45). The mountain is a deferred pixel past 3000 m, and PS_Sun's `dist > 3000` branch only added AirLight (AIR off for the user: nothing) and kept the game's clear-day light while the city got the deck.
+- That branch now, under a thick deck (SunDeck(), as the city): the game's light x FarDeckSky (516, default 0.7 -> 0.55, label "Far mountains: light, overcast") and the deck's grey fog over it, FarDeckFog (517) x the deck; the fog's colour as the deck's light on a roof (the game's irradiance cube's 6-way mean^2 x 4 x 1.6 x (1 - 0.3 rain) x SkyOvercastLight, x0.75) x the new FarDeckFogLight (518, 1.0).
+- LightCB + P42 (C++ and HLSL, after P41).
+- Not verified in game yet.
+
+## 2.2.0-dev.195 (2026-11-21) — the far mountain under a cloud deck
+
+- The user (dev.194, more FPS; optimisation paused): the far mountain does not take the effects, stands out (in rain
+  most). Shift+U capture + Shift+X pick.
+- Found: in every capture view (shadows, haze, cascades, sky light) the mountain is its own colour: it is the far
+  backdrop (KlNote "back"), drawn forward after our passes (the G-buffer passes treat > 3000 m as far scenery anyway).
+  Its PS is ours since 1.98c (water.inc PS_Backdrop): only the sun's direction was taken from ours; under a thick deck it
+  stayed sunlit (KeyLightColour x N.L + the game's clear-sky ambient), the city around it darkened (SunDeck: the sun x
+  SkyOvercastSun, the sky light the deck's). The user's AIR section was off: no haze on it either.
+- Now PS_Backdrop (BD1): the deck (as SunDeck, the cover alone), the sun x lerp(1, SkyOvercastSun, deck), the sky light x
+  lerp(1, FarDeckSky, deck), its reflection x (1 - deck / 2), the sun's scattering glow x (1 - deck), and the fog's
+  colour (the game's gradient) moved up by FarDeckFog x deck. BdBefore no longer needs our sun (the deck's part works
+  with the game's too; the sun's direction still only with ours).
+- New FarDeckSky (516) "Far mountains: sky light, overcast" 0.7, FarDeckFog (517) "Far mountains: fog, overcast" 0.6
+  (SUN & MOON, after "Far mountains lit by our sun").
+- Checked: build OK, PS_Backdrop compiles; installed (the game closed). In game: not yet. Rain's wetness on it: not done.
+
+## 2.2.0-dev.194 (2026-11-21) — lamp shadows: soft only where it shows
+
+- The user's lamps-only profile (dev.193, night, 5120 x 1440): lamps 4.25 ms; the full-size pass 1.78 -> 1.48 (dev.192);
+  quarter size -1.38 ms but too smeary (the user: kept for editing lamps only); the shadow maps' reads ~1 ms (the light
+  pass), the screen rays ~0.7; the night lamp items measured at last (dev.193).
+- Found: in the split (LampResolution 1) PS_LampsB gave all 4 strongest of a pixel the soft map shadow (blocker search 6 +
+  filter 6 reads) within LampDetailDist (120 m) whatever their share, LampSoftShadows not applied there; and the pixel's
+  strongest got the soft shadow + its screen ray there although LampSurfAt works it out again at full size (with
+  LampShadowReuse off, as here, that value fed only the bounce's take-off).
+- Now: the strongest within LampDetailDist: the map's hard shadow, no screen ray, in PS_LampsB. The others (and the
+  non-split path, and the strongest at full size): soft only within LampSoftDist and for a lamp giving at least
+  LampSoftShare of the pixel's lamp light, else the hard one (2 filtered reads).
+- New LampSoftShare (514) "Lamp soft shadows: min share" 0.15, LampSoftDist (515) "Lamp soft shadows up to, m" 60
+  (capped by LampDetailDist); cbuffer LampMisc4 (LampCB misc4). Bench (night): "every share" (0), "to 120 m".
+- Checked: build OK, PS_Lamps / A / B / LampFull / LampFullAll / Sun compile; installed (the game closed). In game: not yet.
+
+## 2.2.0-dev.193 (2026-11-21) — the pass profile runs the night's lamp items
+
+- The night's lamp items (headlight beams, car lights, glow, shadows, the split's tests) were never measured: the list is
+  capped at kPpWinMax 48 items a scene and they come last (the user's dev.189 profile: no lamp item at night). Now 96.
+- New item "lamps at a quarter size, not as set" (LampResolution 2; night, slow: its switch remakes targets).
+- (dev.192 was installed a few minutes before with only the change below; this one on top.)
+- Checked: build OK, installed (the game closed). In game: not yet.
+
+## 2.2.0-dev.192 (2026-11-21) — the full-size lamps' second pass: only its own pixels
+
+- The user's profile (night, 5120 x 1440): "lamps: at full size (before the sun)" 1.78 ms: PS_LampFull then
+  PS_LampFullAll, both over the whole screen. PS_LampFullAll read the G-buffer and worked out the split's light
+  (LampRestAt) on every pixel only to discard all but the few needing every lamp (no texel of the split on that surface).
+- Now PS_LampFull marks those pixels (a 2nd target, R8 at full size, g_lampFb, 7 MB) and writes 0 there instead of
+  discarding; PS_LampFullAll reads the mark (t47) first and leaves at once elsewhere.
+- Checked: build OK, PS_LampFull / PS_LampFullAll / PS_Sun compile. In game: not yet.
+
+## 2.2.0-dev.191 (2026-11-21) — night: the moon's shadow mask at a quarter size
+
+- The user's pass profile (dev.189, 5120 x 1440, RTX 3080): night +16.7 ms (day +13.2). At 02:00 the sun shadow mask still
+  0.90 ms and the shadow maps 0.39: with "Night light" (MoonShadows 137, on) our maps and mask serve the moon (MoonLight
+  0.05: faint, soft). Other findings, not acted on yet: lamps 4.7 ms at night (light pass 2.17 + full size 1.78 + glow
+  0.50 + tiles 0.25); the half-res pass 2.6 (sky occlusion 1.2-1.5 of it); grass outer rings ~0.85; clouds ~1 by day;
+  spikes up to 9 ms (half-res, lamp light pass); lamp shadow maps cheap (all maps 0.39): skipping cube faces not worth it.
+- New MoonMaskQuarter (513) "Night: moon shadow mask 1/4 size" on: at night (g_nightF > 0.95, back under 0.85; the moon on
+  our maps) the mask's raw and smoothed targets at a quarter of the frame (1280 x 360 here), not half: about a quarter of
+  their pixels. The targets are made anew at the switch (once at dusk / dawn). SsScale() (hlsl) 4 when the mask is under
+  a third of the frame. The city's shadow (t72) at night every 4th frame, not every other.
+- Bench: "night: moon mask 1/4 size (off: costs)" (night, slow). "Night light" itself not added: its switch takes 60
+  frames to act (g_ssNight), the 8-frame toggling would mix the two.
+- Checked: build OK, the 3 mask shaders compile; installed (the game closed). In game: not yet.
+
+## 2.2.0-dev.190 (2026-11-21) — car lights: out of the view / hidden behind the scene left out
+
+- The user, dev.189 (hidden lamps right again): "where I don't see, don't draw" elsewhere; car lights first.
+- Before: the traffic's lights had no view or hidden test: the cap/4 (64) car slots were mostly full ("+ 64 car lights"),
+  many on the streets behind the houses or behind the camera.
+- Now each car light, as the map lamps: out of the view (LampViewMargin; past it LampOutOfView's smaller sphere, its reach)
+  left out; hidden behind the scene 3 frames in a row (LampHiddenYield, sphere min(0.75 reach, LampHiddenR), the tiles'
+  depth) left out. The hysteresis per car slot and light (c * 4 + q). Their slots go to the map lamps.
+- Counts: the menu's lamps line "car lights N, H hidden, O out of view", the lamp debug log line, the Shift+U log line.
+- Checked: build OK; installed by the waiter when the game closes. In game: not yet.
+
+## 2.2.0-dev.189 (2026-11-21) — hidden lamps at 5120 x 1440
+
+- The user, dev.188: lamps behind buildings no longer drop out (no blue). The log: "hidden (gave way) 0, far skipped 0"
+  all the time; the swap chain 5120 x 1440, lamp tiles 160 x 45 = 7200.
+- Cause: TzRead kept the tiles' depth only up to 4096 tiles (g_occFar / g_occNear / g_occSky); past that it skipped
+  silently, so nothing was ever found hidden (the earlier tests were at a smaller size).
+- Fix: kOccMax 32768 (8K's 240 x 135 fits); over it, one log line "hidden lamps: ... not tested".
+- Checked: build OK, installed (the game closed). In game: not yet.
+
+## 2.2.0-dev.188 (2026-11-21) — the lamps' view margin a setting
+
+- The user, dev.187 (the states over the map, clear now): asked to set the side angle added round the view.
+- New LampViewMargin (512) "Lamps: view margin round, deg" 20 (0..60): added to the camera's half angle (was 0.35 rad
+  fixed); past it a lamp counts as out of the view (LampOutOfView's smaller sphere), near list and far lamps alike.
+- The page: /state and /shot carry "margin"; drawn as dotted lines outside the view's sides.
+- Checked: build OK, the page's script parses, installed (the game closed). In game: not yet.
+
+## 2.2.0-dev.187 (2026-11-21) — the lamps' states on the lamp map page (over its picture)
+
+- The user, dev.186 (Shift+U made): asked the same over the lamp map page and its picture (lampmap_bg).
+- The game (LampStateSnap): {"cam","fwd" (flat),"half" (the view's half angle from above),"carLit","l":[[x,z,state,index]]}, states
+  as the dots + 6 = in the list but out of the view. GET /state: live, 4 times a second, while "Debug: lamp state" (504) and
+  "Lamp map page link" (494) are on; GET /shot: the last Shift+U, also NewLook_capture\lamps_state.json.
+- lampmap.html, new "Состояния ламп (отладка)": live / last Shift+U (dashed magenta view sides; a new shot centres the map
+  on it), the rest of the lamps paler, rings 50/150/250 m, a legend with counts, "сохранить вид PNG" (the canvas with the
+  picture).
+- Fix: lamps_150m/600m.png (dev.186) had red / yellow the old way round; now as the dots (2 red far, 3 yellow cut).
+- Checked: build OK, the page's script parses, installed (the game closed). In game: not yet.
+- Then (the page only, same build): the user, seeing it work: the other lamps too alike (light blue next to cyan / blue). With a
+  shot or live states shown, the rest of the map lamps are grey at 20 % ("остальные лампы серые и на 80% тусклее", on by default).
+
+## 2.2.0-dev.186 (2026-11-21) — lamps out of view with a smaller sphere; the lamps' map from above on Shift+U
+
+- The user, dev.185: hidden lamps right now (blue: no light, shadow map, glow or cheap light). Facing a wall: 111 lamps in the
+  list (+34 car lights), most behind / round the camera: every lamp within its sphere's radius (60 m here) was taken all
+  round. Asked: the lamps behind loaded about half as far (behind, only a near post matters), a setting; and a debug picture
+  showing which lamps out of the frame are loaded.
+- New LampOutOfView (511) "Lamps out of view: reach x" 0.5 (0.1..1): a lamp whose centre is out of the view (past viewAng,
+  the camera's half angle + 20 deg) is taken only if within that many times its sphere (vRad), or that smaller sphere
+  reaches into the view. The far (cheap) lamps the same (gRad).
+- Shift+U (with the capture) also writes NewLook_capture\lamps_150m.png and lamps_600m.png (LampMapPng, 1024 px): from above,
+  the view up the picture, the camera magenta in the middle, the view's sides white, rings every 50 / 200 m; each lamp in
+  the debug dots' colours (the states are made for that frame even with the debug off); in the list but out of the view:
+  cyan. The log: "lamp map: ... (full light: N in the view, M out of it)".
+- Checked: build OK, installed (the game closed). In game: not yet.
+
+## 2.2.0-dev.185 (2026-11-21) — hidden lamps out of the list
+
+- The user, dev.184 (sphere 3 m, facing a house with lamps ~30 m behind it): a few blue, most still green (full light).
+- Cause: a hidden lamp was only ranked last (x0.02, then 1 / (d + 1) in "distance only"); with room left in the list (not
+  full there) it kept its full light. Blue showed only for those that also found no room.
+- Fix: hidden 3 frames in a row -> not in the list at all (blue); the far (cheap) lamps already skip it (OccStep). Coming
+  round a corner it comes back as soon as a depth read (2+ frames old) sees it: a few frames' delay possible.
+- Checked: build OK. In game: not yet.
+
+## 2.2.0-dev.184 (2026-11-21) — the hidden test's sphere capped
+
+- The user, dev.183: the bands right (distance only kept for now). The hidden test feels like a short ray: lamps behind an
+  overpass not found hidden.
+- How it works: the light sphere (3/4 of min(glow radius, light reach)) on screen (+20 %), hidden only if no tile there sees
+  sky and its near side (d - r) is past every tile's furthest surface; lamps nearer than r + 5 never. With the lamps' radius
+  60 the sphere was 45 m: its rectangle took in the far road / sky almost always, and nothing within 50 m was tested.
+- New LampHiddenR (510) "Hidden test: sphere up to, m" 15 (3..60): the sphere at most this big (near list and far lamps). A
+  lamp found hidden still gets the cheap light past 30 m.
+- Checked: build OK. In game: not yet.
+
+## 2.2.0-dev.183 (2026-11-21) — lamp debug colours swapped
+
+- The user, dev.182: the bands work (green, then red, then yellow) but read red as worse than yellow. Swapped: yellow = cut
+  (in reach, no room: the cheap light), red = beyond the reach (the cheap light). Green / grey / blue unchanged.
+
+## 2.2.0-dev.182 (2026-11-21) — "Lamp priority: distance only"
+
+- The user, dev.181 (dots): still red (cut) lamps along the road near by while lamps on a building far off are green; asked
+  for a switch: no priorities, only the distance from the camera and whether buildings hide the lamp.
+- New LampDistOnly (509) "Lamp priority: distance only" 0: the list's rank = 100000 / (d + 1), a hidden one (505) 1 / (d + 1)
+  (after every seen one); the groups' priorities (0 "never cut" too), brightness and the bands not used. The cars' lights
+  the same (still their own quarter of the list).
+- A likely cause of dev.181's picture (not checked): a group with priority 0 ("never cut", x1e6, above the bands) on that
+  building.
+- Checked: build OK. In game: not yet.
+
+## 2.2.0-dev.181 (2026-11-21) — lamp priority by distance bands
+
+- The user, dev.180 (dots): which lamps get cut looks like guessing (red ones scattered near and far, no clear radius);
+  wanted: a near band (~80 m, adjustable) kept first, cut only if it alone overfills; then to ~250 m; beyond: cheap if the
+  limits are reached; the middle band all cheap when the near band holds more than some number.
+- LampsUpload: after the rank x priority, a band base (priority > 0 only; 0 "never cut" keeps its x1e6): near band
+  (LampBandNear 506, 80 m) +2000, middle band (LampBandMid 507, 250 m) +1000, beyond +0; the rank capped at 999 below it. A
+  hidden lamp (505) gets no base. LampBandMidOff (508, 0 = never): more lamps than this in the near band last frame: the
+  middle band gets no base either. The cars' lights get the same bases (their own quarter of the list as before).
+- Menu lamps line: the near band's count, "middle band off".
+- sections.inc: + 506 507 508 after 505 (68 rows).
+- Checked: build OK. In game: not yet.
+
+## 2.2.0-dev.180 (2026-11-21) — the hidden test tighter, hidden far lamps skipped, cut lamps stay red
+
+- The user, dev.179 (dots): better, but facing a wall many lamps behind it still green; a whole layer behind a building drawn
+  for nothing; lamps near by on the road yellow while barely seen far ones are green.
+- The hidden test took the glow's radius (vRad: 60 m here): the sphere's rectangle almost always took in sky tiles over the
+  building, and its near side (d - 60) was rarely past the wall. Now 3/4 of min(vRad, lRad) (lRad: the light's own reach to
+  the cut-off), at least 3 m: its outer quarter lights ~1/5 at most.
+- OccStep (MapLamp.occAt): the hidden count stepped once a frame per lamp, for the list's candidates and the far lamps; a far
+  (cheap) lamp hidden 3 frames in a row is skipped too (counted with "nothing to light").
+- Debug dots: a cut lamp (in reach, no room) stays red after it is given the cheap light (dev.177-179 turned it yellow: one
+  could not tell "cut" from "beyond its reach"). Yellow now: beyond the list's reach (or its group's own), cheap light.
+- Checked: build OK. In game: not yet.
+
+## 2.2.0-dev.179 (2026-11-21) — hidden lamps give way; the list ranked by what one sees
+
+- The user, dev.178 (the dots): the "going out" was the hand-over to the cheap far lamps; but which lamps keep a full light
+  looks random: many behind a building (unseen) in the list, lamps right by the camera (the bridge) cut to cheap.
+- Ranking (LampsUpload): was Lum3(col) / (d^2 + 4) x priority: a very bright group far off (HUGE_quad_lamp, brightness 153)
+  outranked dim lamps near by. Now sqrt(Lum3) x lRad^2 / (d^2 + lRad^2) x priority (lRad: its light's reach to the cut-off):
+  the share of the view it lights. The cars' lights on the same scale (their reach: traffic / tail light reach, x1.5).
+- New LampHiddenYield (505) "Lamps hidden by walls give way" 1: PS_TileZ's 8 x 8 blocks (furthest surface, sky) copied to a
+  staging texture (3 in turn, read 2+ frames later with DO_NOT_WAIT: TzCopy / TzRead), kept per 32 px tile. OccHidden: the
+  lamp's sphere (vRad) on screen (+20 %), no sky in its tiles and its near side (d - r) past their furthest surface x1.05 + 3 m:
+  hidden. 3 frames in a row (MapLamp.occN) -> its rank x0.02 (still lit if there is room). Needs "Lamps cut per tile by
+  depth" (258) on (the tiles' depth ranges are made only then).
+- Debug dots: blue = hidden and given way (not in the list); the log line counts them.
+- sections.inc: Section.adv 64 -> 80 (the lamps' list is 65 rows now: + 505 after 500).
+- Also (the user: yellow dots over a district not loaded, seen from high up): with 505 on, a far (cheap) lamp whose sphere
+  has no surface in its range on screen (the tiles' nearest .. furthest, now kept too) is not drawn: OccNothing; the debug
+  log line counts them ("far with nothing to light").
+- Checked: build OK. In game: not yet.
+
+## 2.2.0-dev.178 (2026-11-21) — the lamp debug dots shown
+
+- The user, dev.177: LampDebug on, nothing shown. The log had its counts (in the list 240 + 16 car lights, far 275, cut 0):
+  the dots were made, but TrPathPresent is called at Present only when TvOn() (the traffic paths).
+- Fix: called when TvOn() or LampDbgOn().
+- Seen in dev.177's log: with the traffic on, 16 car lights, 0 cut: the car cap works there.
+
+## 2.2.0-dev.177 (2026-11-21) — traffic lights no longer black out map lamps; lamp state debug dots
+
+- The user, dev.176: the dark wedge gone. But lamps (fairly near ones too) go fully dark and come back as the camera turns,
+  not handed to the cheap far lamps; started once the traffic was on again (the list full).
+- Cause: LampsUpload added the traffic cars' lights (up to 4 a car, within 300 m, ranked x3) AFTER the far list was made. Once
+  the 256 slots were full they pushed map lamps out of the list, and those were in neither list: no light at all.
+- Fix: the car block moved before the far list (a map lamp pushed out goes to the cheap far lamps, past 30 m), and the car
+  lights get at most a quarter of the list (cap / 4: 64 of 256), their best by rank (a partial selection sort over all).
+- New LampDebug (504) "Debug: lamp state (x-ray dots)" (lamps section, after LampZones): a dot on every map lamp looked at,
+  drawn with the traffic paths' lines (trafficviz.inc, TrPathPresent: on the back buffer, dimmed behind the scene): green in
+  the list, yellow far (cheap), red cut (in reach and view, no room), grey out (knocked down / no post). The menu's lamps line
+  shows the car lights' count and whether any are cut; the log every 5 s: "lamp debug: ...".
+- Not done: lamps hidden behind buildings still take slots (no occlusion in the ranking): the dots will show how many.
+- Checked: build OK. In game: not yet.
+
+## 2.2.0-dev.176 (2026-11-21) — far beams / points no longer wipe the lamp light under them
+
+- The user, dev.175: a dark cone-shaped patch in a near lamp's light (ground and air), gone with Far cones 0.
+- Cause: FarGlowDraw draws with g_blendAir (colour = src.rgb + dest x src.a); PS_FarGlow and PS_FarCone returned alpha 0
+  (since dev.167 / dev.170), so every pixel a far beam (or a far glow point's quad) covered lost the lamp light already there.
+  The beams' quads are big: a dark cone. The points' small holes were there too since dev.167.
+- Fix: both return alpha 1 (src + dest).
+- Checked: offline compile, build OK. In game: not yet.
+
+## 2.2.0-dev.175 (2026-11-21) — "Far cones: from"; beams soft where they meet things
+
+- The user, dev.174: simple cones come in too near (over the lamps' own beams); hard ugly edges where a beam meets a wall /
+  gantry (a cyan beam by the rails).
+- New FarConesFrom (503) "Far cones: from, m" 150 (30..1000): VS_FarCone x smoothstep(from, from x 1.2 + 10, d). The glow
+  header [1]: z = 453 x 68 / 0.3 (dev.174's two in one), w = 503.
+- PS_FarCone, every quality: the beam fades into what is in front of it over its own width there (z tanC + 0.15, at least
+  3 m), not the hard cut of quality 1 (dS < dF - 2 discard); quality 2-3 keep their extras.
+- menu.inc kParamVer { 503, 175 }; sections.inc lamps list + 503 (63).
+- Checked: offline compile, build OK. In game: not yet.
+
+## 2.2.0-dev.174 (2026-11-21) — far cones follow the near beams; glow in the middle distances
+
+- The user, dev.173: streaks gone. But: the far cones far too strong far off (the near beams are only faint, "atmospheric");
+  a control for the cones wanted; still no glow in the middle distances; near-ish lamps seem left out ("the far ones count
+  in the limits").
+- Far cones: their strength now x "Lamp glow: cone" (453) x "Lamp glow in the air" (68) / 0.3 (glow header [1].z w), and the
+  base halved (502 x 0.025). Far cones: strength (502) stays the far ones' own control.
+- Middle distances: a lamp among the near ones got far-glow weight 0 (its own glow in the air), but that fades ~1/distance at
+  the same angle: now its weight goes 0 -> 1 between 40 and 120 m (smoothstep), so the far glow fills in for it.
+- Checked: the log of dev.173: lamp zones took none out (0 lines); far lamps (in lamps) 0.2-0.4 ms. The near list ranks by
+  brightness / distance^2 (far lamps never push near ones out unless the 256 slots are full, as with "Lamps drawn up to" 630 m
+  from high up). Offline compile, build OK. In game: not yet.
+
+## 2.2.0-dev.173 (2026-11-21) — the real cause of the stretched beams: the glow header
+
+- The user, dev.172: still streaks; only Far cones 0 removes them; the lighting near by broken in bands too.
+- Cause: dev.171's edit of GlowBuild left `H[2] = strength; H[3] = MainW();` behind a `//` comment on the same line. The header's
+  screen width stayed 0, so the cones' least width (1.5 px in metres: 1.5 / ppm, ppm from max(H.w, 1)) came out ~1000x too
+  wide: beams hundreds of metres across, cut only by the depth (the bands, also over the near street), 12 ms. The far glow's
+  strength was 0 too (the points gone).
+- Fix: the two on their own line; both VS draw nothing while H.w < 64 (a guard). dev.172's whole-quad culling kept.
+- Checked: offline compile of the 4 shaders, build OK. In game: not yet.
+
+## 2.2.0-dev.172 (2026-11-21) — far beams stretched over the screen fixed
+
+- The user, dev.171: "the beams are stretched over the whole map", lamps pass 11.99 ms.
+- Cause: since dev.171 the far glow and cones start at 30 m (not at the near lamps' reach). A beam's quad then often had a corner
+  behind or right at the eye; VS_FarCone dropped only that vertex (w < 0.05), and the other three spread its triangles over the
+  whole screen (full-screen overdraw: the 12 ms).
+- Fix (NewLook.hlsl): VS_FarCone checks all four corners (start width and end width) and drops the whole beam if any is less than
+  2 m in front of the eye; VS_FarGlow drops the point if its centre or the size probe is under 2 m, a corner under 1 m.
+- Checked: offline compile of VS/PS_FarGlow, VS/PS_FarCone (ps_4_0/vs_4_0); build OK. In game: not yet.
+
+## 2.2.0-dev.171 (2026-11-21) — far cones even across, no gap after the near glow
+
+- The user (screenshots): (1) a cone bright to a hard line on one side, faded on the other, in every quality: the
+  across / along coordinates were interpolated over the trapezoid's two triangles. Now PS_FarCone finds them from the
+  pixel's own point (its distance down the axis and off it, the lamp and the cone's tangent passed flat), x >= 1 cut.
+  (2) the middle band without cones (a lamp with only its ground light): a lamp left out of the near lamps (256 a frame
+  by score) nearer than the far glow's start (LampFarReach x 0.85) had no glow at all. Now points and cones start at
+  30 m for every lamp not among this frame's near lamps: a per-lamp weight (t101, R32F, eased 0.15 a frame on the CPU
+  from the near list) - no doubled glow, no pop. Dimmer-with-distance from 300 m. Groups with their glow off: no far
+  glow either. Shaders compile; not run in game yet.
+
+## 2.2.0-dev.170 (2026-11-21) — far cones (spot lamps' beams far off), in 3 qualities
+
+- The user: cones far off, in several qualities to compare look and cost. 501 FarCones "Far cones: 0 off, 1-3 quality"
+  (1), 502 FarConesK "Far cones: strength" (1). The glow list now 3 float4 a lamp (place + beam length 4..10 m from
+  the group's radius | colour + cone cosine | beam direction) and a 2nd header (cones' strength x0.05, quality).
+  VS_FarCone: a quad along the beam facing the eye, wider down it (tan of the cone, max 1.5), at least 1.5 screen px;
+  the same instanced draw count as the points, lamps without a cone culled in the VS. PS_FarCone: 1 simple (soft
+  across, fading along, a hard cut behind nearer things); 2 soft (+ its foot fades into the ground over 3 m, brighter
+  seen across); 3 best (+ 1/z^2 from the lamp, an exp core, forward scattering looking up the beam).
+- The points: a spot seen from behind x0.3..1. Cost: in "far lamps (in lamps)" of the pass profile (with the points
+  and the lamp probes). Shaders compile; not run in game yet.
+
+## 2.2.0-dev.169 (2026-11-21) — far glow smaller and dimmer
+
+- The user (dev.168 screenshots, Far glow strength 0.6): still big round blobs, blown out. Sigma 1 screen px (was 2.5;
+  the quad 2 sigma each way: still a pixel of the half-size lamp target), strength x0.15 (was 0.35), no longer x the
+  lamp light (LampPower 2.5 in the user's ini: the core saturated into a disc). Shaders compile; installed by the waiter
+  when the game closed.
+
+## 2.2.0-dev.167 / dev.168 (2026-11-21) — lamps by the game's zones, far glow, our memory report (PLAN_2.3 steps 3, 4, 5.3)
+
+- LampZones (500, "Lamps: out where the game has none", on): no list of loaded zones needed: up to 256 map lamps a frame
+  (3..70 m, in view) are looked up on the frame's depth (VS/PS_LampProbe, a 256x1 R32F target at the lamp pass, after
+  FarDraw; read back 2+ frames later, 3 staging copies). 13 points round the lamp (0, +-0.35, +-0.8 m on each axis):
+  something within 0.5 m + 0.4 % -> "there"; the eye past 6+ of them -> "empty"; nearer things -> nothing known.
+  10 empty looks 0.2 s apart (dev.167: 6 / 0.15 s took a lamp out for 24 ms as its zone loaded) and none "there" -> the
+  lamp is an orphan: its light fades (near, far lamps; knocked-down style dot in the editor); seen "there" -> back.
+  Session only. Log: "lamp zones: lamp N at x y z ...". Names g_lp* (g_probe* are the sky probe's, sky.inc).
+- Far glow (498 "Far glow: up to, m" 2000, 499 "Far glow: strength" 1): every lit map lamp (not off, knocked, orphan) a
+  gaussian point drawn instanced into the lamp light target after the far lamps (one draw; the list on the GPU, rebuilt
+  every 15 frames: t117 [0] from/to/strength/screen width); fades in past LampFarReach x 0.85, out over the last 20 %,
+  dimmer further off; hidden by the depth. dev.167 (the user, screenshot): halos hundreds of pixels wide and too
+  bright: the size came from the view record's rays (~80x off). dev.168: sized by FarClip of 1 m across (2.5 screen
+  px sigma), strength x0.35 (was x2), x (from/d)^0.7.
+- Memory (5.3): every CreateTexture1D/2D/3D/CreateBuffer of ours goes through NlTex*/NlBuf (file:line = site) with a
+  SetPrivateDataInterface tag released with the resource. MemReport in the log 3 min after start, then every 5 min.
+  First numbers (dev.167, 5120x1440, all sections on): ours 1484.6 MB (textures 1482 MB in 100, staging 1 MB, buffers
+  1.3 MB), free address space 2012 of 4095 MB. Biggest: sunshadow.inc SsDepthTex 576 MB (9 maps 4096^2 R32: near, cars 1
+  and 2, kept 1-3 twice), newlook.cpp:1601 (the shared target helper) 510 MB (65), lampshadow 192 + 48 MB, grade 37.5,
+  sky 36, water 28+14+14, season 14. Next: one spare for the kept maps (-128 MB), D16 or smaller car maps.
+- Verified: new shaders compile (d3dcompiler_47 with the cloud common prefix); dev.167 ran 3 min in game (cache
+  rebuilt: 64 compiled, 0 failed), memory report ok, one probe out/in at load. dev.168 not run yet.
+- Also seen: MW2012FpsUnlock logs NewLook.asi+0x5A31E (PropScan) and +0x88FF5 (TlMgrScan) access violations: our
+  __try-guarded memory scans (first-chance, caught), not crashes.
+
+## 2.2.0-dev.166 (2026-11-21) — clouds: reach, base, thickness (PLAN_2.3 step 2)
+
+- The user: the clouds look too far off, maybe a cost too. Before: the march ran from the layer's entry to +30 km, faded
+  by exp(-t0 / 60 km); the layer fixed at 1500..5000 m.
+- New: 495 SkyCloudDist "Sky: cloud reach, km" (20; 5..60), 496 SkyCloudBase "Sky: cloud base, m" (1500),
+  497 SkyCloudThick "Sky: cloud layer thickness, m" (3500). Sky section: base/thickness after cloud size, reach first
+  under quality. kParamVer dev 166.
+- sky.inc: SkyCB + SK14 (x reach km, y base, z thickness; 0 = as before); CL0 / CL1 are macros on it, CLDIST the reach.
+  The cbuffers (g_skyCb, g_probeSkyCb) 224 -> 240 bytes, k[60], memcpy sizeof(k).
+- The march: no march when the layer's entry is past the reach; t1 capped at the reach; each sample's alpha x
+  CloudReach(t) = 1 - smoothstep(0.72 R, R, t) (no edge at the horizon); fadeF x CloudReach(t0), so under a thick deck
+  what is past the reach is the deck's grey (as the 60 km fade before). Reprojection depth clamp min(30 km, reach).
+  Cloud-shadow heights: base + 150 .. base + min(2200, 0.63 x thickness).
+- Verified: all 9 sky shader variants compile offline (d3dcompiler_47, ps_4_0: main/clouds/shadowmap/resolve, SKY_SEC,
+  SKY_SQRT); game alive 80 s with dev.166. Not verified in game: the user's ini has SecSky=0 (the section off), so
+  the look and the cost are for the user to check (clouds ms in the pass profile, looking at the horizon).
+
+## DroneCam 1.1.0-dev.7 (2026-11-12) — NFS13Fix's 240 Hz simulation
+
+- NFS13Fix runs the game's simulation at its FrameRate (0 = the monitor's refresh: 240 Hz here), MW2012FpsUnlock kept it at 60.
+  DroneCam's FixedStep=60 took each camera update (one per simulation step) as 1/60 s: speed, acceleration, drift 4x too
+  small: no drift camera, "like the default one" (the user). Now with NFS13Fix and FixedStep=60, the step is NFS13Fix's
+  rate worked out as it does (NFS13Fix.ini [Fix] FrameRate, else the monitor's rate). Log: "NFS13Fix (GAMEFIX) in the
+  game: its simulation at 240 Hz". Verified: the line, 240 camera updates/s; the drift itself is for the user to try.
+
+## 2.2.0-dev.165 (2026-11-12) — NFS13Fix's DLSS / FSR with NewLook (no ReShade)
+
+- dev.162: nested Present / ResizeBuffers call DXGI's code past the hot-patch jump (CleanEntry: prologue from disk + jmp +5).
+  Not enough alone: the loop went through the Steam overlay deeper.
+- dev.163: the real fix of the Present loop: NFS13Fix makes a throwaway swap chain (borderless.cpp) before the game's
+  device; we hooked Present there, before the Steam overlay hooked: the order reversed -> round and round. With
+  NFS13Fix the factory's swap chains are not hooked until the game's device is (the game's own one from
+  D3D11CreateDeviceAndSwapChain). Verified: alive 100 s, no ReShade.
+- dev.164: NFS13Fix's borderless back buffer is the monitor's (5120x1440) for a 2560x1440 game: the scene test
+  (ScnNote) and the shape tests (sun pass, MainTarget, sky) now use the scene's size (MainW / MainH), not the back
+  buffer's. Effects on with DLSS (scene 1707x480 / 2970x836).
+- dev.165: NFS13Fix hooks Draw / DrawIndexed / UpdateSubresource only when DLSS / FSR gets turned on (lazily) and only
+  over "8B FF 55": our jump at the start made it refuse ("unexpected prologue"): the scene in a band, no FPS gain (the
+  user's screenshot). Now our jump goes at +5 (over "push -1; push imm32", a stub pops ebp and jumps to ours): its
+  start left for NFS13Fix: the game -> NFS13Fix -> ours -> D3D. Verified: all 6 variants "detoured", menu switching
+  dlss / fsr, running 1707x480 -> 5120x1440 with our effects on.
+- RTSS (RivaTuner) 7.x crashes at the start (RTSSHooks.dll+367fa) with NFS13Fix and no ReShade, NewLook or not.
+
+## 2.2.0-dev.161 (2026-11-11) — NFS13Fix without ReShade: the right device, nested Present skipped
+
+- dev.159 (log only): d3d11's own D3D11CreateDevice goes through the D3D11CreateDeviceAndSwapChain export (from
+  d3d11.dll+ad65c, no swap chain desc): the game's probes. NFS13Fix gives them a context; the game's real call comes
+  through NFS13Fix.asi+16ea4 with a desc (2560x1440, window) and a swap chain.
+- dev.160: with NFS13Fix the device is hooked only from a call that makes a swap chain ("a probe device, not ours").
+- dev.161: a Present entered inside our Present (the Steam overlay's round trip, no ReShade) returns S_OK instead of
+  calling DXGI's own (which went round again: stack overflow).
+- Seen: an exception in PropScan (NewLook+59f3e, PropThread) is the scan's own handled read at a page end: harmless.
+- Not yet verified: no-ReShade + DLSS run with dev.161 (two EA licence exits; the game then started late by itself
+  in the normal ReShade setup: dev.161 + ReShade + NFS13Fix ran fine, 240 FPS).
+
+## 2.2.0-dev.158 (2026-11-11) — NFS13Fix (GAMEFIX) together with ReShade: picture back
+
+- dev.157: with NFS13Fix the game's throwaway D3D11CreateDevice calls get a context (its IAT hook always asks for one),
+  so we hooked a throwaway device: our shaders/textures on a dead device -> black screen, crash in d3d11.dll+1b076f.
+  Now with NFS13Fix only the device from D3D11CreateDeviceAndSwapChain is hooked.
+- dev.158: with ReShade all contexts share ReShade's static vtable, and NFS13Fix (libmem VMT) patches it in place,
+  already for the throwaway contexts, then again for the real one -> it saved OUR OMSetRenderTargets as its original
+  -> endless loop ("RECURSION: Targets ... NFS13Fix.asi+17704"). Now: our OMSetRenderTargets hook goes in at the
+  first Present (after its own), and the raw OMSetRenderTargets / PSSetSamplers come from dxgi.dll on disk
+  (PristineSlot) when the slot is NFS13Fix's.
+- dev.156: re-entry guards (REC_GUARD, Present/ResizeBuffers/CreateSwapChain), NewLook_nofix13.txt test switch.
+- Game folder: NFS13Fix 1.0.6 mods\UI\LANGUAGE\00NN.BNDL all had language id 1 -> crash NFS13.exe+6de386 on a
+  non-English game; ids fixed (originals in removed\NFS13Fix_1.0.6_LANGUAGE_orig).
+- Verified: ReShade + NFS13Fix (Upscaler=0) + NewLook: 120 s alive, 237 FPS, paint mask made; the user: works.
+- Open: NFS13Fix DLSS needs ReShade gone (with ReShade its code hooks refuse the prologues -> device removed);
+  without ReShade NewLook + NFS13Fix: Present loop with the Steam overlay (dev.156 guard not enough) — to retest
+  after dev.157 (the throwaway device may have been part of it).
+
+## 2.2.0-dev.155 (2026-11-11)
+
+Compatibility with NFS13Fix ("Most Wanted 2012 GAMEFIX", nfsmods.xyz/mod/8022, github slopmeister420/NFS13Fix 1.0.6:
+DLSS / FSR, borderless, no 60 FPS cap, a mods folder). A player said NewLook did not work with it. Read from its source:
+- Its upscaling draws the scene smaller (3413x960 for 5120x1440 at "quality"); our "main view" checks (`d.Width + 8 < g_bbW`
+  in MainTargetAsk, the sun pass, sky.inc, objtools.inc, skyrecon, worldedit) took it for a small view: our passes stayed
+  off. Now `MainW()`: with NFS13Fix, the biggest G-buffer bind (3+ targets + depth, the screen's shape) of the last frame
+  that had one (`ScnNote` in HkOMSetRT, `Fix13Frame` at Present).
+- It inline-hooks Draw / DrawIndexed / UpdateSubresource lazily (first OMSetRenderTargets with upscaling on) and only where
+  they still start 8B FF 55; ours were there first: it hooked nothing (no jitter, the game's FXAA blit not skipped).
+  Now with NFS13Fix.asi loaded: our three code hooks wait (`CodeHookLater`), go in at Present once its jump is there
+  (rel32 retargeted to ours, ours calls its hook: `oDrawNext` / `oDrawIndexedNext` / `oUpdSubNext`) or, upscaling off,
+  once a full-size G-buffer was drawn (as before). Our own draws (oDraw...) are a copy of the prologue + jump: straight to
+  Direct3D (its draw hook skips until a draw with another texture: our look pass would have ended the skipping).
+- It hooks OMSetRenderTargets / PSSetSamplers in a copy of the context table: the scene colour it upscales is the last
+  scene-sized target bound before the back buffer; it mip-biases samplers. Our 134 binds and 41 sampler sets now go
+  through `OmSet` / `PsSmp`: past its table (Direct3D's own function, g_rtGen still bumped).
+- Turning DLSS / FSR on in the game's menu after our hooks went in normally: logged, restart needed.
+- MW2012FpsUnlock removed (NFS13Fix always unlocks the frame rate itself): moved to _NFSLight/removed/MW2012FpsUnlock_2026-11-11.
+  NFS13Fix 1.0.6 installed (NFS13Fix.asi, NFS13Upscaler, mods, NFS13Fix.ini with Log=1; defaults DLSS + native AA).
+Untested in the game.
+
+## 2.2.0-dev.154 (2026-11-10) — optimisation, step 3: the world editor's per-draw key
+
+- dev.153 log. Every section off: a frame 10.0 ms (was 11.3-11.9), our code round the draws 3.8 (was 5.4-6.0);
+  SsBeforeGameDraw 0.12 (was 0.6-0.8), GameLightSkip 0.24 (0.5), VgBefore 0.10 (0.3-0.4), the rest at the timer's
+  floor (~0.08 a site); WeBefore 1.8 left alone. Mod off (Y): 11.5 ms. All on, the heaviest place: ours 8-13 ms (was
+  11-16) but the frame still 25-31 ms: the GPU's queue 10-13 ms: **GPU-bound there**: mod GPU 17-28 ms at 5120x1440
+  (half pass 2.4-4.0, reflections rays 2.2-2.5 + smoothing 0.5-0.8 + apply 0.9-1.4, lamp light 1.9-4.3 + lamps at full
+  size 1.5-2.7, the sun pass's own ~2-3, sun shadow mask 1.0-2.0, grass blades 1.1, look 0.6-1.4, clouds 0.6-0.7).
+- WeBefore: with the editor closed a draw's object is looked up only if its place (cm) is one an edit stands at
+  (g_weBloom: 65536 bits set from every edit's q in WeIndex; the answer kept per buffer fill). Its own QPC timer off.
+- Not verified in game yet. Next on the CPU: the constant-buffer copies (0.8-1.4 ms), the sun-shadow casters with the
+  shadows on (1.2-2.6). On the GPU: the list above (a decision on quality / resolution for the wide screen).
+
+## 2.2.0-dev.153 (2026-11-10) — optimisation, step 2: the draw hooks' dearest
+
+- dev.152 log (the user: 90 FPS instead of 120 with every section off): with all off a frame 11.3-11.9 ms, our code
+  round the draws 5.4-6.0 of it; all on in the heaviest place 26-32 ms, ours 11-16, the GPU's queue ~10. "draw
+  hooks:" (each site's floor ~0.08 = its two rdtsc): WeBefore 1.0-3.2, SsBeforeGameDraw 0.6-3.8 (0.6-0.8 with the
+  shadows off: only "is this the sun shadow map?"), GameLightSkip 0.5-1.4, SeasonLeafAfterDraw 0.5-1.0, VgBefore
+  0.3-0.6, GrassEarly 0.1-0.7, GrassAfterDraw 0.2-0.5, HlScaleBegin 0.2-0.36, SkyReflBefore up to 0.46.
+- g_rtGen: a number for the immediate context's bound targets (hooks: OMSetRenderTargets 33, ...AndUnorderedAccessViews
+  34, ClearState 110; + ExecuteCommandList, Present). DrawDsv and MainTarget ask Direct3D once per number (were: once a
+  draw); GrassEarly's "still the G-buffer" and GrassDbgAfter too.
+- PsRec: per pixel shader what it is among the game's lights (game lamp type, light kind, object light, halo / beam),
+  one hash slot, remade when a table grew: GameLampOf / LightKindOf / ObjLightOf / LampFxOf read it (were linear
+  scans a draw). PsBackNote once a frame per run of one shader. GrassTerrOf: the last shader's answer kept.
+- VgBefore: the vertex shader from DrawVs' cache (DrawVsPtr). SeasonLeafAfterDraw: the view tested first.
+- Next: WeBefore (the user's 385 world edits keep it on for every draw), the sun-shadow casters with shadows on.
+- Not verified in game yet.
+
+## 2.2.0-dev.152 (2026-11-10) — optimisation, step 1: the auto lamps' stall, MainTarget once a draw, hook timers
+
+- Review (TODO.md "Optimisation review"): the log's "cpu:" line: our code round the game's ~9500 draws 7.5 ms of a
+  17 ms frame; ~4 ms of it in ~40 small per-draw checks never timed apart.
+- AutoHasLamps walked all 5300 lamps for each of up to 96 posts every 8th frame: now a grid of the tied lamps' posts
+  (4 m cells, g_objGridHead) + the lamps' own grid for object templates; both made at AutoPresent's start and after a
+  lamp is put (g_autoGridOld).
+- MainTarget(): asked once a draw (g_mtSeq, as DrawVs / DrawDsv), not by each of its 14 callers.
+- "draw hooks:" log line every 10 s: each per-draw hook timed on every 16th draw (HKT, x 16), the dearest first: to
+  pick what to rebuild next (the view's kind per target change, a record per pixel shader). Temporary: its cost is
+  small but not zero; to be taken out when the work is done.
+- Not verified in game yet.
+
+## 2.2.0-dev.151 (2026-11-10) — lamp editor: turn / tilt rings, arrows along a shaped lamp's sides
+
+- A shaped (cone / width / height) selected lamp gets two rings (radius 0.9 x the arrows): 15 turn (level, about the
+  vertical: aimYaw), 16 tilt (upright through its facing, about U: aimPitch, clamped +-90). LampRingPoint /
+  LampRingAngle on the CPU (hover within 7 px, after the handles; drag by the angle gone round on the ring's plane),
+  drawn in PS_Editor (yellow / magenta, white while held). Roll is not a lamp parameter (U comes from the yaw).
+- A lamp with a width / height: the move arrows along U (red), -aim (green) and V (blue) on both sides.
+- PS_Editor checked with fxc ps_4_0 (kCloudCommon + NewLook.hlsl): compiles.
+
+## 2.2.0-dev.150 (2026-11-10) — template sets nested, names edited in place
+
+- Names (template and group) start as they are when renamed; a new template's name starts as the name typed last.
+- Ctrl+H: one name's templates = a set row (closed: name, lamps, count); the set holding the cursor opens with its
+  templates numbered under it (as the menu's groups). I/O move template by template; Ctrl/Shift+I/O to the set
+  before/after; Shift+K/L the whole set's group; Shift+Enter the whole set's lamps selected.
+- Ctrl+U now also sets its lamps on the map (all but place/aim). The user's "lamps without a group": the files show
+  every template with its group; gas_station_logo2 had 4 lamps in group 14 and 4 in 15 (its group changed after the
+  first were put: Ctrl+U changed the template only). No code fault found.
+- menu.inc held two double-encoded glyphs (U+25A6, U+25CF as UTF-8 read as cp1252, since before dev.143): fixed.
+
+## 2.2.0-dev.149 (2026-11-10) — template sets, group / settings edit, 64 templates
+
+- User confirmed dev.148: a re-made bridge-head template put lamps on all its heads.
+- Templates of one name = a set: Ctrl+H list sorted by name (then as made), "name #k" when the set has more than
+  one, 22 rows round the cursor. An object template (Shift+H on an untied lamp) is always new (never replaces);
+  post templates still replace on the same mesh. Several templates on one mesh all placed (AutoPresent loops them).
+- List keys: K/L or Left/Right = its lamps' group (template + its lamps on the map, none..last); Ctrl+U = the
+  selected lamp's colour/group/cone/shape/glow/channel/breakable/fit into the template (not place/aim).
+- kTplMax 64 (was 16): g_tpl, look/why/seen arrays, lamp file "T" index.
+
+## 2.2.0-dev.148 (2026-11-10) — a template's lamps on every alike piece of the object
+
+- dev.147 log: template_7 (bridge lamp head, mesh 735/0/0 stride 24, constants b1+0, matrix layout 4) made; its
+  object read 850+ times "had lamps": the lamp heads are one mesh with one matrix, one object -> one lamp only.
+- After TplMakeWe the object's mesh is read into pieces (WeMeshOf/WeMeshWork as Ctrl+J MMB, live while the job runs):
+  the piece nearest the first lamp (<= 1.5 m) and every piece of the same box size (2 cm / 3 %) -> T.rep[] (box-centre
+  differences, object units, max 32); saved after "& lay stat nrep ...". AutoPlaceStatic puts the lamps on each copy
+  (a copy with a lamp within 1 m of its first spot is skipped). Pieces turned 90 deg only counted in the log.
+- Existing template_7 has no copies saved: made again with Shift+H.
+
+## 2.2.0-dev.147 (2026-11-10) — knocked posts: car-in-post rule; templates picked from the lamp editor
+
+- dev.146 log: "flag watch" on posts flagged 0x800 (flags 01010c00): 0 words changed in 2 s, also for lamp 484 the car
+  really knocked: for this kind the instance we tie to is never updated by a hit (the falling post is another object).
+  Flags appeared one after another along the road as the user drove through posts -> 0x800 is a real hit there.
+- Lamp 2616 (the screenshot): car touched 18:16:14, out 18:33 — the car path needed the camera > glNear + 6 m (20 m).
+- Fix: GlCarHitTick also checks tied lamps (any glHits): its post inside the car box + 0.25 m (height -2.5..+1.5 m)
+  = glCarDeep: out at once, back only when the game draws its lamp again (>= 4 s later) or the post is read standing
+  unflagged. Flag newly set with the player's car within 8 m = knocked (propFlagCar); logged with the car distance (40).
+- Lamp editor Shift+H on an UNTIED lamp: world-editor pick under the pointer (g_weLampPick, Ctrl+J closed; keys/copies
+  live while it runs), then TplMakeWe. Lamp to object origin limit 600 m (was 60: a bridge piece 170 m off its origin).
+
+## 2.2.0-dev.146 (2026-11-10) — lamp templates from any Ctrl+J object
+
+- The user: lamp heads on walls/bridges (many over the map) can be picked in Ctrl+J with MMB but could not be tied
+  or made a template. The world editor's pick now keeps its draw (index count/start/base, stride, kind) and where its
+  matrix is (VS slot, offset, layout 1/2/4) in g_tplWe.
+- Lamp editor Shift+H with an UNTIED lamp selected and a Ctrl+J pick within 60 m: template of that mesh, the lamp and
+  untied lamps within 3 m (max 4) in the object's axes (divided by |axis|^2: scaled objects work). File: "& lay stat"
+  before the name. stat templates: lamps placed untied (no prop search, no knock), an object gets none if any lamp is
+  within 1 m of its first lamp's spot; transposed matrices turned to rows at read-back.
+- Not verified in game yet.
+
+## 2.2.0-dev.145 (2026-11-10) — knocked post lying on the road, its lamp lit
+
+- Log (dev.144): a real hit sets flag 0x800 first, the post moves 40-180 ms later (lamps 5279, 2349). The post at
+  -533.1 30.0 -696.1 got the flag and was never seen moving ("flagged hit but standing ... kept lit"), no further
+  line: most likely the game took that instance out, and the lamp went silently LIT -> SEARCH, staying lit.
+- Fix: a post seen flagged whose instance then goes = knocked (out, flicker), relit when found standing again.
+  Flag + the player's car inside the post's box this second = knocked at once.
+- Diagnostics: "flag watch" dumps changed words of a flagged post's instance 2 s later (8 a session); an unflagged
+  lit post's instance going within 60 m is logged (30). Probe NaN accepted fixed.
+
+## 2.2.0-dev.144 (2026-11-10)
+- Lamp map page (tools\lampmap.html, new): every map lamp top-down (kind / group / own colour, filters, coverage grid,
+  find by number), a map picture under it (pairs of points, least-squares similarity; manual fitting: move, scale,
+  turn, stretch, mirror; "remember" folds it into one image->world affine). The user's Fairhaven fitting is built in
+  (DEF_FIX, picture 2200 x 1400), copy in tools\lampmap_settings.json.
+- Map link (MapLink, 494, "Lamp map page link", Street lamps, on): maplink.inc, a read-only HTTP server on
+  127.0.0.1:27060 (own thread, select / accept, off = the port let go). GET /pos (camera, its forward, the player's
+  car and its forward, the lamps file's write time, count, version; refreshed 10 x a second at Present), /lamps,
+  /presets, /templates, and the page itself: / and /lampmap.html, /lampmap_bg.png|jpg|webp, /lampmap_settings.json
+  (scripts\NewLook_<name>, else _NFSLight\tools\<name>). CORS open + the private network preflight.
+- Why it serves the page: Claude's browser blocks a local / data: page's requests to 127.0.0.1
+  (ERR_BLOCKED_BY_CLIENT) but opens http://127.0.0.1:27060/ as an address; there the page reads its own origin, and
+  its storage works (a data: page has none). Tested with a mock server: 5230 lamps, groups, templates loaded, the
+  arrows drawn. The game's own server not run yet.
+- The page: white arrow = the camera, red = the car; "ко мне", "следовать за мной"; the lamps reloaded when the mod
+  saves them (lampsTime changes).
+
+## 2.2.0-dev.143 (2026-11-10)
+- One block's posts never found in the game's memory (the user: lamps there must be tied to their post and go out
+  only when it is really hit). Likely cause: the search queue holds 256 requests; every tied lamp within 300 m asked
+  every 2 s in index order, all in step (propNext set even when the request was dropped): with 1508 template lamps the
+  same first 256 by index (many far, never found) went every time, the rest never. Now PropTick sorts the lamps due by
+  distance to the camera and asks nearest first; a dropped one asks again in 0.3 s. A post within 80 m not found:
+  the whole-memory scan every 15 s (the gap no longer grows to 2 min while one is near: a block streamed in may have
+  its props in an allocation not known yet).
+- Log every 15 s: "props: tied lamps with their post found N, looked for M (K within 80 m); asked, put off; whole
+  scans, pools". Probe: a tied lamp within 30 m still not found 25 s on, after a whole scan: every place within 0.1 m
+  of its post logged ("props: probe lamp N: ..." with position offset, flags, standing / loose), 6 a session.
+- (`near` is a Windows macro: the field is isNear.)
+
+## 2.2.0-dev.142 (2026-11-10)
+- Lamps still out in one block (the user; lamp 1549, template street_lamp_warm, its post not found in memory).
+  dev.141's log: 9 outs, all tied with the post not found, 21 .. 23 m from the camera; the game seen drawing them from
+  22 .. 25 m at the nearest: it stops (as we read it) at that range every time, so glNear - 2 let them out right
+  there. Now only beyond glNear + 6 m (in view and car-touch paths). 5 of the 9 were "the car touched its post" with the
+  DroneCam ~20 m behind: brushing the kerb-side posts; those now wait for the camera to be far enough too.
+- Open: why this block's posts are not found in the game's memory (others are).
+
+## 2.2.0-dev.141 (2026-11-10)
+- Lamps out driving up to them (the user, another place). dev.140's log: 13 lamps "out" by the game-lamp path
+  (GlKnockStep), 9 .. 23 m from the camera, "in view" (2 "the car touched its post"), the game seen drawing them up to
+  350 .. 470 m: near, the game's light for them is not read as drawn. Now (1) a tied lamp whose post is found standing
+  in the game's memory ignores the game-lamp path (the prop decides); (2) the rest go out only where the game was seen
+  drawing them: not nearer than MapLamp.glNear (the nearest it was drawn from, new) - 2 m, car-touch path too. The
+  log line gives "drew it from N to F m" and tied / not tied.
+- World editor (Ctrl+J): a piece's baked light (middle button, then , .) now works: WeSplitDraw sets g_wePartNow for
+  each run group, WeBakedK takes the piece's own factor over the model's. Before, it was saved but ignored ("works on
+  the whole object only").
+
+## 2.2.0-dev.140 (2026-11-10)
+- Knocked-down lamps cost nothing and give no light (the user). Before, in the lamp editor a knocked lamp stayed in the
+  lamp list at 3 % (light, shadow map, glow still drawn), and with "falls with the post" a knocked lamp stayed lit
+  where the post lay (the far lamps too). Now a knocked lamp (prop knocked / gone, or the game's lamp there gone) is
+  never sent; in the lamp editor its dot only, from a separate list (LampCB.dead[32], misc3.w its count; PS_Editor,
+  darker than a lit lamp's dot), within "Lamps drawn up to". It can still be picked (the pick reads the map). "falls
+  with the post" now only moves that dot with the post.
+
+## 2.2.0-dev.139 (2026-11-10)
+- False knock-outs driving past, again (the user). dev.138's log: lamps 4801 and 4799 "knocked down" with their posts
+  not moved (0.00 m), upright (up 1.000 / 0.998), flags 01010c00, the car 11 m off: the game sets the hit bit 0x800 when
+  its physics wakes a prop near the car, not only on a knock. Knocked now = moved 0.3 m or tipped past 14 degrees
+  (up < 0.97), exact and by-matrix props alike; a flagged post still standing is logged ("flagged hit by the game but
+  standing: kept lit", the first 20 posts).
+
+## 2.2.0-dev.138 (2026-11-10)
+- Static lamp shadows' history removed (no gain, dev.136): no bit 22, PS_LampsH / PS_LampsBH not compiled (72 shaders), LampGroupStatic (474) and LampStaticRefresh (475) out of the menu, its bench test out. Per-lamp / group "static" values stay in the files, unused.
+- Mod off (Y) and the game's baked light not back (the user; settings: RoadBaked 0, GameRoadLamps / GameWallLamps / GameNearLights / GameLampHalos 0). Every path read is gated by g_enabled; not found by reading. Log for 3 s after Y off, each second: "mod off: ..." what of ours still acts (each skip, world-editor hidden objects, swapped constants, black lightmap). SkyReflAfter / AiAfter now also run when only their texture was swapped.
+- Lamps out driving past (the user, again). Prop path: an instance moved but standing still, upright, no hit flag = the game reused its memory for another prop: not a knock, looked for again (logged "its prop's memory now holds another"). Knock log with moved / up / flags / camera distance. Game-lamp path (GlKnockStep): "lamps: lamp N out (...)" with the reason.
+
+## 2.2.0-dev.137 (2026-11-10)
+- Night lamp profile (dev.136, 11:39): "static shadows redone every frame" saves +0.01 +-0.06 ours, +0.04 +-0.09 frame: the static history gains nothing measurable (the soft map visibility is not the lamp pass's cost). Kept for now; a candidate to drop (PS_LampsH, the 4th target) - TODO.
+- Lamp editor, connect mode (Shift+N): a quiet pick every 0.5 s under the cross (no log, no scan) shows on the object tools' line: the mesh's index count, stride, start, base, how many drawn, and the template it matches (or "another copy" / none). A click during a hover pick waits for it.
+
+## 2.2.0-dev.136 (2026-11-10)
+- Double park lamps by the river: the user's pick (11:29) is a DrawIndexed of 481 indices (start 0, base 0, stride 24), 33 draws a frame; the template double_park_lamps is 1731 indices. Another mesh (not a copy: dev.135's look check could not take it), so it needs its own template (tie lamps on one post, Shift+H).
+- objtools: a click during the 3-minute research watch ends it (it blocked the next pick: "busy").
+- Bench test: "lamps: static shadows redone every frame (no history)" (LampStaticRefresh 475 -> 1), night. Before only an FPS look (dev.81: no change).
+
+## 2.2.0-dev.135 (2026-11-10) - template posts in another mesh copy; why a post gets no lamps
+- The user (again): a park's double lamps get no lamps (shots 66/67; the riverside park). The log: double_park_lamps
+  drawn 11-33 a sampled frame, so its exact mesh is seen; dev.115's other suspect: the same post's mesh in another
+  streamed copy (its start / base differ), never matched (TplMatch wanted all of indexCount, start, base, stride).
+- TplMatch: a draw with the template's index count and stride but another start / base is taken as the template's when
+  its VS, PS and first PS texture's size and format are the template's own draws' (learnt from the first exact one,
+  logged "template X's look"). Logged every ~30 s: each copy (start, base, draws, taken or NOT, the camera then) and
+  per template: placed / had lamps / tilted (least upright) / waiting still.
+- Upright from 0.995 (5.7 deg) to 0.985 (10 deg): a post on a slope may lean. Untested; if still none, the log says why.
+
+## 2.2.0-dev.134 (2026-11-10) - the geometry shader undone: slower
+- dev.133 grass profile: per corner (the old way) 0.27-0.32 ms CHEAPER than once a blade + gsBlade (the blades
+  1.55). Points of 7-32 a tiny instance through a GS cost more on the RTX 3080 than the repeated corner work. Back to
+  dev.132's grass.inc (vsBlade 727 instructions; the GS version kept as grass.inc.v2.2.0-dev.133-gs.bak), test 23 out.
+- Same profile: the whole-clump lawn check (dev.131) now -0.20 without it: it helps here; near ring 1.16 of 1.55;
+  pixels 0.68; far clumps 16 blades -0.36.
+
+## 2.2.0-dev.133 (2026-11-10) - the grass blades once each: a geometry shader makes their corners
+- dev.132 grass profile (a lawn-rich place): blades 2.08 ms; pixels off -0.72 (so the vertices ~1.35); first ring only
+  -0.94; far 16 blades -0.18; dev.131's clump check ~0 (keep, harmless); dev.129's merge ~0. Relief 0.94 in the sun
+  pass (its sun part 0.62): later.
+- vsBlade split: BladeCore (all a blade's own values: the map, the feet's test, colours, lean, the trail, the car)
+  and BladeVtx (a corner). vsBladeP once a blade (points, DrawInstanced nb x tiles*64 via oDrawInstanced), gsBlade
+  [maxvertexcount 5] its strip (5 near, 3 far). ~730 + ~330 instructions a near blade (was 5 x ~730), far 3 x -> once.
+  vsBlade kept for PerfTest 23 (per corner, indexed). GS cb slot 0 saved and restored; the GS unset after the blades.
+
+## 2.2.0-dev.132 (2026-11-10) - the pass profile by part; the tyres' trail in the grass
+- ProfileOnly (491, menu group 0, advanced): Ctrl+Shift+B runs only one section's items (PpSec; the PerfTest items
+  named "grass..." -> S_MAT, "reflections..." -> S_REFL) or 15 the grass's alone (names starting "grass"); the mod's
+  window always. ProfileScenes (492): both / day / night. (The full one took 5-6 min.)
+- GrassTrail (493, 60 s, 0 off): a trail map 512^2 x 0.25 m RGBA32F round the camera (moved in 8 m steps, as the
+  season's swept map): x the press, yz the push way x press, w the ground height x press (filtered means stay right).
+  psTrail each frame: fades by dt / GrassTrail, stamps the player's car's tyre strips (1, +-0.8 m, 0.28 wide) and
+  the body between (0.35), stretched over its travel this frame. vsBlade: flat along the push while press > 0.6, then
+  rising (smoothstep); not where the trail's height is 2 m off the blade's. GrassF cb 16 -> 20 registers (TR0..3).
+  vsBlade 17 temps, 727 instr. Untested in game.
+
+## 2.2.0-dev.131 (2026-11-10) - the grass: a whole clump dropped where the map has no lawn
+- dev.130 bench (day 68 / night 55 FPS; AO, car lights, rain, wind, colour, weather, air off): grass 1.32: the blades
+  1.20 (map 0.19, copies 0.11, depth + clearing 0.10: the merge saved ~0.05, noise); "first ring only" -0.8: the far
+  rings (32 one-triangle blades a clump) are two thirds of it. Reflections 2.96: rays 1.27 = march ~0.6 + setup ~0.65
+  (no-march test); 16 steps: -0.05 day / -0.19 night; edge fix free (keep); 50 % size -1.22.
+- vsBlade did a clump's lawn search per blade per vertex (32 x 3 a far clump: up to ~6 map loads to find no lawn). Now
+  one filtered read of the map's level 4 at the clump drops it first (the mips are means: none there, none finer).
+  vsBlade 17 temps.
+- Tests: 20 the blades' pixel shader off (the vertices alone), 21 no clump check (as before), 22 far clumps 16 blades.
+
+## 2.2.0-dev.130 (2026-11-10) - the reflections: tests that split the rays' cost; the view list scrolls
+- The user's views 46/47: dry paving with leaves is traced everywhere (green no hit / yellow hit: the dry gloss
+  reflects, wanted), but the march stops early there (dim blue: off the screen in a few steps); in the rain the far
+  road's hits take all 28 (red). So the dry cost is the per-pixel setup (Wetness, PaintAt, ...), not the steps.
+- Bench tests: PerfTest 18 no march (the setup alone), 19 16 steps (4 groups); "no edge fix" (SsrEdges 257 off).
+  PS_SSR still 42 temps.
+- The view list: a window of g_menuWin rows round the chosen one, "^ / v N more", its group line repeated (42 and
+  the traffic group were cut off the text's bottom).
+
+## 2.2.0-dev.129 (2026-11-10) - the grass: timed in parts; its depth and the clearing in one pass
+- Grass 1.33 ms (most 5.2) by the dev.127 bench. Its pass, untimed inside but the map: copies (the feet's depth, the
+  mask RG32F 5120x1440 = 59 MB), the blades, then two full-size passes each reading both masks (2 x 118 MB): the
+  blades' depth into the depth read (GrassDepthPass) and the picture under them cleared (psClear).
+- PR_GCOPY, PR_GBLADE, PR_GOUT; the bench's leaves: grass: the map / copies / the blades / depth out + clearing / the
+  rest (kPpLeafMax 40).
+- GrassDepthPass(scene): one pass "both" (SV_Target0 = 0 and SV_Depth, psClear's test) when the picture is the mask's
+  size; logged "grass: the clearing in the depth's pass". PerfTest 16: apart, as before; 17: the first ring only.
+  Bench tests for both.
+
+## 2.2.0-dev.128 (2026-11-10) - the view list: the new views in it, with marks
+- The user: views 46/47 not in the list (the U list is kViewList, not kViews). Added 44, 45 (light), 46, 47
+  (reflections), and the cars' 39-41 (left out since 1.98c, group "cars"). ViewItem.dev: a view's mark as the
+  settings' (star new to the player, the dot by age).
+- Bench dev.127 (AIR off): reflections day 2.82 ms ours (rays 1.45, smoothing 0.52, onto the frame 0.84, panorama
+  0.02); at 50 % size -1.2 .. 1.4 ms the frame; rays over 2 frames -0.45; reach 100 m nothing; the share day +0.25
+  frame (+-0.09), night noise (-0.12 +-0.15).
+
+## 2.2.0-dev.127 (2026-11-10) - reflections: the share, timers, views, bench tests
+- Full bench dev.126 (all sections but WEATHER): day 51 FPS (the game 146), the mod 12.7 ms; night 45 (127), 14.3 ms.
+  Reflections ~3.2 ms (rays + blur 1.9, onto the frame 0.9, snapshot 0.35); the user's ReflectionScale = 100: the
+  rays at the full 5120 x 1440.
+- The share: at 100 % (SsrApplyOne, no checkerboard) PS_SSR writes the wetness as the apply needs it (wet, puddle,
+  standing water, covered | the wet gloss, the lawns, made) into 2 RGBA8 targets (g_ssrS, t114/t115, P39.w & 64);
+  SsrApplyAt takes them and skips Wetness / OnCarWet / SoftGround (~880 instructions a pixel); where PS_SSR stopped
+  first (its SsrNone is stricter: DryChar) the apply works it out as before. PerfTest 15: off (bench test). The
+  share's values as out parameters written where made (held through the march as float4s: 41 -> 44 registers;
+  now 42).
+- g_ssrHit (R32 x 4, 118 MB at 5120 x 1440) made only when the sharp detail is used (below 100 %): it was always made.
+- Timers: PR_SPANO (sky panorama), PR_SRAY (rays + checker fill), PR_SBLUR (smoothing + history), PR_SSHARP (sharp
+  detail); bench leaves "refl: ..." (6).
+- Views 46 (what each ray pixel did: dark blue skipped early, teal dry, green no hit, yellow hit, grey too far) and 47
+  (the march's steps, blue few .. red all 28, dim no hit), through PS_SSRDbg (in PS_SSR they took 2 registers); the
+  blur passes them raw, the apply shows them. Views 44, 45 (PS_Sun's deck views since dev.112) named; kViewCount 48.
+- Bench tests: at 50 % size, rays over 2 frames, rays reach 100 m, the sharp detail on, the apply works the wetness out
+  again (PerfTest 15).
+
+## 2.2.0-dev.126 (2026-11-10) - the glow's tiles by its own radius
+- Bench dev.125 (night): the full-size lamps apart: sun 1.70 -> 0.88 + the new pass 1.07; the test "in the sun pass,
+  as before" -1.37 ms the frame (+-0.22). LampGlowEvery 2: the glow pass 0.44 -> 0.24. 85 FPS by the GPU.
+- The user: the glow round a lamp in a box (straight edges). PS_Tiles' glow set (tiles E/F) tested each lamp's light
+  radius (LampX.y), LampGlow lights the air out to the Lamps' radius (P8.z, or the lamp's own glow radius, never
+  more): a lamp with a smaller light radius had its glow cut at its tiles. Now max(its radius, P8.z). Unconfirmed
+  that this was the box (LampGlowEvery 1 to rule out the carry).
+
+## 2.2.0-dev.125 (2026-11-09) - the lamps out of the sun shader; the glow every N frames
+- PS_Sun's lamp code (the split's rest, the strongest lamp whole with its soft shadow, LampShade for the pixels with no
+  texel of their surface) moved into LampSurfAt; two full-size passes run it before the sun pass into g_lampFull
+  (RGBA16F, t111: light, the strongest's index + 1): PS_LampFull (27 temps; discards the pixels needing every lamp) and
+  PS_LampFullAll (59; only those). PS_Sun SUN_LEAN 1 reads t111: 81 -> 48 temps (as SUN_LEAN 2). Without them this
+  frame (no lamp pass, a debug view, PerfTest 14) the whole PS_Sun (part 0, as before). Timer PR_LFULL, bench leaf
+  "lamps: at full size (before the sun)", test "test: lamps at full size in the sun pass, as before dev.125".
+- LampGlowEvery (490, "Lamp glow: made every N frames", default 2): the map lamps' glow (static: car lights never had
+  glow) made every N frames into g_glowKeep with a copy of that frame's camera record (g_glowCam); PS_GlowWarp (14
+  temps) each frame finds every pixel's ray point in the kept glow's camera, reads it by GlowAtT's log-distance
+  weights, adds the headlights' beam (dynamic: every frame) into g_lampGQ as before. 1 = every frame, as before.
+- Not yet seen in game.
+
+## 2.2.0-dev.124 (2026-11-09) - the quarter glow target
+- Bench dev.123 (night): the split saved what the lite test did: light pass 4.15 -> 2.59 ms; "one pass" test -1.68 in
+  the pass, -1.30 the frame. 84 FPS by the GPU (was ~70). Picture unchanged (the user).
+- Quarter lamp size: the glow pass drew lw x lh (dev.114: the glow stays a quarter) into g_lampGQ made at half that:
+  only the screen's top-left quarter landed, GlowAt stretched it over the screen: the haze and its post shadows slid
+  apart from the view, in big blocks (the user, dev.121 screenshots too). EnsureLampLT(w, h, glowFull) makes it lw x lh.
+
+## 2.2.0-dev.123 (2026-11-09) - the lamp pass in two
+- Bench dev.122 (night): the lite shader (soft shadows compiled out) made the light pass 1.58 ms cheaper; the same work
+  skipped at run time (test 7) only 0.03. The cost is the shader's size (68 temps, 3362 instr), not its work.
+- Split sizes (half / quarter) now run two shaders: PS_LampsA (62 temps, 1545 instr) walks every lamp, the rest's hard
+  shadows, and leaves the 4 strongest as index (+512 screen ray, negative = the pixel's strongest) + light in 4 more
+  RGBA16F targets (g_lampD, made lazily: EnsureLampSplit); PS_LampsB / PS_LampsBH (49 / 53 temps) do only those 4's
+  soft shadows (+ static history), add their light, write the strongest's shadow into b.z. Same picture.
+- Bench test "test: lamps: one pass, as before dev.123" (PerfTest 13). PerfTest 12 (lite) also runs one pass.
+- Not yet seen in game.
+
+## 2.2.0-dev.122 (2026-11-09): the lamp editor by tiles; a lite lamp shader test; the Language label
+- dev.121 bench (night): lamps: the light pass 3.62 ms (its map shadows ~1.5), glow pass 0.47, far lamps 0.28; sun
+  1.34, air 0.84. No runtime test takes the pass's ~2.1 ms base. DXBC: PS_Lamps 68 temps / 3362 instr, PS_LampsH 71,
+  a compiled-out lite one 64 / 1653: the registers are the tile loop's. Depth bins: +0.25 +-0.14 (not saving): off by
+  default now, PerfTest 11 turns them on.
+- PS_LampsLite (PerfTest 12, bench "test: lamps: lite shader"): LampShadeX(..., lite) with lite a literal: the 4
+  strongest the map's hard shadow, no soft search, no screen ray, compiled out. To see if the size alone costs.
+- The user: the lamp editor (view 24) 70 -> 45 FPS. PS_Editor read all 256 lamps in every pixel at 5120x1440 (~2
+  billion reads a frame). Now its tile's lamps (t31 / t32 bound when the tiles were made this frame; else all, as
+  before: by day with no lamps lit).
+- The menu's "Language / Язык" was mojibake in the source (cp1251 read of UTF-8): fixed.
+
+## 2.2.0-dev.121 (2026-11-09): the glow's upscale without blocks; the lamps' timer in parts
+- The user (quarter lamp res for tuning): the glow / haze in 4 x 4 blocks along every edge (trees, posts against the
+  haze). GlowAt used LampTexAtS: depth tolerance 1.5 % of the distance, else the nearest texel's value. Now its own:
+  weights by the ratio of the distances (log2), relative to the best match among the 4 texels (x 1/64 at 2x, ~0.56 at
+  10 %), x bilinear (+0.02): smooth, never a hard switch. Half res gets it too.
+- dev.120 bench (night): depth bins in the tiles: +0.02 +-0.04 (nothing); lamps 4.65 as before. The tests explain
+  ~2.4 of them by nothing (no specular, no screen ray, no hard map shadows, fewer lamps a tile: ~0). PR_LAMPS now in
+  parts: PR_LPASS (PS_Lamps), PR_LFAR (FarDraw), PR_LGLOW (PS_LampGlow), the rest; the bench's leaves likewise.
+
+## 2.2.0-dev.120 (2026-11-09): lamps: depth bins in the tiles; the loop reads less; two settings out
+- Lamp tiles (2.5D culling): PS_TileZ also marks which of 32 log depth bins (0.5 .. 1000 m) hold a surface (packed
+  in z / w as floats); PS_Tiles keeps a lamp in a tile's surface set only if its light sphere's [d - R, d + R] meets
+  an occupied bin (besides the tile's min / max). A tile with a post in front and the street's end behind no longer
+  lists every lamp between. Test: PerfTest 11 = without ("test: lamps: no depth bins in the tiles (off: costs)").
+- LampShade's loop: a lamp's place, radius and shape first (LampP, LampX, LampA; LampD only for a shape), its colour
+  and aim only when the point is in its range (were 5 reads for every lamp of the tile).
+- 488 LampShadowReuse, 489 LampSoftShadows out of the menu and the bench, held at 0 / 4 (the bench: +0.04 +-0.09;
+  the user: coarser shadows, no gain).
+- Unverified: the saving (bench at night).
+
+## 2.2.0-dev.119 (2026-11-09): marks: big red dot, a full square; LampShadowReuse off
+- The user: the experimental marks did not read as squares (U+25AA too small): now U+25A0. The last build's (age 1,
+  red) a big dot U+25CF, older the small bullet.
+- dev.118 bench (5120x1440, only STREET LAMPS on): day: ours 0.02 ms, the mod 0.71 +-0.18 (CPU-bound; was ~1.6: the
+  idle passes skipped). Night: lamps 4.63 (map shadows ~1.6, glow ~1.3 with the air's 0.6, the rest the per-pixel
+  lamp loop ~2.3), sun 1.40, air 0.83. "2 soft shadows a pixel": +0.04 +-0.09 (nothing). LampShadowReuse: the user saw
+  coarser shadows and no gain: off by default, experimental (kExpParams).
+
+## 2.2.0-dev.118 (2026-11-09): the crash at the menu's first draw (dev.117)
+- The user: the game crashes. Not the address space: 0xc0000409 (/GS stack cookie) in NewLook.asi at the overlay's
+  first draw, every start. Dump: %LOCALAPPDATA%\CrashDumps\NFS13.exe.<pid>.dmp; read with a small minidump parser
+  (scratchpad mdstack.py: the exception, the ebp chain, the stack's text) against a /MAP build of the same source:
+  BuildMenu's own cookie check failed, its saved ebp overwritten by the profile text ("...wet gloss 0.00 grass map").
+- Cause: ProfText wrote unbounded into BuildMenu's pt[512]; the text is ~750 chars since dev.114 (two more timers:
+  rain fx, lens). dev.114-116 overwrote other locals by luck; dev.117's bigger frame put the cookie there.
+- Fix: ProfText(p, cap) bounded (_vsnprintf), the buffers 2048 (the menu's and the log's, was 768).
+
+## 2.2.0-dev.117 (2026-11-09): the menu's marks by version
+- The user: too many green dots, all alike; wanted them by version, a colour step each build. menu.inc kParamVer
+  { p, dev, c } (the versions recovered from the table's comments and MODLOG's first mentions), MarkOf:
+  - a white star: added after the build the menu was last opened in (ini [NewLookMenu] SeenDev, default 115);
+  - a dot by age in builds: red 1, orange 2-3, yellow 5, green 8-10, cyan 11-14, blue 17, violet 20-25, grey older;
+  - a ring: changed then (44 LampResolution, dev.114); a small square, orange-yellow: experimental (kExpParams);
+  - a section's name: its newest setting's mark; the help line: "new in dev.N" / "changed in dev.N";
+  - the legend under the title with the colours' dev numbers. Marks drawn one cell wide (f 3, centred).
+  - MLine: 20 segments (were 10).
+
+## 2.2.0-dev.116 (2026-11-09): passes off with their sections; the lamps' shadows cheaper
+- The user: with every section off ~90 FPS, not 120. Passes now skipped when nothing in them is on:
+  - PS_Half (AO, sky occlusion, contact shadows, shafts, bounce, a debug view all off): its target cleared to 1
+    (HalfFetch reads "open, lit"), P5.w kept 1 (else the sun pass works AO / contact out at full size); its blur too.
+  - The full-size sun draw when STREET LAMPS is the only sun-pass section on and no lamp is lit (by day): the pass
+    itself still runs (day / night, the camera record, SaveAir) - SecSunOnlyLamps in sections.inc.
+  - PS_Air with AIR and WEATHER off and no lamps' glow.
+  - GrassDraw (the lawns' map, ~0.3 ms) with no blades and REFLECTIONS, WET, RAIN, WIND off and no season.
+- The lamps (the user: x2 wanted): two new settings in STREET LAMPS, under "Lamp full detail up to, m":
+  - 488 LampShadowReuse "Lamps: reuse half-res shadow" (1): the sun pass's strongest lamp takes the lamp pass's shadow
+    (bb.z) where the 4 texels round it are its, of this surface (Cf > 0.5) and agree within 0.03 (all lit / all in
+    shadow); only the penumbra's edges get LampShadowAt again (was ~0.96 ms at LampDetailDist 120).
+  - 489 LampSoftShadows "Lamps: soft shadows per pixel" (4): of the 4 strongest, the N strongest get the soft search,
+    the others the map's hard one (2 filtered taps) + the screen ray as before; a hard one is not kept in the static
+    history as the soft. Bench: "lamps: half-res shadow reused (off: costs)", "lamps: 2 soft shadows a pixel".
+- Unverified in game: the saving of each (bench at night and by day with only STREET LAMPS on).
+
+## 2.2.0-dev.115 (2026-11-09): templates reach every post; half-res lamps on thin edges
+- The user: a park double-lamp template places lamps on some posts, never on others. AutoAfterDraw copied the first 96
+  template draws of each 8th frame, always the same ones (the common street lamps first): the later posts were never
+  read. Now a window over the frame's template draws, moved by 96 each sampled frame; the log counts each template's
+  draws ("auto lamps: template draws seen"). Unconfirmed (another cause: the posts drawn from another mesh copy: a
+  template's count 0 there would show it).
+- The user (half res fine, quarter: the glow blocky, the light poor): bright thin things shimmer in half-size blocks.
+  LampRestAt's confidence took the plane only: an edge's texels on its plane but facing elsewhere lent their light.
+  Now x the normal's match (saturate(wn^4 x 3)): such pixels get the full-size fallback (all lamps there).
+- dev.114 profile (night, lamps only, half): lamps 5.55 ms: their map shadows 2.64 (the lamp pass 2.0, the sun pass's
+  strongest lamp at full size 0.96; LampDetailDist set to 120 by the user, default 60), the glow 1.2.
+
+## 2.2.0-dev.114 (2026-11-09): the paint mask without reflections; lamps at a quarter; rain timed
+- The user found the wall's light rectangle: "Cars: keep their sky light under a thick deck" (CarOvercast, 480). With the
+  reflections off the paint mask was not drawn (PaintAfterDraw returned) and the shader fell back to the cars' boxes
+  (2.9 x 8.7 m): a wall in front of the car inside the box kept the clear sky's light. The mask now also for
+  CarOvercast > 0 (the finish / matte parts still only with the reflections). (So dev.111/112's guesses were not it.)
+- Lamps cost: the log at 5120x1440, night, only lamps (+ rain): lamps 8 ms (61 used), "air" 4.2 ms of which the air
+  itself 0.95. The air pass's rain falling, trails, smoke, plates, paths and the lens drops were untimed: now timed
+  apart ("rain, trails, smoke (in air)", "lens drops (in air)").
+- LampResolution 0..2: 2 = a quarter each way (1/16 of the pixels; the pixel's strongest lamp is still the sun pass's
+  at full size, the rest come up depth- and normal-aware by LampRestAt; the glow stays at a quarter). Expected: the
+  lamps' pass ~3-4x cheaper. Green dot on it. The pass profile: a quarter is measured against half. Untested.
+
+## 2.2.0-dev.113 (2026-11-09): drops kept at speed
+- The user: driving fast the drops vanish for a moment and start anew, so they are seen only on the front. The log:
+  "drops cleared" 12-26 times in 15 s. Cause: the teleport test (|vx| + |vz| >= 120 m/s on one step); the car's matrix
+  is read back late and a step now and then holds 2-3 frames' travel: at 200+ km/h a "jump". Now: a jump only over
+  150 m/s + 3x the smoothed speed and 8 m (logged "the car jumped"); a step over 1.7x the speed + 10 is left out of the
+  speed (no inertia spike for the drops). Untested in game.
+
+## 2.2.0-dev.112 (2026-11-09): drops cling (CarDropsGrip); no lit facets under a rainy sky
+- dev.111 at the user: the patch stays (a new Shift+U at (1053, 28, -323), 18:15, rain: a stone bench wall, one flat
+  facet ~3x the next in linear light, sharp vertical edges). Not the AO this time (0.82 vs 0.98 only); 05 (the game's
+  light without its sun) the same on both. Likely: the overcast ratio fA (the deck's sky light / the game's clear-sky
+  cube in the normal's direction) clamped at 0.2: a facet facing the cube's bright (evening) side kept 0.2 of it, more
+  than the deck gives. Floor now 0.04. Capture: + 22 bounce, 23 sky reflected, 24 sun game/ours, 25 the overcast ratio
+  (r: raw x0.5, g: used x0.5, b: the deck), 26 the sky light's factor K x0.5 (modes 44, 45). Unconfirmed in game.
+- The user: the drops on the car slide as on ice. New param 487 CarDropsGrip (0.6; 0 = as before): the hold at rest
+  x(1 + 0.6 g), the running rim drag 0.55 -> 0.85 of the hold, the viscous drag x(1 + 2 g), and a drop slower than
+  3 cm/s x g that the push no longer beats stops (stick-slip). D10.y. Car-rain shader compiled offline OK.
+
+## 2.2.0-dev.111 (2026-11-09): no lit wedge behind a sign (sky occlusion)
+- The user (long-standing, Shift+U at ~(1022, 26, -580), day, rain): a lighter sharp-edged parallelogram on the wooden
+  ramp behind a beacon sign. The capture: in 02_with_mod, not 01; of the layers only 09_ao_mask has it (a smooth light
+  wedge, its edges meeting at the beacon's ball; the planks round it dotted darker).
+- Cause: SkyVis (SkyOcclusion 0.9, radius 10.5 m) marches 4 directions along the surface; a sample whose depth read
+  found a thing well in front of it (the sign near the camera) was skipped: that direction counted as open sky.
+- Fix: such a sample (seen > 1 m + 10% nearer than the sample, adding no horizon) is hidden; a direction's hidden share
+  takes the seen directions' mean (all hidden: open, as before). No new param. Untested in game.
+- Not done (an idea): the horizon plane from the bumped normal makes plank / stone ground dotted darker; a flatter
+  (geometric) normal for the 10 m sky occlusion would be steadier.
+
+## 2.2.0-dev.110 (2026-11-09): a lamp hit by the car goes out unseen
+- The user (dev.109: the car fine now): a knocked park double lamp stays lit unless looked at. Tied lamps whose prop is
+  found go out by its memory state (camera-free), but the game-knock path (GlKnockStep) needs the lamp or its pool in
+  view; 14 of the 24 group-20 lamps (double_lamp_park_short) are untied, and a tied lamp whose prop is not found yet
+  falls back to it too. GlCarHitTick (rain.inc, each frame before the lamp loop): a knockable lamp's post (its object,
+  else under the lamp) inside the player's car box (2.1 x 4.8 m + 0.6 m) -> glCarHit; GlKnockStep then puts it out when
+  the game has not drawn its light for 6+ frames within 2 s of the touch, in view or not (back when drawn again).
+  Logged "lamps: the car touched lamp N's post". Untied, unmarked lamps (14 of group 20) still need Ctrl+B (breakable).
+
+## DroneCam 1.1.0-dev.8 (2026-12-06) — free camera: the world streams around it, no mouse judder under FPS Unlock
+- Streaming focus (from the decrypted image): world streamer [[0x10EDADC]+4], state +0xEF858 (0xC loaded), focus mode
+  +0xEF868 (1 posted position +0xEF810 / dir +0xEF820, 2 render view [[0x10EDAF4]+4]+0x140 pos / +0x130 fwd, 3 locked,
+  4/5 loading moves); per frame 0x558740 (from 0x55AE50, runs unless the clock is paused by its bits) -> 0x5586E0.
+  The time freeze (clock scale) does not stop it. The free camera now locks it (mode 3) at the camera and gives the old
+  mode/focus back when it ends (FreeCamStream=1; log "streaming focus taken (game mode N ...)").
+- Mouse: read once per 60 Hz step, steps land on frames (10..23 ms apart at 100-200 fps), FPS Unlock shows each step
+  1/60 s long -> turning juddered. The counts are now spread at the steps' pace (FreeCamMouseEven=1).

@@ -100,7 +100,7 @@ static bool GrassEnsure()
     } else if (err) { Log("grass: the view shader did not compile: %s", (const char*)err->GetBufferPointer()); err->Release(); }
     D3D11_BUFFER_DESC bd = {};
     bd.ByteWidth = 32; bd.Usage = D3D11_USAGE_DEFAULT; bd.BindFlags = D3D11_BIND_CONSTANT_BUFFER;   // (2.1.0: + GF2)
-    g_dev->CreateBuffer(&bd, 0, &g_grassCb);
+    NlBuf(__FILE__, __LINE__, &bd, 0, &g_grassCb);
     D3D11_DEPTH_STENCIL_DESC dd = {};
     dd.DepthEnable = TRUE; dd.DepthWriteMask = D3D11_DEPTH_WRITE_MASK_ZERO; dd.DepthFunc = D3D11_COMPARISON_EQUAL;
     g_dev->CreateDepthStencilState(&dd, &g_grassDsEq);
@@ -218,6 +218,12 @@ static HalfRT g_gmC[4], g_gmP[4];                   // 1.97p: this frame's groun
 static ID3D11VertexShader* g_vsGrassFull;
 static ID3D11PixelShader* g_psGrassKeep;
 static ID3D11PixelShader* g_psGrassClear;           // 1.98c: the picture under the blades cleared (before the sun)
+static ID3D11PixelShader* g_psGrassTrail;           // 2.2.0-dev.132: the tyres' trail map (GrassTrail)
+static const UINT kGtSize = 512;
+static const float kGtExt = 128.0f;
+static HalfRT g_gt[2];
+static int g_gtCur = -1, g_gtFailed;
+static float g_gtCorner[2];
 static ID3D11Texture2D* g_grassDepthC;              // 1.97p: the depth copied for the blades' feet (when the depth read is
 static ID3D11ShaderResourceView* g_grassDepthCSrv;  // the one they write: it could not be read while written)
 static ID3D11SamplerState* g_grassSmp;
@@ -238,7 +244,11 @@ static unsigned g_grassTiles[2];                     // the last frame's tiles d
 static unsigned g_grassInst;                         // the last frame's clumps (instances), for the log
 
 static const char* kGrassDrawSrc = R"HLSL(
-cbuffer GrassF : register(b0) { float4 R0, R1, R2, ZW, I0, I1, I2, SC, MP, CAM, PRM, WND, LV, LB, CR0, CR1; };
+cbuffer GrassF : register(b0) { float4 R0, R1, R2, ZW, I0, I1, I2, SC, MP, CAM, PRM, WND, LV, LB, CR0, CR1, TR0, TR1, TR2, TR3; };
+// 2.2.0-dev.132 (GrassTrail): TR0 the trail map's corner x, z, its texel (m), texels; TR1 the last map's corner from
+// this one's (texels) x, z, the press lost this frame, stamp (1); TR2 the car x, y, z, its travel this frame along its
+// length; TR3 its motion x, z (unit), the tyres' half track, the blades read it (1)
+Texture2D<float4> tTrail : register(t6);
 // CR0: the player's car's place, on (w); CR1: its side axis x, z, its forward axis x, z (unit, flat)
 // SC: screen w, h, 1/w, 1/h; MP: the map's corner x, z, 1/extent, texels; CAM: eye, radius; PRM: spacing, grid, seconds,
 // height; WND: wind x, z (m/s), the scatter's corner; LV: the ring's handover start, its outer radius, its level, the blades' width x
@@ -293,6 +303,30 @@ SO vsScatter(uint id : SV_VertexID)
     return o;
 }
 MO psScatter(SO i) { MO o; o.a = i.a; o.b = i.b; o.c = i.c; o.d = i.d; return o; }
+// 2.2.0-dev.132 (GrassTrail): the tyres' trail in the grass, 512^2 of 0.25 m round the camera (the last map moved with
+// its corner): x the press (1 flat .. 0 risen; it falls by TR1.z a frame), yz the way they were pushed x the press, w
+// the ground's height there x the press (filtered: their means stay right). The player's car stamps its tyres' two
+// strips (1) and the ground under its body between them (0.35), from where it was a frame ago to where it is
+Texture2D<float4> tTrPrev : register(t0);
+float4 psTrail(float4 pos : SV_Position) : SV_Target
+{
+    int2 q = int2(pos.xy) + int2(TR1.xy);
+    float4 o = any(q < 0) || any(q >= (int)TR0.w) ? 0 : tTrPrev.Load(int3(q, 0));
+    if (o.x > 0) { float np = max(o.x - TR1.z, 0); o *= np / o.x; }
+    if (TR1.w > 0.5) {
+        float2 w = TR0.xy + pos.xy * TR0.z;
+        float2 l = w - TR2.xz;
+        float lx = dot(l, CR1.xy), lz = dot(l, CR1.zw);
+        float d = TR2.w;
+        float lo = -1.45 + min(0, -d), hi = 1.45 + max(0, -d);
+        float inLen = saturate(0.5 - (lo - lz) / TR0.z) * saturate(0.5 - (lz - hi) / TR0.z);
+        float tyre = saturate(0.5 - (abs(abs(lx) - TR3.z) - 0.14) / TR0.z);
+        float body = saturate(0.5 - (abs(lx) - TR3.z) / TR0.z) * 0.35;
+        float s = inLen * max(tyre, body);
+        if (s > o.x + 0.01) o = float4(s, TR3.xy * s, TR2.y * s);
+    }
+    return o;
+}
 // 1.98c: the picture under the blades cleared before the game's sun draw: it had already drawn there (by the depth
 // without them) the sky, the roads' and the cars' reflections; the sun's light is added to it: they showed through
 // the blades (view 7 too). A blade's pixel: the mask's depth changed by the blades (its copy before them at t4)
@@ -376,6 +410,14 @@ BO vsBlade(uint vid : SV_VertexID, uint inst : SV_InstanceID, uint2 tile : TILE)
         if (dist < LV.x + (0.05 + 0.9 * Hf(cell, lk + 40)) * lb) return o;
     }
     if (LV.y < CAM.w && dist > LV.y - band + (0.05 + 0.9 * Hf(cell, lk + 41)) * band) return o;
+    // 2.2.0-dev.131: the whole clump dropped where the map has no lawn round it: its level 4 (16 texels a side, 6 m at
+    // 100 m) filtered at the clump's place (its 4 nearest: a clump, under a metre across, lies within them). The levels
+    // are means: none there, none finer. Each blade's vertex (a far clump: 32 x 3) did up to ~6 map loads to find that
+    // (the far rings were 0.8 of the grass's 1.2 ms, dev.130's bench); WND.w 1: not (PerfTest 21)
+    if (WND.w < 0.5) {
+        float2 uvC = (xz - MP.xy) * MP.z;
+        if (all(uvC > 0) && all(uvC < 1) && tA.SampleLevel(sLinG, uvC, 4).z <= 1e-6) return o;
+    }
     // (1.97i: the far rings' blades one triangle; 1.98c: indexed: a near blade's 3 triangles share its 5 corners)
     uint vpb = (uint)LB.y, k = vid / vpb, v = vid % vpb;
     uint q0 = lk + 3 + k * 7;
@@ -476,6 +518,20 @@ BO vsBlade(uint vid : SV_VertexID, uint inst : SV_InstanceID, uint2 tile : TILE)
     lean += float2(sin(PRM.z * 2.9 + ph * 5.1), cos(PRM.z * 2.3 + ph * 4.3)) * 0.05;
     float ll = length(lean);
     if (ll > 0.8) lean *= 0.8 / ll;
+    // 2.2.0-dev.132 (GrassTrail): where the tyres went: flat along their way, rising back as the press fades (flat
+    // while it is over 0.6, then up); not where the trail's ground lies 2 m off this blade's (a bridge, a jump)
+    if (TR3.w > 0.5) {
+        float2 tuv = (bp - TR0.xy) / (TR0.z * TR0.w);
+        if (all(tuv > 0) && all(tuv < 1)) {
+            float4 tr = tTrail.SampleLevel(sLinG, tuv, 0);
+            if (tr.x > 0.02 && abs(foot.y - tr.w / tr.x) < 2.0) {
+                float pk = smoothstep(0, 0.6, tr.x);
+                float2 dw = tr.yz / max(length(tr.yz), 1e-4);
+                lean = lerp(lean, dw * 1.25, pk);
+                ht *= lerp(1, 0.3, pk);
+            }
+        }
+    }
     // 1.97l: the player's car: the grass under it pressed flat, round it pushed aside (a box 2.1 x 4.6 m)
     if (CR0.w > 0.5 && abs(foot.y - CR0.y) < 2.5) {
         float2 rel = bp - CR0.xz;
@@ -528,6 +584,365 @@ GO psBlade(BO i)
     return o;
 }
 )HLSL";
+
+// ---------------------------------------------------------------- 2.2.0-dev.384: grass clumps (GRASS_PLAN.md)
+// The first ring (to GrassNear) as clumps instead of blades: small patches of Poly Haven (CC0) grass scans baked into 3
+// crossed cards each (tools/grass_bake.py, grass_export.py), from scripts\NewLook_grass\ (grass.bin, grass_c.dds albedo +
+// alpha, grass_n.dds card normal + AO). Placed on the same lawn map and screen test as the blades, a clump a cell of
+// 0.35 m / sqrt(GrassClumpDensity); kinds: grass (short / mid / tall by the patch noise), weedy (in patches), bushes
+// (GrassBushes, only where the lawn is wide). Written into the G-buffer as the blades (the game's and our light).
+static const int P_GRASS_CLUMPS = 695, P_GRASS_CLDENS = 696, P_GRASS_BUSH = 697, P_GRASS_CLLIGHT = 698;
+// (2.2.0-dev.385: GrassClumps 0 blades, 1 mixed (clumps to GrassNear, blades past), 2 clumps everywhere: ring l a cell
+// of sC x 1.41^l, the grass cards x 1.41^l wide; GrassClumpLight 698: their normals drawn to up, the shade side lit)
+// (dev.386: placed by the lawn's map only; rings nested (sC x 2^l, a subset of the nearer's), cards wider by the
+// distance; bushes a layer of their own on a 3 m world grid; card pixels over no lawn cut; bushes x 0.7)
+static const int kClV = 12, kClMax = 8;   // a clump's corners (3 cards), types at most
+static int g_clState;                       // 0 not tried, 1 ready, 2 failed (the blades as before)
+static ID3D11VertexShader* g_vsClump;
+static ID3D11PixelShader* g_psClump;
+static ID3D11Buffer *g_clMeshCb, *g_clIb;
+static ID3D11InputLayout* g_clIl;
+static ID3D11ShaderResourceView *g_clTexC, *g_clTexN;
+static ID3D11SamplerState* g_clSmp;
+
+static const char* kGrassClumpSrc = R"HLSL(
+// CM: a type's 12 corners, 2 rows each: (x, y up, z, bend 0 root .. 1 top), (u, v, the card's right x, z)
+// CT[0..2]: the types of the grass, weedy, bush kinds (up to 4 each); CT[3]: their counts
+cbuffer GrassMesh : register(b1) { float4 CM[192]; float4 CT[4]; };
+Texture2D tClC : register(t7);
+Texture2D tClN : register(t8);
+SamplerState sCl : register(s1);
+struct CO { float4 pos : SV_Position; float4 uv : TEXCOORD0; float4 r : TEXCOORD1; float4 alb : TEXCOORD2; float4 lit : TEXCOORD3; float4 spec : TEXCOORD4; float4 w : TEXCOORD5; };
+float Pick4(float4 v, int i) { return i <= 0 ? v.x : i == 1 ? v.y : i == 2 ? v.z : v.w; }
+CO vsClump(uint vid : SV_VertexID, uint inst : SV_InstanceID, uint2 tile : TILE)
+{
+    CO o = (CO)0;
+    int N = (int)PRM.y;
+    float s = PRM.x;
+    // dev.386: LB.z the bushes' own layer (a 3 m world grid: a bush's place and look fixed). The grass rings share one
+    // hash: ring l's cell (2^l of the first's) is the first ring's cell at its corner, so its clumps are a subset of the
+    // nearer ring's, as they were, and the handover (both sides the same key) passes them over unchanged
+    bool bushL = LB.z > 0.5;
+    uint lk = (bushL ? 9u : 8u) * 256u;
+    int2 local = int2(tile) * 8 + int2(inst & 7u, (inst >> 3) & 7u);
+    if (any(local >= N)) return o;
+    int2 cell = int2(floor(CAM.xz / s)) - (N >> 1) + local;
+    float s0 = s;
+    if (!bushL && LV.z > 0) { int sh = 1 << (int)LV.z; cell *= sh; s0 = s / sh; }
+    float2 bp = (cell + (bushL ? 0.15 : 0.1) + (bushL ? 0.7 : 0.8) * float2(Hf(cell, lk), Hf(cell, lk + 1))) * s0;
+    float dist = length(bp - CAM.xz);
+    float band = LV.y * 0.4;
+    if (dist > LV.y || dist > CAM.w) return o;
+    if (LV.z > 0) {   // (dev.385: GrassClumps 2: the ring's inner handover, as the blades'; dev.386: the outer's key)
+        float lb = LV.x * (0.4 / 0.6);
+        if (dist < LV.x + (0.05 + 0.9 * Hf(cell, lk + 41)) * lb) return o;
+    }
+    if (LV.y < CAM.w && dist > LV.y - band + (0.05 + 0.9 * Hf(cell, lk + 41)) * band) return o;
+    float2 uv = (bp - MP.xy) * MP.z;
+    if (any(uv <= 0) || any(uv >= 1)) return o;
+    if (WND.w < 0.5 && tA.SampleLevel(sLinG, uv, 4).z <= 1e-6) return o;
+    int2 t = int2(uv * MP.w);
+    float4 a = 0;
+    int L = 0;
+    [loop] for (; L < 5; ++L) { a = tA.Load(int3(t >> L, L)); if (a.y > 1e-4) break; }
+    if (a.y <= 1e-4) return o;
+    int Lh = L;
+    float4 h = a;
+    [loop] while (h.z <= 1e-4 && Lh < 4) { ++Lh; h = tA.Load(int3(t >> Lh, Lh)); }
+    if (h.z <= 1e-4) return o;
+    float share = tD.Load(int3(t >> Lh, Lh)).w / h.z;
+    float4 ah = tA.SampleLevel(sLinG, uv, Lh);
+    float gy = ah.z > 1e-5 ? ah.x / ah.z : h.x / h.z;
+    float3 foot = float3(bp.x, gy, bp.y);
+    // dev.386: where they stand from the lawn's map only (kept over the frames, the world's): the blades' screen test
+    // changed frame to frame at the lawn's edges and the screen's (the clumps there "come and go", the user)
+    float4 af = tA.SampleLevel(sLinG, uv, L);
+    float fr = af.y > 1e-5 ? af.z / af.y : 0;
+    // (dev.387: looser: psClump cuts the edge. dev.389: looser still, and the share from the map's level 2 (4 x 4
+    // texels): the map's scatter moves on a 4-frame cycle, values at a threshold flipped: clumps in small beds came and
+    // went ~4 times a second, the user)
+    if (!(a.z > 1e-4 && L <= 1 && fr >= 0.1)) return o;
+    float4 a2 = tA.SampleLevel(sLinG, uv, max(Lh, 2));
+    if (a2.z > 1e-4) share = tD.SampleLevel(sLinG, uv, max(Lh, 2)).w / a2.z;
+    float shK = saturate((share - 0.6 * Hf(cell, lk + 2)) * 8);
+    if (shK <= 0) return o;
+    float fade = saturate((CAM.w - dist) / (CAM.w * 0.25));
+    if (fade < Hf(cell, lk + 42)) return o;
+    // the type: bushes where the lawn is wide (its level 2, ~1.6 m, all lawn), weedy in patches, else grass short / mid /
+    // tall by the patch noise (the types of a kind in the file's order)
+    float patch = VN(bp / 4.5, 900) * 0.65 + VN(bp / 1.4, 901) * 0.35;
+    float4 l2 = tA.SampleLevel(sLinG, uv, 2);
+    bool roomy = l2.y > 1e-4 && l2.z / l2.y > 0.9 && shK >= 1;
+    int ty = -1;
+    float kind = 0;
+    if (bushL) {   // (dev.386: bushes only in their layer, LV.w of its 3 m cells where the lawn is wide)
+        if (CT[3].z <= 0 || !roomy || Hf(cell, lk + 60) >= LV.w) return o;
+        ty = (int)Pick4(CT[2], min((int)(Hf(cell, lk + 61) * CT[3].z), 3)); kind = 2;
+    } else if (CT[3].y > 0 && Hf(cell, lk + 62) < 0.3 * smoothstep(0.5, 0.75, VN(bp / 3.0, 902))) {
+        ty = (int)Pick4(CT[1], min((int)(Hf(cell, lk + 63) * CT[3].y), 3)); kind = 1;
+    } else if (CT[3].x > 0) {
+        ty = (int)Pick4(CT[0], min((int)(saturate(patch + (Hf(cell, lk + 64) - 0.5) * 0.4) * 0.999 * CT[3].x), 3));
+    }
+    if (ty < 0) return o;
+    // the ground's colours from half a metre round (as the blades)
+    float Lc = clamp(max(L, Lh), 2, 4);
+    float4 ac = tA.SampleLevel(sLinG, uv, Lc);
+    ac.z = max(ac.z, 1e-5);
+    float4 gb = tB.SampleLevel(sLinG, uv, Lc) / ac.z, gc = tC.SampleLevel(sLinG, uv, Lc) / ac.z, gd = tD.SampleLevel(sLinG, uv, Lc) / ac.z;
+    float sc = kind > 1.5 ? 0.85 + 0.45 * Hf(cell, lk + 5)
+                          : PRM.w * 1.1 * (0.85 + 0.3 * Hf(cell, lk + 5)) * lerp(0.75, 1.25, smoothstep(0.15, 0.85, patch));
+    // (dev.387: no size from the share: it moves with the map, the clumps twitched)
+    float ph = dot(bp, float2(0.37, 0.23));
+    float2 lean = WND.xy * (0.035 * (0.65 + 0.35 * sin(PRM.z * 1.7 + ph * 2.0)));
+    lean += float2(sin(PRM.z * 2.9 + ph * 5.1), cos(PRM.z * 2.3 + ph * 4.3)) * 0.04;
+    float ll = length(lean);
+    if (ll > 0.8) lean *= 0.8 / ll;
+    float hk = 1;
+    if (TR3.w > 0.5) {   // the tyres' trail (as the blades)
+        float2 tuv = (bp - TR0.xy) / (TR0.z * TR0.w);
+        if (all(tuv > 0) && all(tuv < 1)) {
+            float4 tr = tTrail.SampleLevel(sLinG, tuv, 0);
+            if (tr.x > 0.02 && abs(foot.y - tr.w / tr.x) < 2.0) {
+                float pk = smoothstep(0, 0.6, tr.x);
+                float2 dw = tr.yz / max(length(tr.yz), 1e-4);
+                lean = lerp(lean, dw * 1.25, pk);
+                hk *= lerp(1, 0.3, pk);
+            }
+        }
+    }
+    if (CR0.w > 0.5 && abs(foot.y - CR0.y) < 2.5) {   // the player's car (as the blades)
+        float2 rel = bp - CR0.xz;
+        float2 l = float2(dot(rel, CR1.xy), dot(rel, CR1.zw));
+        float2 q = abs(l) - float2(1.05, 2.3);
+        float sd = length(max(q, 0)) + min(max(q.x, q.y), 0);
+        float k = saturate(1 - sd / 0.7);
+        float2 gl = q.x > q.y ? float2(sign(l.x), 0) : float2(0, sign(l.y));
+        if (sd > 0) gl = max(q, 0) * sign(l) / max(length(max(q, 0)), 1e-4);
+        float2 away = gl.x * CR1.xy + gl.y * CR1.zw;
+        lean = lerp(lean, away * 1.3, k * k);
+        hk *= lerp(1, 0.25, saturate(-sd / 0.25 + 0.2));
+    }
+    if (kind > 1.5) { lean *= 0.3; hk = max(hk, 0.7); }   // (bushes: stiff)
+    int ci = ty * 12 + (int)vid;
+    float4 v0 = CM[ci * 2], v1 = CM[ci * 2 + 1];
+    float ang = Hf(cell, lk + 3) * 6.2832, ca = cos(ang), sa = sin(ang);
+    float3 lp = v0.xyz * sc;
+    lp.y *= hk;
+    // (dev.385: the far rings' sparser clumps wider; dev.386: by the distance, LB.x = 0.5 x the first ring's reach (0
+    // none): a clump passed to the next ring keeps its size)
+    if (kind < 1.5 && LB.x > 0) lp.xz *= clamp(dist / LB.x, 1, 6);
+    float2 xz = float2(lp.x * ca - lp.z * sa, lp.x * sa + lp.z * ca);
+    float2 r = float2(v1.z * ca - v1.w * sa, v1.z * sa + v1.w * ca);
+    float bend = v0.w;
+    float3 p = foot + float3(xz.x, lp.y * (1 - 0.35 * dot(lean, lean) * bend), xz.y);
+    p.xz += lean * lp.y * bend;
+    o.pos = WorldToClip(p);
+    float3 Vw = normalize(CAM.xyz - p);
+    o.uv = float4(v1.xy, dot(float3(r.y, 0, -r.x), Vw), kind);   // z: the card facing the eye, signed
+    o.r = float4(r.x, LB.y, r.y, max(ac.w / ac.z, 0.75));   // (y: GrassClumpLight)
+    float var = 1 + (Hf(cell, lk + 4) - 0.5) * 0.2;
+    o.alb = float4(gb.rgb * var, gb.a);
+    o.lit = gc;
+    o.spec = float4(gd.rgb * 0.08, dist);
+    // dev.387: the ground point a pixel is tested at: under it, its top's drawn half to the foot (may hang over a bit)
+    o.w = float4(lerp(p.xz, foot.xz, 0.2 * bend), bend, foot.y);   // (dev.389: 0.2, was 0.5: tops over the kerbs)
+    return o;
+}
+GO psClump(CO i)
+{
+    float4 c = tClC.Sample(sCl, i.uv.xy);
+    // the cards seen edge-on faded out (their low mips smear into slabs): |N.V| under ~0.35
+    clip(c.a * (1 - smoothstep(0.55, 0.75, 1 - abs(i.uv.z))) - 0.5);
+    // dev.386: a card's pixels over ground without lawn (paving, kerbs) cut. dev.387: by the screen's lawn mask where the
+    // ground point is seen (exact, the pixel's own; the map's ~0.4 m texels cut in steps, the user), else by the map
+    float3 gp = float3(i.w.x, i.w.w, i.w.y);
+    float4 gq = WorldToClip(gp);
+    float lawn = -1;
+    // dev.390: the lawn seen at a slant under ~9 deg (or from below: its top not seen at all) is a sliver of a few
+    // pixels: which one the point landed on flipped with the least move (waves of "grass, no grass", the user): the map
+    float3 gv = CAM.xyz - gp;
+    if (gv.y > 0.15 * length(gv) && gq.w > 0.05 && all(abs(gq.xy) < gq.w * 0.999)) {
+        int2 px = int2((gq.xy / gq.w * float2(0.5, -0.5) + 0.5) * SC.xy);
+        float zp = tDepthB.Load(int3(px, 0));
+        float dp = (ZW.y - zp * ZW.w) / (zp * ZW.z - ZW.x);
+        float db = dot(R2.xyz, gp) + R2.w;
+        float tol = 0.25 + db * 0.01;
+        // dev.388: what is seen past the point lies lower than it by dh: the point hangs in the air (over a raised
+        // lawn's wall, the paving below: "looking straight down", the user) -> no lawn. Nearer: hidden, the map
+        float dh = (CAM.y - gp.y) * (dp / max(db, 0.01) - 1);
+        // (dev.389: a surface seen nearer but at most 0.5 m over the point (a kerb, a step): its mask too, not the map)
+        if (dp > db - tol || (-dh > -0.1 && -dh < 0.5)) {
+            float2 m = tMaskB.Load(int3(px, 0));
+            lawn = dp > db && dh > 0.2 ? 0 : m.x >= 0.02 && abs(zp - m.y) <= max(1e-6, abs(zp) * 2e-5) ? 1 : 0;
+        }
+    }
+    if (lawn < 0) {
+        float4 m0 = tA.SampleLevel(sLinG, (i.w.xy - MP.xy) * MP.z, 0);
+        lawn = m0.y > 1e-4 ? m0.z / m0.y : 1;
+    }
+    clip(lawn - 0.5);
+    float4 nn = tClN.Sample(sCl, i.uv.xy);
+    float3 tn = nn.xyz * 2 - 1;
+    float3 R = normalize(float3(i.r.x, 0, i.r.z));
+    float3 O = float3(R.z, 0, -R.x) * (i.uv.z < 0 ? -1 : 1);
+    float3 n = normalize(tn.x * R + tn.y * float3(0, 1, 0) + tn.z * O);
+    n = normalize(n + float3(0, i.uv.w > 1.5 ? 0.3 : 0.6, 0));   // (towards up: the lawn's light, less ripple)
+    // dev.385 (GrassClumpLight): further to up: the side away from the sun lit as the ground (the user: light ground,
+    // dark grass on it against the sun); 1 = the ground's normal
+    n = normalize(lerp(n, float3(0, 1, 0), saturate(i.r.y)));
+    // the atlas is sRGB-coded; the G-buffer's albedo sqrt-coded: s^1.1. Its hue drawn to the ground's under it (as the
+    // blades are the ground's colour), its brightness kept
+    float3 cs = pow(max(c.rgb, 1e-4), 1.1);
+    float3 g = i.alb.rgb;
+    float lw = dot(cs, float3(0.3, 0.59, 0.11)), lg = dot(g, float3(0.3, 0.59, 0.11));
+    float k = i.uv.w > 0.5 && i.uv.w < 1.5 ? 0.2 : 0.45;
+    float3 alb = lerp(cs, g * (lw / max(lg, 0.02)), k);
+    if (i.uv.w > 1.5) alb *= 0.7;   // (dev.386: the bushes were too bright, the user)
+    float ao = lerp(0.55, 1, nn.a);
+    GO o;
+    o.o0 = float4(n * 0.5 + 0.5, i.r.w);
+    o.o1 = float4(alb, i.alb.a * ao);
+    o.o2 = float4(i.spec.rgb, 1);
+    o.o3 = float4(i.lit.rgb * ao, i.lit.a);
+    o.o4 = float4(1, i.pos.z, 0, 0);
+    return o;
+}
+)HLSL";
+
+// a BC3 DDS (tools/grass_export.py writes them: DXT5, full mip chain) from the NewLook_grass folder
+static ID3D11ShaderResourceView* ClDds(const char* name)
+{
+    char p[MAX_PATH];
+    sprintf(p, "%sNewLook_grass\\%s", g_dir, name);
+    FILE* f = fopen(p, "rb");
+    if (!f) { Log("grass clumps: %s not found", p); return 0; }
+    fseek(f, 0, SEEK_END);
+    long n = ftell(f);
+    fseek(f, 0, SEEK_SET);
+    unsigned char* b = n > 128 ? (unsigned char*)malloc(n) : 0;
+    bool ok = b && fread(b, 1, n, f) == (size_t)n;
+    fclose(f);
+    UINT h = 0, w = 0, mips = 0;
+    if (ok) {
+        memcpy(&h, b + 12, 4); memcpy(&w, b + 16, 4); memcpy(&mips, b + 28, 4);
+        ok = !memcmp(b, "DDS ", 4) && !memcmp(b + 84, "DXT5", 4) && w && h && w <= 4096 && h <= 4096 && mips >= 1 && mips <= 13;
+    }
+    D3D11_SUBRESOURCE_DATA sd[13] = {};
+    size_t off = 128;
+    for (UINT m = 0; ok && m < mips; ++m) {
+        UINT mw = w >> m ? w >> m : 1, mh = h >> m ? h >> m : 1;
+        UINT bw = (mw + 3) / 4, bh = (mh + 3) / 4;
+        sd[m].pSysMem = b + off; sd[m].SysMemPitch = bw * 16;
+        off += (size_t)bw * 16 * bh;
+        if (off > (size_t)n) ok = false;
+    }
+    ID3D11ShaderResourceView* v = 0;
+    if (ok) {
+        D3D11_TEXTURE2D_DESC d = {};
+        d.Width = w; d.Height = h; d.MipLevels = mips; d.ArraySize = 1; d.Format = DXGI_FORMAT_BC3_UNORM;
+        d.SampleDesc.Count = 1; d.Usage = D3D11_USAGE_IMMUTABLE; d.BindFlags = D3D11_BIND_SHADER_RESOURCE;
+        ID3D11Texture2D* t = 0;
+        if (SUCCEEDED(NlTex2D(__FILE__, __LINE__, &d, sd, &t)) && t) { g_dev->CreateShaderResourceView(t, 0, &v); t->Release(); }
+    }
+    if (b) free(b);
+    if (!v) Log("grass clumps: %s failed (%s)", name, ok ? "the texture" : "not a BC3 DDS");
+    return v;
+}
+
+// the clumps' parts, once (after the world has loaded: from GrassDraw)
+static bool ClEnsure()
+{
+    if (g_clState) return g_clState == 1;
+    g_clState = 2;
+    char p[MAX_PATH];
+    sprintf(p, "%sNewLook_grass\\grass.bin", g_dir);
+    FILE* f = fopen(p, "rb");
+    if (!f) { Log("grass clumps: %s not found: the blades as before", p); return false; }
+    fseek(f, 0, SEEK_END);
+    long n = ftell(f);
+    fseek(f, 0, SEEK_SET);
+    unsigned char* b = n > 20 ? (unsigned char*)malloc(n) : 0;
+    bool ok = b && fread(b, 1, n, f) == (size_t)n;
+    fclose(f);
+    struct Hd { char m[4]; unsigned ver, np, nv, ni; };
+    struct Pt { unsigned v0, nv, i0, ni; float w, h; unsigned kind, pad; };
+    struct Vx { float p[3], uv[2], r[2], bend; };
+    static float cm[(kClMax * kClV * 2 + 4) * 4];
+    memset(cm, 0, sizeof(cm));
+    int cnt[3] = {};
+    unsigned np = 0;
+    if (ok) {
+        Hd* hd = (Hd*)b;
+        np = hd->np;
+        ok = !memcmp(hd->m, "NLGR", 4) && hd->ver == 1 && np >= 1 && np <= (unsigned)kClMax
+             && (size_t)n >= sizeof(Hd) + np * sizeof(Pt) + (size_t)hd->nv * sizeof(Vx);
+        Pt* pt = (Pt*)(b + sizeof(Hd));
+        Vx* vx = (Vx*)(pt + np);
+        float* ct = cm + kClMax * kClV * 8;
+        for (unsigned t = 0; ok && t < np; ++t) {
+            if (pt[t].nv > (unsigned)kClV || pt[t].nv % 4 || pt[t].v0 + pt[t].nv > hd->nv || pt[t].kind > 2) { ok = false; break; }
+            for (unsigned j = 0; j < pt[t].nv; ++j) {   // (cards as quads: corners 0 1 2 3, triangles 0 1 2, 0 2 3)
+                const Vx& v = vx[pt[t].v0 + j];
+                float* d = cm + (t * kClV + j) * 8;
+                d[0] = v.p[0]; d[1] = v.p[1]; d[2] = v.p[2]; d[3] = v.bend;
+                d[4] = v.uv[0]; d[5] = v.uv[1]; d[6] = v.r[0]; d[7] = v.r[1];
+            }
+            int k = (int)pt[t].kind;
+            if (cnt[k] < 4) ct[k * 4 + cnt[k]++] = (float)t;
+        }
+        ct[12] = (float)cnt[0]; ct[13] = (float)cnt[1]; ct[14] = (float)cnt[2];
+    }
+    if (b) free(b);
+    if (!ok) { Log("grass clumps: grass.bin not read (its format)"); return false; }
+    D3D11_BUFFER_DESC bd = {};
+    bd.ByteWidth = sizeof(cm); bd.Usage = D3D11_USAGE_IMMUTABLE; bd.BindFlags = D3D11_BIND_CONSTANT_BUFFER;
+    D3D11_SUBRESOURCE_DATA sd = { cm, 0, 0 };
+    NlBuf(__FILE__, __LINE__, &bd, &sd, &g_clMeshCb);
+    unsigned short ix[18];
+    for (int q = 0; q < 3; ++q) {
+        static const unsigned short tri[6] = { 0, 1, 2, 0, 2, 3 };
+        for (int j = 0; j < 6; ++j) ix[q * 6 + j] = (unsigned short)(q * 4 + tri[j]);
+    }
+    D3D11_BUFFER_DESC ib = {};
+    ib.ByteWidth = sizeof(ix); ib.Usage = D3D11_USAGE_IMMUTABLE; ib.BindFlags = D3D11_BIND_INDEX_BUFFER;
+    D3D11_SUBRESOURCE_DATA id = { ix, 0, 0 };
+    NlBuf(__FILE__, __LINE__, &ib, &id, &g_clIb);
+    g_clTexC = ClDds("grass_c.dds");
+    g_clTexN = ClDds("grass_n.dds");
+    D3D11_SAMPLER_DESC smp = {};
+    smp.Filter = D3D11_FILTER_ANISOTROPIC; smp.MaxAnisotropy = 8;
+    smp.AddressU = smp.AddressV = smp.AddressW = D3D11_TEXTURE_ADDRESS_CLAMP; smp.MaxLOD = D3D11_FLOAT32_MAX;
+    g_dev->CreateSamplerState(&smp, &g_clSmp);
+    // the shaders: the blades' source (its cbuffer, maps, helpers) + the clumps'
+    size_t la = strlen(kGrassDrawSrc), lb = strlen(kGrassClumpSrc);
+    char* src = (char*)malloc(la + lb + 1);
+    if (!src) return false;
+    memcpy(src, kGrassDrawSrc, la); memcpy(src + la, kGrassClumpSrc, lb + 1);
+    for (int k = 0; k < 2; ++k) {
+        ID3DBlob *code = 0, *err = 0;
+        if (FAILED(g_compile(src, la + lb, "grassclump", 0, 0, k ? "psClump" : "vsClump", k ? "ps_4_0" : "vs_4_0", D3DCOMPILE_OPTIMIZATION_LEVEL3, 0, &code, &err))) {
+            Log("grass clumps: %s did not compile: %s", k ? "psClump" : "vsClump", err ? (const char*)err->GetBufferPointer() : "?");
+            if (err) err->Release();
+            free(src);
+            return false;
+        }
+        if (k == 0) {
+            g_dev->CreateVertexShader(code->GetBufferPointer(), code->GetBufferSize(), 0, &g_vsClump);
+            D3D11_INPUT_ELEMENT_DESC ie = { "TILE", 0, DXGI_FORMAT_R16G16_UINT, 0, 0, D3D11_INPUT_PER_INSTANCE_DATA, 64 };
+            g_dev->CreateInputLayout(&ie, 1, code->GetBufferPointer(), code->GetBufferSize(), &g_clIl);
+        } else g_dev->CreatePixelShader(code->GetBufferPointer(), code->GetBufferSize(), 0, &g_psClump);
+        code->Release();
+        if (err) err->Release();
+    }
+    free(src);
+    if (!g_clMeshCb || !g_clIb || !g_clTexC || !g_clTexN || !g_clSmp || !g_vsClump || !g_psClump || !g_clIl) {
+        Log("grass clumps: parts not made: the blades as before");
+        return false;
+    }
+    Log("grass clumps: ready, %u types (grass %d, weedy %d, bushes %d)", np, cnt[0], cnt[1], cnt[2]);
+    g_clState = 1;
+    return true;
+}
 
 static void GrassGbFree()
 {
@@ -594,9 +1009,9 @@ static bool GrassDrawEnsure()
 {
     if (g_grassDrawState) return g_grassDrawState == 1;
     g_grassDrawState = 2;
-    struct { const char* entry; const char* prof; } sh[7] = { { "vsScatter", "vs_4_0" }, { "psScatter", "ps_4_0" }, { "vsBlade", "vs_4_0" }, { "psBlade", "ps_4_0" },
-                                                              { "vsFull", "vs_4_0" }, { "psKeep", "ps_4_0" }, { "psClear", "ps_4_0" } };
-    for (int k = 0; k < 7; ++k) {
+    struct { const char* entry; const char* prof; } sh[8] = { { "vsScatter", "vs_4_0" }, { "psScatter", "ps_4_0" }, { "vsBlade", "vs_4_0" }, { "psBlade", "ps_4_0" },
+                                                              { "vsFull", "vs_4_0" }, { "psKeep", "ps_4_0" }, { "psClear", "ps_4_0" }, { "psTrail", "ps_4_0" } };
+    for (int k = 0; k < 8; ++k) {
         ID3DBlob *code = 0, *err = 0;
         if (FAILED(g_compile(kGrassDrawSrc, strlen(kGrassDrawSrc), "grassdraw", 0, 0, sh[k].entry, sh[k].prof, D3DCOMPILE_OPTIMIZATION_LEVEL3, 0, &code, &err))) {
             Log("grass: %s did not compile: %s", sh[k].entry, err ? (const char*)err->GetBufferPointer() : "?");
@@ -616,13 +1031,14 @@ static bool GrassDrawEnsure()
         if (k == 4) g_dev->CreateVertexShader(c, n, 0, &g_vsGrassFull);
         if (k == 5) g_dev->CreatePixelShader(c, n, 0, &g_psGrassKeep);
         if (k == 6) g_dev->CreatePixelShader(c, n, 0, &g_psGrassClear);
+        if (k == 7) g_dev->CreatePixelShader(c, n, 0, &g_psGrassTrail);
         code->Release();
     }
     D3D11_BUFFER_DESC bd = {};
-    bd.ByteWidth = 16 * 16; bd.Usage = D3D11_USAGE_DYNAMIC; bd.BindFlags = D3D11_BIND_CONSTANT_BUFFER; bd.CPUAccessFlags = D3D11_CPU_ACCESS_WRITE;
-    g_dev->CreateBuffer(&bd, 0, &g_grassFcb);
+    bd.ByteWidth = 20 * 16; bd.Usage = D3D11_USAGE_DYNAMIC; bd.BindFlags = D3D11_BIND_CONSTANT_BUFFER; bd.CPUAccessFlags = D3D11_CPU_ACCESS_WRITE;   // (2.2.0-dev.132: + TR0..3)
+    NlBuf(__FILE__, __LINE__, &bd, 0, &g_grassFcb);
     bd.ByteWidth = kGrassTileMax * 4; bd.BindFlags = D3D11_BIND_VERTEX_BUFFER;
-    g_dev->CreateBuffer(&bd, 0, &g_grassTileVb);
+    NlBuf(__FILE__, __LINE__, &bd, 0, &g_grassTileVb);
     {   // a near blade: 5 corners, 3 triangles (0 1 2, 1 3 2, 2 3 4); far: 3 corners, 1 (from index 63)
         unsigned short ix[90 + 96];   // (1.98c: 10 near blades: the second ring's too; 32 far ones)
         static const unsigned short tri[9] = { 0, 1, 2, 1, 3, 2, 2, 3, 4 };
@@ -631,7 +1047,7 @@ static bool GrassDrawEnsure()
         D3D11_BUFFER_DESC ib = {};
         ib.ByteWidth = sizeof(ix); ib.Usage = D3D11_USAGE_IMMUTABLE; ib.BindFlags = D3D11_BIND_INDEX_BUFFER;
         D3D11_SUBRESOURCE_DATA id = { ix, 0, 0 };
-        g_dev->CreateBuffer(&ib, &id, &g_grassIb);
+        NlBuf(__FILE__, __LINE__, &ib, &id, &g_grassIb);
     }
     D3D11_RASTERIZER_DESC rd = {};
     rd.FillMode = D3D11_FILL_SOLID; rd.CullMode = D3D11_CULL_NONE; rd.DepthClipEnable = TRUE;
@@ -649,7 +1065,7 @@ static bool GrassDrawEnsure()
         sb.ByteWidth = 16; sb.Usage = D3D11_USAGE_DEFAULT; sb.BindFlags = D3D11_BIND_SHADER_RESOURCE;
         float zero[4] = {};
         D3D11_SUBRESOURCE_DATA si = { zero, 0, 0 };
-        if (SUCCEEDED(g_dev->CreateBuffer(&sb, &si, &g_grassSoftBuf))) {
+        if (SUCCEEDED(NlBuf(__FILE__, __LINE__, &sb, &si, &g_grassSoftBuf))) {
             D3D11_SHADER_RESOURCE_VIEW_DESC vd = {};
             vd.Format = DXGI_FORMAT_R32G32B32A32_FLOAT; vd.ViewDimension = D3D11_SRV_DIMENSION_BUFFER; vd.Buffer.NumElements = 1;
             g_dev->CreateShaderResourceView(g_grassSoftBuf, &vd, &g_grassSoftSrv);
@@ -762,7 +1178,7 @@ static ID3D11ShaderResourceView* GrassFeetDepth(ID3D11DeviceContext* ctx)
             d.BindFlags = D3D11_BIND_SHADER_RESOURCE; d.MiscFlags = 0; d.CPUAccessFlags = 0; d.Usage = D3D11_USAGE_DEFAULT;
             D3D11_SHADER_RESOURCE_VIEW_DESC sd;
             g_air.depth->GetDesc(&sd);
-            if (FAILED(g_dev->CreateTexture2D(&d, 0, &g_grassDepthC)) || FAILED(g_dev->CreateShaderResourceView(g_grassDepthC, &sd, &g_grassDepthCSrv))) {
+            if (FAILED(NlTex2D(__FILE__, __LINE__, &d, 0, &g_grassDepthC)) || FAILED(g_dev->CreateShaderResourceView(g_grassDepthC, &sd, &g_grassDepthCSrv))) {
                 if (g_grassDepthC) g_grassDepthC->Release();
                 g_grassDepthC = 0; g_grassDepthCSrv = 0; failed = 1;
                 Log("grass: no copy of the depth (format %d)", (int)d.Format);
@@ -837,8 +1253,22 @@ float main(float4 pos : SV_Position) : SV_Depth
     if (a.x < 0.999 || a.y == b.y) discard;
     return a.y;
 }
+// 2.2.0-dev.129: with the clearing of the picture under the blades (psClear) in one pass: the two masks read once (two
+// full-size RG32F reads were 2 x 59 MB a frame at 5120 x 1440)
+struct CD { float4 c : SV_Target0; float d : SV_Depth; };
+CD both(float4 pos : SV_Position)
+{
+    int3 p = int3(pos.xy, 0);
+    float2 a = tM.Load(p), b = tB.Load(p);
+    if (a.x < 0.999 || abs(a.y - b.y) <= max(1e-7, abs(a.y) * 1e-6)) discard;
+    CD o; o.c = 0; o.d = a.y;
+    return o;
+}
 )HLSL";
-static bool GrassDepthPass(ID3D11DeviceContext* ctx, ID3D11Resource* dst, const D3D11_TEXTURE2D_DESC& a)
+static ID3D11PixelShader* g_psGrassDepthC;   // (2.2.0-dev.129: "both")
+// (2.2.0-dev.129: scene: the picture to clear under the blades in the same pass, when the same size; 0 depth only.
+// Returns 0 not done, 1 the depth, 2 the depth and the clearing)
+static int GrassDepthPass(ID3D11DeviceContext* ctx, ID3D11Resource* dst, const D3D11_TEXTURE2D_DESC& a, ID3D11RenderTargetView* scene)
 {
     if (!(a.BindFlags & D3D11_BIND_DEPTH_STENCIL) || a.Format != DXGI_FORMAT_R24G8_TYPELESS || !g_vsGrassFull || !g_grassMask.srv || !g_grassMaskB.srv) return false;
     if (g_grassReadDsv && g_grassReadDsvRes != dst) { g_grassReadDsv->Release(); g_grassReadDsv = 0; }
@@ -861,7 +1291,17 @@ static bool GrassDepthPass(ID3D11DeviceContext* ctx, ID3D11Resource* dst, const 
         } else if (err) { Log("grass: the depth pass: %s", (const char*)err->GetBufferPointer()); err->Release(); }
     }
     if (!g_psGrassDepthW) return false;
-    ctx->OMSetRenderTargets(0, 0, g_grassReadDsv);
+    if (scene && !g_psGrassDepthC && g_compile) {
+        static int tried;
+        ID3DBlob *code = 0, *err = 0;
+        if (!tried++ && SUCCEEDED(g_compile(kGrassDepthWSrc, strlen(kGrassDepthWSrc), "grassdepthw", 0, 0, "both", "ps_4_0", 0, 0, &code, &err))) {
+            g_dev->CreatePixelShader(code->GetBufferPointer(), code->GetBufferSize(), 0, &g_psGrassDepthC);
+            code->Release();
+        } else if (err) { Log("grass: the depth + clearing pass: %s", (const char*)err->GetBufferPointer()); err->Release(); }
+    }
+    bool both = scene && g_psGrassDepthC && a.Width == g_grassMaskW && a.Height == g_grassMaskH;
+    if (both) OmSet(ctx, 1, &scene, g_grassReadDsv);
+    else OmSet(ctx, 0, 0, g_grassReadDsv);
     D3D11_VIEWPORT v = { 0, 0, (float)a.Width, (float)a.Height, 0, 1 };
     ctx->RSSetViewports(1, &v);
     ctx->OMSetBlendState(0, 0, 0xffffffff);
@@ -869,18 +1309,19 @@ static bool GrassDepthPass(ID3D11DeviceContext* ctx, ID3D11Resource* dst, const 
     ctx->IASetInputLayout(0);
     ctx->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
     ctx->VSSetShader(g_vsGrassFull, 0, 0);
-    oPSSetShader(ctx, g_psGrassDepthW, 0, 0);
+    oPSSetShader(ctx, both ? g_psGrassDepthC : g_psGrassDepthW, 0, 0);
     ID3D11ShaderResourceView* in[2] = { g_grassMask.srv, g_grassMaskB.srv };
     ctx->PSSetShaderResources(0, 2, in);
     oDraw(ctx, 3, 0);
     ID3D11ShaderResourceView* no[2] = {};
     ctx->PSSetShaderResources(0, 2, no);
-    ctx->OMSetRenderTargets(0, 0, 0);
-    return true;
+    OmSet(ctx, 0, 0, 0);
+    return both ? 2 : 1;
 }
 static unsigned g_grassDepthOutN[2];         // (copied, not)
-static void GrassDepthOut(ID3D11DeviceContext* ctx)
+static bool GrassDepthOut(ID3D11DeviceContext* ctx, ID3D11RenderTargetView* scene)   // (2.2.0-dev.129: true: cleared too)
 {
+    bool cleared = false;
     ID3D11Resource *dst = 0, *src = 0;
     g_air.depth->GetResource(&dst);
     g_grassGbDsv->GetResource(&src);
@@ -899,7 +1340,9 @@ static void GrassDepthOut(ID3D11DeviceContext* ctx)
         state = ok ? 1 : 2;
         if (ok) {
             static int how;   // (logged when it changes: 1 the pass, 2 the copy)
-            int h = GrassDepthPass(ctx, dst, a) ? 1 : 2;
+            int dp = GrassDepthPass(ctx, dst, a, scene);
+            cleared = dp == 2;
+            int h = dp ? 1 : 2;
             if (h == 2) ctx->CopyResource(dst, src);
             if (h != how) { how = h; Log("grass: the blades' depth into the depth read by %s (its bind flags %x)", h == 1 ? "a pass (SV_Depth from the mask)" : "CopyResource", a.BindFlags); }
             g_grassDepthOutRes = dst;
@@ -907,17 +1350,28 @@ static void GrassDepthOut(ID3D11DeviceContext* ctx)
     }
     if (dst) dst->Release();
     if (src) src->Release();
+    return cleared;
 }
 
 // before the sun draw: the map, then the blades into the G-buffer
+static bool SecOn(int s);
+static bool SnowMeshOn();   // 2.2.0-dev.376 (snowmesh.inc)
+static void SnowMapDraw(ID3D11DeviceContext* ctx, const float* gcb, ID3D11ShaderResourceView* depth, ID3D11ShaderResourceView* g0, ID3D11ShaderResourceView* g1, ID3D11ShaderResourceView* g3);
+static void SnowMeshDraw(ID3D11DeviceContext* ctx, const float* cam);
+static bool SnowMeshDrawn();
+static void GroundMapDraw(ID3D11DeviceContext* ctx, const float* gcb, ID3D11ShaderResourceView* depth, ID3D11ShaderResourceView* g0);   // (ground.inc)
 static void GrassDraw(ID3D11DeviceContext* ctx)
 {
+    // 2.2.0-dev.116: no blades and nothing that reads the lawns' map (the reflections, wet ground, rain, the season): none
+    // (it was drawn with every section off, ~0.3 ms)
+    bool blades = g_p[P_GRASS].v > 0.5f && (g_p[P_SEASON].v < 1.5f || g_p[P_SEASON].v >= 2.5f);   // (2.2.0-dev.200: spring 3: blades)
+    if (!blades && !SecOn(S_REFL) && !SecOn(S_WET) && !SecOn(S_RAIN) && !SecOn(S_WIND) && g_p[P_SEASON].v < 0.5f && g_viewR == 0) return;
     if (g_grassVPFrame != g_frame + 1 || g_grassGbFrame != g_frame + 1 || !g_grassGbDsv || !g_grassDsDraw || !g_air.depth || !g_grassMask.srv) return;
     for (int k = 0; k < 4; ++k) if (!g_grassGb[k]) return;
     if (!GrassDrawEnsure()) return;
     ID3D11ShaderResourceView *g0 = GrassGbSrv(0), *g1 = GrassGbSrv(1), *g2 = GrassGbSrv(2), *g3 = GrassGbSrv(3);
     if (!g0 || !g1 || !g2 || !g3) return;
-    float cb[64] = {};
+    float cb[80] = {};   // (2.2.0-dev.132: + TR0..3)
     if (!GrassView(cb)) return;
     // 1.97h: rings: the first to 10 m at the full density, each next twice as far with clumps twice as far apart (as many
     // instances each)
@@ -928,6 +1382,17 @@ static void GrassDraw(ID3D11DeviceContext* ctx)
     float Rn = g_p[P_GRASS_NEAR].v < 10 ? 10.0f : g_p[P_GRASS_NEAR].v;
     float R0 = R < Rn ? R : Rn;
     int N = (int)(2 * R0 / s) + 2;
+    // 2.2.0-dev.384 (GrassClumps 695): the first ring clumps (GRASS_PLAN.md), a clump a cell of 0.35 m / sqrt(density)
+    bool clOn = g_p[P_GRASS_CLUMPS].v > 0.5f && g_p[P_GRASS].v > 0.5f && ClEnsure();
+    bool clAll = clOn && g_p[P_GRASS_CLUMPS].v > 1.5f;   // (2.2.0-dev.385: every ring)
+    float sC = 0.35f / sqrtf(g_p[P_GRASS_CLDENS].v > 0.1f ? g_p[P_GRASS_CLDENS].v : 0.1f);
+    float clSl[7], clWk[7];
+    int clN[7];
+    for (int l = 0; l < 7; ++l) {   // (dev.386: ring l's cell 2^l of the first's: nested, vsClump; clWk its widest card)
+        clSl[l] = sC * (float)(1 << l); clWk[l] = (float)(2 << l) < 6 ? (float)(2 << l) : 6.0f;
+        int n = (int)(2 * R0 * (float)(1 << l) / clSl[l]) + 2;
+        clN[l] = n > 1600 ? 1600 : n;
+    }
     if (N > 1600) { N = 1600; R0 = (N - 2) * s * 0.5f; }
     float ext = 2 * (R + 1);
     const float* cam = cb + 36;
@@ -946,6 +1411,45 @@ static void GrassDraw(ID3D11DeviceContext* ctx)
         cb[46] = ph[g_frame & 3][0]; cb[47] = ph[g_frame & 3][1];
     }
     GrassCar(cb + 56);
+    // 2.2.0-dev.132 (GrassTrail, 493): the trail map's place, the press lost this frame, the car's stamp
+    float trT = g_p[493].v;
+    bool trOn = trT > 0.5f && g_p[P_GRASS].v > 0.5f && g_psGrassTrail;
+    if (trOn && !g_gt[0].t && !g_gtFailed) {
+        if (!MakeRT(g_gt[0], kGtSize, kGtSize, DXGI_FORMAT_R32G32B32A32_FLOAT, false) || !MakeRT(g_gt[1], kGtSize, kGtSize, DXGI_FORMAT_R32G32B32A32_FLOAT, false)) {
+            g_gtFailed = 1; FreeRT(g_gt[0]); FreeRT(g_gt[1]); Log("grass: no trail map");
+        } else Log("grass: the trail map ready (%u^2, %.2f m)", kGtSize, kGtExt / kGtSize);
+    }
+    trOn = trOn && g_gt[0].t;
+    if (!trOn) g_gtCur = -1;
+    {
+        static LARGE_INTEGER tPrev;
+        static float carPrev[3];
+        static bool carHad;
+        LARGE_INTEGER tn; QueryPerformanceCounter(&tn);
+        float dt = tPrev.QuadPart && g_qpf.QuadPart ? (float)((double)(tn.QuadPart - tPrev.QuadPart) / g_qpf.QuadPart) : 0.0f;
+        tPrev = tn;
+        if (dt > 0.25f || PhotoStill()) dt = 0;
+        const float tex = kGtExt / kGtSize;
+        float cx = floorf((cam[0] - kGtExt * 0.5f) / 8) * 8, cz = floorf((cam[2] - kGtExt * 0.5f) / 8) * 8;
+        bool had = g_gtCur >= 0;
+        cb[64] = cx; cb[65] = cz; cb[66] = tex; cb[67] = (float)kGtSize;
+        cb[68] = had ? floorf((cx - g_gtCorner[0]) / tex + 0.5f) : 0; cb[69] = had ? floorf((cz - g_gtCorner[1]) / tex + 0.5f) : 0;
+        cb[70] = trT > 0.5f ? dt / trT : 1.0f;
+        bool car = cb[59] > 0.5f;
+        cb[71] = trOn && car ? 1.0f : 0.0f;
+        cb[72] = cb[56]; cb[73] = cb[57]; cb[74] = cb[58];
+        float mx = 0, mz = 0, d = 0;
+        if (car && carHad) {
+            mx = cb[56] - carPrev[0]; mz = cb[58] - carPrev[2];
+            float ml = sqrtf(mx * mx + mz * mz);
+            if (ml > 3) { mx = mz = 0; ml = 0; }   // (a reset, a teleport: no streak)
+            d = mx * cb[62] + mz * cb[63];
+            if (ml > 1e-3f) { mx /= ml; mz /= ml; } else { mx = cb[62]; mz = cb[63]; }
+        } else { mx = cb[62]; mz = cb[63]; }
+        cb[75] = d;
+        cb[76] = mx; cb[77] = mz; cb[78] = 0.8f; cb[79] = trOn && (had || car) ? 1.0f : 0.0f;
+        if (car) { carPrev[0] = cb[56]; carPrev[1] = cb[57]; carPrev[2] = cb[58]; carHad = true; } else carHad = false;
+    }
     // 1.97p: the last frame's map: by how many texels its corner lies from this one's (none: far outside, read as 0)
     static float gmPrev[3];
     static unsigned gmPrevFrame;
@@ -977,6 +1481,9 @@ static void GrassDraw(ID3D11DeviceContext* ctx)
     ID3D11Buffer* sVcb = 0; ctx->VSGetConstantBuffers(0, 1, &sVcb);
     ID3D11Buffer* sPcb = 0; ctx->PSGetConstantBuffers(0, 1, &sPcb);
     ID3D11SamplerState* sVsm = 0; ctx->VSGetSamplers(0, 1, &sVsm);
+    ID3D11Buffer* sVcb1 = 0; ctx->VSGetConstantBuffers(1, 1, &sVcb1);   // (2.2.0-dev.384: the clumps' mesh, their sampler)
+    ID3D11SamplerState* sPsm1 = 0; ctx->PSGetSamplers(1, 1, &sPsm1);
+    ID3D11SamplerState* sPsm0 = 0; ctx->PSGetSamplers(0, 1, &sPsm0);   // (2.2.0-dev.386: the clumps' map cut)
     ID3D11ShaderResourceView* none[6] = {};
     static ID3D11ShaderResourceView* const nul[128] = {};
     // (the G-buffer and depth are bound for the sun draw's reading: off while we write them)
@@ -986,7 +1493,7 @@ static void GrassDraw(ID3D11DeviceContext* ctx)
     float z[4] = {};
     for (int k = 0; k < 4; ++k) ctx->ClearRenderTargetView(g_gmC[k].rtv, z);
     ID3D11RenderTargetView* mr[4] = { g_gmC[0].rtv, g_gmC[1].rtv, g_gmC[2].rtv, g_gmC[3].rtv };
-    ctx->OMSetRenderTargets(4, mr, 0);
+    OmSet(ctx, 4, mr, 0);
     D3D11_VIEWPORT mv = { 0, 0, (float)kGmSize, (float)kGmSize, 0, 1 };
     ctx->RSSetViewports(1, &mv);
     ctx->RSSetState(g_grassRs);
@@ -1005,7 +1512,7 @@ static void GrassDraw(ID3D11DeviceContext* ctx)
     // 1.97p: + the last frame's map (moved with the corner) x 0.8: the map kept over the frames
     for (int k = 0; k < 4; ++k) { HalfRT t = g_gm[k]; g_gm[k] = g_gmP[k]; g_gmP[k] = t; }
     ID3D11RenderTargetView* kr[4] = { g_gm[0].rtv, g_gm[1].rtv, g_gm[2].rtv, g_gm[3].rtv };
-    ctx->OMSetRenderTargets(4, kr, 0);
+    OmSet(ctx, 4, kr, 0);
     ctx->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
     ctx->VSSetShader(g_vsGrassFull, 0, 0);
     oPSSetShader(ctx, g_psGrassKeep, 0, 0);
@@ -1014,7 +1521,7 @@ static void GrassDraw(ID3D11DeviceContext* ctx)
     ctx->PSSetShaderResources(0, 8, ki);
     oDraw(ctx, 3, 0);
     ctx->PSSetShaderResources(0, 8, nul);
-    ctx->OMSetRenderTargets(0, 0, 0);
+    OmSet(ctx, 0, 0, 0);
     gmPrev[0] = cb[32]; gmPrev[1] = cb[33]; gmPrev[2] = ext; gmPrevFrame = g_frame + 1;
     for (int k = 0; k < 4; ++k) ctx->GenerateMips(g_gm[k].srv);
     ProfMark(ctx, PR_GRASSMAP, 1);
@@ -1023,34 +1530,69 @@ static void GrassDraw(ID3D11DeviceContext* ctx)
         ctx->UpdateSubresource(g_grassSoftBuf, 0, 0, gs, 0, 0);
         g_grassMapFrame = g_frame + 1;
     }
+    GroundMapDraw(ctx, cb, g_air.depth, g0);   // 2.2.0-dev.279 (ground.inc): the ground's heights, the low ground
+    SnowMapDraw(ctx, cb, g_air.depth, g0, g1, g3);   // 2.2.0-dev.376 (snowmesh.inc): the snow map
+    // 2.2.0-dev.132 (GrassTrail): the tyres' trail map: the last moved, faded, the car stamped
+    if (cb[79] > 0.5f || cb[71] > 0.5f) {
+        int nx = g_gtCur >= 0 ? 1 - g_gtCur : 0;
+        OmSet(ctx, 1, &g_gt[nx].rtv, 0);
+        D3D11_VIEWPORT tv = { 0, 0, (float)kGtSize, (float)kGtSize, 0, 1 };
+        ctx->RSSetViewports(1, &tv);
+        ctx->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+        ctx->IASetInputLayout(0);
+        ctx->VSSetShader(g_vsGrassFull, 0, 0);
+        oPSSetShader(ctx, g_psGrassTrail, 0, 0);
+        ctx->PSSetConstantBuffers(0, 1, &g_grassFcb);
+        ID3D11ShaderResourceView* tp = g_gtCur >= 0 ? g_gt[g_gtCur].srv : 0;
+        ctx->PSSetShaderResources(0, 1, &tp);
+        oDraw(ctx, 3, 0);
+        ctx->PSSetShaderResources(0, 1, nul);
+        OmSet(ctx, 0, 0, 0);
+        g_gtCur = nx; g_gtCorner[0] = cb[64]; g_gtCorner[1] = cb[65];
+        cb[79] = 1;
+    }
     // 2) the blades (1.97k: the mask a fifth target: soft ground under the blades, their depth; its copy for the feet)
+    ProfMark(ctx, PR_GCOPY, 0);   // (2.2.0-dev.129: the grass's parts timed)
     ID3D11ShaderResourceView* feetD = GrassFeetDepth(ctx);   // (1.97p: before the depth is bound for writing)
     ctx->CopyResource(g_grassMaskB.t, g_grassMask.t);
+    ProfMark(ctx, PR_GCOPY, 1);
+    ProfMark(ctx, PR_GBLADE, 0);
+    int ptG = (int)(g_p[266].v + 0.5f);   // (2.2.0-dev.129: 16 the depth and the clearing apart, 17 the first ring only)
     ID3D11RenderTargetView* br[5] = { g_grassGb[0], g_grassGb[1], g_grassGb[2], g_grassGb[3], g_grassMask.rtv };
-    ctx->OMSetRenderTargets(5, br, g_grassGbDsvW ? g_grassGbDsvW : g_grassGbDsv);   // (1.98c: one that writes)
+    OmSet(ctx, 5, br, g_grassGbDsvW ? g_grassGbDsvW : g_grassGbDsv);   // (1.98c: one that writes)
     ctx->VSSetSamplers(0, 1, &g_grassSmp);
     D3D11_VIEWPORT gv = { 0, 0, W, Hh, 0, 1 };
     ctx->RSSetViewports(1, &gv);
     ctx->OMSetDepthStencilState(g_grassDsDraw, g_grassStRef);
     ctx->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
     ctx->VSSetShader(g_vsGrassBlade, 0, 0);
-    oPSSetShader(ctx, g_psGrassBlade, 0, 0);
-    ID3D11ShaderResourceView* bi[6] = { g_gm[0].srv, g_gm[1].srv, g_gm[2].srv, g_gm[3].srv, g_grassMaskB.srv, feetD };
-    ctx->VSSetShaderResources(0, 6, bi);
+    oPSSetShader(ctx, ptG == 20 ? 0 : g_psGrassBlade, 0, 0);   // (2.2.0-dev.131: 20 no pixels written: the vertices' cost)
+    ID3D11ShaderResourceView* bi[7] = { g_gm[0].srv, g_gm[1].srv, g_gm[2].srv, g_gm[3].srv, g_grassMaskB.srv, feetD, cb[79] > 0.5f && g_gtCur >= 0 ? g_gt[g_gtCur].srv : 0 };
+    ctx->VSSetShaderResources(0, 7, bi);   // (2.2.0-dev.132: + the trail, t6)
     g_grassInst = 0;
     // 1.98c: each ring's tiles seen (GrassTiles), all in one buffer, a ring's from its offset
     static unsigned short tiles[kGrassTileMax * 2];
     int tOff[7] = {}, nRing = 0;
-    for (int l = 0; l < 6 && g_p[P_GRASS].v > 0.5f && g_p[P_SEASON].v < 1.5f; ++l) {   // (2.1.0 dev.23b: none in winter: under the snow)
+    for (int l = 0; l < (ptG == 17 ? 1 : 6) && g_p[P_GRASS].v > 0.5f && (g_p[P_SEASON].v < 1.5f || g_p[P_SEASON].v >= 2.5f); ++l) {   // (2.1.0 dev.23b: none in winter: under the snow)
         if (l && R0 * (float)(1 << (l - 1)) >= R) break;
-        float sl = s * (float)(1 << l), Rl = R0 * (float)(1 << l);
+        bool cl = clOn && (l == 0 || clAll);
+        float sl = cl ? clSl[l] : s * (float)(1 << l), Rl = R0 * (float)(1 << l);
         float rIn = l ? 0.6f * R0 * (float)(1 << (l - 1)) : 0.0f, mg = sl * 1.5f + 0.5f + 1.2f * g_p[P_GRASS_HEIGHT].v;
-        tOff[l + 1] = tOff[l] + GrassTiles(cb, sl, N, rIn - mg, (Rl < R ? Rl : R) + mg, mg, tiles + tOff[l] * 2, kGrassTileMax - tOff[l]);
+        if (cl) mg += 0.5f * clWk[l];   // (2.2.0-dev.384: a card's reach)
+        tOff[l + 1] = tOff[l] + GrassTiles(cb, sl, cl ? clN[l] : N, rIn - mg, (Rl < R ? Rl : R) + mg, mg, tiles + tOff[l] * 2, kGrassTileMax - tOff[l]);
         nRing = l + 1;
     }
-    g_grassTiles[0] = tOff[nRing]; g_grassTiles[1] = (unsigned)(nRing * ((N + 7) / 8) * ((N + 7) / 8));
+    // 2.2.0-dev.386: the bushes' own layer: a 3 m world grid to Rb, its tiles after the rings'
+    float Rb = R < 120.0f ? R : 120.0f;
+    int Nb = (int)(2 * Rb / 3.0f) + 2, nBt = 0;
+    if (Nb > 400) Nb = 400;
+    if (clOn && nRing > 0 && g_p[P_GRASS_BUSH].v > 0.01f) {
+        float mgB = 3.0f;
+        nBt = GrassTiles(cb, 3.0f, Nb, -mgB, Rb + mgB, mgB, tiles + tOff[nRing] * 2, kGrassTileMax - tOff[nRing]);
+    }
+    g_grassTiles[0] = tOff[nRing] + nBt; g_grassTiles[1] = (unsigned)(nRing * ((N + 7) / 8) * ((N + 7) / 8));
     if (tOff[nRing] && SUCCEEDED(ctx->Map(g_grassTileVb, 0, D3D11_MAP_WRITE_DISCARD, 0, &m))) {
-        memcpy(m.pData, tiles, tOff[nRing] * 4);
+        memcpy(m.pData, tiles, (tOff[nRing] + nBt) * 4);
         ctx->Unmap(g_grassTileVb, 0);
     } else nRing = 0;
     ctx->IASetInputLayout(g_grassIl);
@@ -1059,7 +1601,9 @@ static void GrassDraw(ID3D11DeviceContext* ctx)
         int nt = tOff[l + 1] - tOff[l];
         if (nt <= 0) continue;
         float Rl = R0 * (float)(1 << l);
-        cb[40] = s * (float)(1 << l);
+        bool cl = clOn && (l == 0 || clAll);
+        cb[40] = cl ? clSl[l] : s * (float)(1 << l);
+        cb[41] = (float)(cl ? clN[l] : N);   // (2.2.0-dev.384)
         cb[48] = l ? 0.6f * R0 * (float)(1 << (l - 1)) : 0.0f; cb[49] = Rl; cb[50] = (float)l;
         // 1.97i: blades a clump: 5 near (3 triangles each), then 8, 12, 16 of one triangle (the far rings were thin)
         // (1.98c: indexed: 5 corners a near blade, 3 a far one)
@@ -1076,6 +1620,13 @@ static void GrassDraw(ID3D11DeviceContext* ctx)
             int md = (int)(g_p[290].v + 0.5f);
             cb[46] = md > 0 && md < 10 ? (float)bits[md] : md == 16 ? 128.0f : 0.0f; cb[47] = 0;   // (16: why they drop)
         }
+        // 2.2.0-dev.131 (tests): 21 no whole-clump check (WND.w), 22 the far clumps 16 blades (as wide x 1.4)
+        cb[47] = ptG == 21 ? 1.0f : 0.0f;
+        if (cl) {   // (2.2.0-dev.384: LV.w the clumps' bushes; dev.385: LB.x the cards' stretch, LB.y the shade side's light;
+            // dev.386: LB.x 0.5 x R0 (GrassClumps 2: wider by the distance; 0 none), LB.z 0 (the grass, not the bushes))
+            cb[51] = g_p[P_GRASS_BUSH].v; cb[52] = clAll ? 0.5f * R0 : 0.0f; cb[53] = g_p[P_GRASS_CLLIGHT].v; cb[54] = 0;
+        }
+        if (ptG == 22 && l >= 2) { nb = 16; cb[52] = 16; cb[51] *= 1.4f; }
         if (FAILED(ctx->Map(g_grassFcb, 0, D3D11_MAP_WRITE_DISCARD, 0, &m))) break;
         memcpy(m.pData, cb, sizeof(cb));
         ctx->Unmap(g_grassFcb, 0);
@@ -1083,24 +1634,91 @@ static void GrassDraw(ID3D11DeviceContext* ctx)
         ctx->IASetVertexBuffers(0, 1, &g_grassTileVb, &stride, &off);
         SplitSave ss;   // (1.99: the split view: the blades on its right half only)
         SplitBegin(ctx, ss, false);
-        oDrawIndexedInstanced(ctx, (UINT)(nb * (vpb == 5 ? 9 : 3)), (UINT)(nt * 64), vpb == 5 ? 0u : 90u, 0, 0);
+        if (cl) {   // 2.2.0-dev.384: the clumps (3 cards each: 18 indices)
+            ctx->IASetInputLayout(g_clIl);
+            ctx->IASetIndexBuffer(g_clIb, DXGI_FORMAT_R16_UINT, 0);
+            ctx->VSSetShader(g_vsClump, 0, 0);
+            oPSSetShader(ctx, ptG == 20 ? 0 : g_psClump, 0, 0);
+            ctx->VSSetConstantBuffers(1, 1, &g_clMeshCb);
+            ID3D11ShaderResourceView* ct[2] = { g_clTexC, g_clTexN };
+            ctx->PSSetShaderResources(7, 2, ct);
+            ctx->PSSetSamplers(1, 1, &g_clSmp);
+            { ID3D11ShaderResourceView* pm[6] = { g_gm[0].srv, 0, 0, 0, g_grassMaskB.srv, feetD }; ctx->PSSetShaderResources(0, 6, pm); } ctx->PSSetSamplers(0, 1, &g_grassSmp);   // (dev.386: the lawn's map, its cut)
+            oDrawIndexedInstanced(ctx, 18, (UINT)(nt * 64), 0, 0, 0);
+            ID3D11ShaderResourceView* n2[2] = {};
+            ctx->PSSetShaderResources(7, 2, n2);
+            { ID3D11ShaderResourceView* z6[6] = {}; ctx->PSSetShaderResources(0, 6, z6); }   // (dev.387)
+            ctx->IASetInputLayout(g_grassIl);
+            ctx->IASetIndexBuffer(g_grassIb, DXGI_FORMAT_R16_UINT, 0);
+            ctx->VSSetShader(g_vsGrassBlade, 0, 0);
+            oPSSetShader(ctx, ptG == 20 ? 0 : g_psGrassBlade, 0, 0);
+        } else oDrawIndexedInstanced(ctx, (UINT)(nb * (vpb == 5 ? 9 : 3)), (UINT)(nt * 64), vpb == 5 ? 0u : 90u, 0, 0);
         SplitEnd(ctx, ss);
         g_grassInst += (UINT)(nt * 64);
     }
+    if (nBt > 0 && nRing > 0) {   // 2.2.0-dev.386: the bushes' layer (vsClump LB.z 1)
+        float k54 = cb[54];
+        cb[40] = 3.0f; cb[41] = (float)Nb; cb[46] = 0; cb[47] = 0;
+        cb[48] = 0; cb[49] = Rb; cb[50] = 0; cb[51] = g_p[P_GRASS_BUSH].v;
+        cb[52] = 0; cb[53] = g_p[P_GRASS_CLLIGHT].v; cb[54] = 1;
+        if (SUCCEEDED(ctx->Map(g_grassFcb, 0, D3D11_MAP_WRITE_DISCARD, 0, &m))) {
+            memcpy(m.pData, cb, sizeof(cb));
+            ctx->Unmap(g_grassFcb, 0);
+            UINT stride = 4, off = (UINT)tOff[nRing] * 4;
+            ctx->IASetVertexBuffers(0, 1, &g_grassTileVb, &stride, &off);
+            SplitSave ss;
+            SplitBegin(ctx, ss, false);
+            ctx->IASetInputLayout(g_clIl);
+            ctx->IASetIndexBuffer(g_clIb, DXGI_FORMAT_R16_UINT, 0);
+            ctx->VSSetShader(g_vsClump, 0, 0);
+            oPSSetShader(ctx, ptG == 20 ? 0 : g_psClump, 0, 0);
+            ctx->VSSetConstantBuffers(1, 1, &g_clMeshCb);
+            ID3D11ShaderResourceView* ct[2] = { g_clTexC, g_clTexN };
+            ctx->PSSetShaderResources(7, 2, ct);
+            ctx->PSSetSamplers(1, 1, &g_clSmp);
+            { ID3D11ShaderResourceView* pm[6] = { g_gm[0].srv, 0, 0, 0, g_grassMaskB.srv, feetD }; ctx->PSSetShaderResources(0, 6, pm); } ctx->PSSetSamplers(0, 1, &g_grassSmp);
+            oDrawIndexedInstanced(ctx, 18, (UINT)(nBt * 64), 0, 0, 0);
+            ID3D11ShaderResourceView* n3[2] = {};
+            ctx->PSSetShaderResources(7, 2, n3);
+            { ID3D11ShaderResourceView* z6[6] = {}; ctx->PSSetShaderResources(0, 6, z6); }   // (dev.387)
+            ctx->IASetInputLayout(g_grassIl);
+            ctx->IASetIndexBuffer(g_grassIb, DXGI_FORMAT_R16_UINT, 0);
+            ctx->VSSetShader(g_vsGrassBlade, 0, 0);
+            oPSSetShader(ctx, ptG == 20 ? 0 : g_psGrassBlade, 0, 0);
+            SplitEnd(ctx, ss);
+            g_grassInst += (UINT)(nBt * 64);
+        }
+        cb[54] = k54;
+    }
+    { ID3D11ShaderResourceView* n0[6] = {}; ctx->PSSetShaderResources(0, 6, n0); }   // (dev.386: the map off the pixel stage; dev.387 + t4, t5)
+    SnowMeshDraw(ctx, cam);   // 2.2.0-dev.376 (snowmesh.inc): the snow's mesh, into the same targets
+    if (SnowMeshDrawn() && !nRing) nRing = -1;   // (its depth into the depth read, the picture under it cleared: as the blades)
     ctx->VSSetShaderResources(0, 6, none);
-    if (nRing) { ctx->OMSetRenderTargets(0, 0, 0); GrassDepthOut(ctx); }
-    bool dbgSnap = nRing > 0;
-    // 1.98c: the picture (the sun draw's target) under the blades cleared, when it is the frame's size
+    { ID3D11ShaderResourceView* n1 = 0; ctx->VSSetShaderResources(6, 1, &n1); }
+    ProfMark(ctx, PR_GBLADE, 1);
+    ProfMark(ctx, PR_GOUT, 0);
+    // 1.98c: the picture (the sun draw's target) under the blades cleared, when it is the frame's size (2.2.0-dev.129: in
+    // the depth's pass when it can, PerfTest 16 apart)
+    bool clearOk = false;
     static int clearLog;
     if (nRing && g_psGrassClear && sRtv[0]) {
         ID3D11Resource* r = 0;
         sRtv[0]->GetResource(&r);
         D3D11_TEXTURE2D_DESC td = {};
         if (r) { ((ID3D11Texture2D*)r)->GetDesc(&td); r->Release(); }
-        bool ok = td.Width == g_grassMaskW && td.Height == g_grassMaskH;
-        if (clearLog < 2) { ++clearLog; Log("grass: the picture under the blades %s (its target %ux%u format %d)", ok ? "cleared" : "not cleared", td.Width, td.Height, (int)td.Format); }
-        if (ok) {
-            ctx->OMSetRenderTargets(1, &sRtv[0], 0);
+        clearOk = td.Width == g_grassMaskW && td.Height == g_grassMaskH;
+        if (clearLog < 2) { ++clearLog; Log("grass: the picture under the blades %s (its target %ux%u format %d)", clearOk ? "cleared" : "not cleared", td.Width, td.Height, (int)td.Format); }
+    }
+    bool merged = false;
+    if (nRing) { OmSet(ctx, 0, 0, 0); merged = GrassDepthOut(ctx, clearOk && ptG != 16 ? sRtv[0] : 0); }
+    {
+        static int mergedLog = -1;
+        if (nRing && clearOk && mergedLog != (int)merged) { mergedLog = (int)merged; Log("grass: the clearing %s", merged ? "in the depth's pass" : "a pass of its own"); }
+    }
+    bool dbgSnap = nRing > 0;
+    if (clearOk && !merged) {
+        {
+            OmSet(ctx, 1, &sRtv[0], 0);
             ctx->OMSetBlendState(0, 0, 0xffffffff);
             ctx->OMSetDepthStencilState(g_grassDsOff, 0);
             ctx->IASetInputLayout(0);
@@ -1110,12 +1728,13 @@ static void GrassDraw(ID3D11DeviceContext* ctx)
             ctx->PSSetShaderResources(0, 5, ci);
             oDraw(ctx, 3, 0);
             ctx->PSSetShaderResources(0, 5, nul);
-            ctx->OMSetRenderTargets(0, 0, 0);
+            OmSet(ctx, 0, 0, 0);
         }
     }
+    ProfMark(ctx, PR_GOUT, 1);
     if (dbgSnap) GrassDbgSnapScene(ctx, sRtv[0]);   // 1.98c: the debug's picture (and its stages 2, 6)
     // restore
-    ctx->OMSetRenderTargets(8, sRtv, sDsv);
+    OmSet(ctx, 8, sRtv, sDsv);
     ctx->VSSetShaderResources(0, 6, sVsrv);
     ctx->PSSetShaderResources(0, 128, sPsrv);
     ctx->RSSetViewports(nVp, sVp);
@@ -1126,7 +1745,8 @@ static void GrassDraw(ID3D11DeviceContext* ctx)
     ctx->VSSetConstantBuffers(0, 1, &sVcb);
     ctx->PSSetConstantBuffers(0, 1, &sPcb);
     ctx->VSSetSamplers(0, 1, &sVsm);
-    IUnknown* rel[] = { sDsv, sVs, sPs, sGs, sIl, sBl, sDs, sRs, sVcb, sVsm, sPcb, sVb, sIb };
+    ctx->VSSetConstantBuffers(1, 1, &sVcb1); ctx->PSSetSamplers(1, 1, &sPsm1); ctx->PSSetSamplers(0, 1, &sPsm0);
+    IUnknown* rel[] = { sDsv, sVs, sPs, sGs, sIl, sBl, sDs, sRs, sVcb, sVsm, sPcb, sVb, sIb, sVcb1, sPsm1, sPsm0 };
     for (int i = 0; i < (int)(sizeof(rel) / sizeof(rel[0])); ++i) if (rel[i]) rel[i]->Release();
     for (int i = 0; i < 6; ++i) if (sVsrv[i]) sVsrv[i]->Release();
     for (int i = 0; i < 128; ++i) if (sPsrv[i]) { sPsrv[i]->Release(); sPsrv[i] = 0; }
@@ -1137,8 +1757,13 @@ static void GrassDraw(ID3D11DeviceContext* ctx)
 static TerrPs* GrassTerrOf(ID3D11PixelShader* ps)
 {
     LONG n = g_terrN;
-    for (LONG k = 0; k < n && k < 128; ++k) if (g_terr[k].ps == ps) return &g_terr[k];
-    return 0;
+    // (2.2.0-dev.153: the answer for the shader of the draw before kept: runs of draws share it)
+    static ID3D11PixelShader* lastPs; static LONG lastN = -1; static TerrPs* last;
+    if (ps == lastPs && n == lastN) return last;
+    TerrPs* r = 0;
+    for (LONG k = 0; k < n && k < 128 && !r; ++k) if (g_terr[k].ps == ps) r = &g_terr[k];
+    lastPs = ps; lastN = n; last = r;
+    return r;
 }
 
 static bool GrassIsTex(ID3D11ShaderResourceView* v)
@@ -1259,22 +1884,22 @@ static void PudAfterDraw(ID3D11DeviceContext* ctx, const DrawCall& d, TerrPs* te
             ID3D11Buffer* sCb = 0; ctx->PSGetConstantBuffers(10, 1, &sCb);
             ID3D11DepthStencilState* sDs = 0; UINT sRef = 0; ctx->OMGetDepthStencilState(&sDs, &sRef);
             ID3D11BlendState* sBl = 0; FLOAT bf[4]; UINT bm; ctx->OMGetBlendState(&sBl, bf, &bm);
-            ctx->OMSetRenderTargets(1, &g_wetMat.rtv, dsv);
+            OmSet(ctx, 1, &g_wetMat.rtv, dsv);
             ctx->OMSetDepthStencilState(g_grassDsEq, 0);
             ctx->OMSetBlendState(0, 0, 0xffffffff);
             oPSSetShader(ctx, te->mask, 0, 0);
             ctx->PSSetConstantBuffers(10, 1, &g_grassCb);
             ID3D11SamplerState* sSm = 0; ctx->PSGetSamplers(15, 1, &sSm);
-            ctx->PSSetSamplers(15, 1, &g_grassMaskSmp);
+            PsSmp(ctx, 15, 1, &g_grassMaskSmp);
             Replay(ctx, d);
             ++g_pudDraws;
-            ctx->PSSetSamplers(15, 1, &sSm);
+            PsSmp(ctx, 15, 1, &sSm);
             if (sSm) sSm->Release();
             oPSSetShader(ctx, sPs, 0, 0);
             ctx->PSSetConstantBuffers(10, 1, &sCb);
             ctx->OMSetDepthStencilState(sDs, sRef);
             ctx->OMSetBlendState(sBl, bf, bm);
-            ctx->OMSetRenderTargets(4, rtv, dsv);
+            OmSet(ctx, 4, rtv, dsv);
             IUnknown* rel[] = { sPs, sCb, sDs, sBl };
             for (int k = 0; k < 4; ++k) if (rel[k]) rel[k]->Release();
         }
@@ -1294,8 +1919,9 @@ static void GrassAfterDraw(ID3D11DeviceContext* ctx, const DrawCall& d)
     PudAfterDraw(ctx, d, te, sv);   // 2.1.0: the puddles' character by texture
     float f[4] = { GrassIsTex(sv[0]) ? 1.0f : 0.0f, GrassIsTex(sv[1]) ? 1.0f : 0.0f, GrassIsTex(sv[2]) ? 1.0f : 0.0f, 0 };
     for (int k = 0; k < 3; ++k) if (sv[k]) sv[k]->Release();
-    if (f[0] + f[1] + f[2] <= 0) return;
-    ++g_grassDraws;
+    bool lawnTex = f[0] + f[1] + f[2] > 0;   // 2.2.0-dev.376: in winter with the snow's mesh any terrain draw notes the G-buffer
+    if (!lawnTex && !SnowMeshOn()) return;
+    if (lawnTex) ++g_grassDraws;
     ID3D11RenderTargetView* rtv[4] = {};
     ID3D11DepthStencilView* dsv = 0;
     ctx->OMGetRenderTargets(4, rtv, &dsv);
@@ -1323,27 +1949,35 @@ static void GrassAfterDraw(ID3D11DeviceContext* ctx, const DrawCall& d)
                 ctx->ClearRenderTargetView(g_grassMask.rtv, z);
                 g_grassMaskFrame = g_frame + 1;
             }
+            if (!lawnTex) {   // (dev.376: no lawn: only the view, targets and depth test noted, nothing drawn)
+                ID3D11DepthStencilState* cDs = 0; UINT cRef = 0; ctx->OMGetDepthStencilState(&cDs, &cRef);
+                GrassNoteGb(ctx, rtv, dsv, cDs, cRef);
+                if (cDs) cDs->Release();
+                for (int k = 0; k < 4; ++k) if (rtv[k]) rtv[k]->Release();
+                if (dsv) dsv->Release();
+                return;
+            }
             float f8[8] = { f[0], f[1], f[2], f[3], 0, 0, 0, 0 };
             if (memcmp(f8, g_grassCbData, 32)) { memcpy(g_grassCbData, f8, 32); ctx->UpdateSubresource(g_grassCb, 0, 0, f8, 0, 0); }
             ID3D11PixelShader* sPs = 0; ctx->PSGetShader(&sPs, 0, 0);
             ID3D11Buffer* sCb = 0; ctx->PSGetConstantBuffers(10, 1, &sCb);
             ID3D11DepthStencilState* sDs = 0; UINT sRef = 0; ctx->OMGetDepthStencilState(&sDs, &sRef);
             ID3D11BlendState* sBl = 0; FLOAT bf[4]; UINT bm; ctx->OMGetBlendState(&sBl, bf, &bm);
-            ctx->OMSetRenderTargets(1, &g_grassMask.rtv, dsv);
+            OmSet(ctx, 1, &g_grassMask.rtv, dsv);
             ctx->OMSetDepthStencilState(g_grassDsEq, 0);
             ctx->OMSetBlendState(0, 0, 0xffffffff);
             oPSSetShader(ctx, te->mask, 0, 0);
             ctx->PSSetConstantBuffers(10, 1, &g_grassCb);
             ID3D11SamplerState* sSm = 0; ctx->PSGetSamplers(15, 1, &sSm);
-            ctx->PSSetSamplers(15, 1, &g_grassMaskSmp);
+            PsSmp(ctx, 15, 1, &g_grassMaskSmp);
             Replay(ctx, d);
-            ctx->PSSetSamplers(15, 1, &sSm);
+            PsSmp(ctx, 15, 1, &sSm);
             if (sSm) sSm->Release();
             oPSSetShader(ctx, sPs, 0, 0);
             ctx->PSSetConstantBuffers(10, 1, &sCb);
             ctx->OMSetDepthStencilState(sDs, sRef);
             ctx->OMSetBlendState(sBl, bf, bm);
-            ctx->OMSetRenderTargets(4, rtv, dsv);
+            OmSet(ctx, 4, rtv, dsv);
             GrassNoteGb(ctx, rtv, dsv, sDs, sRef);   // 1.97g: the view, targets and depth test for the blades
             IUnknown* rel[] = { sPs, sCb, sDs, sBl };
             for (int k = 0; k < 4; ++k) if (rel[k]) rel[k]->Release();
@@ -1357,6 +1991,7 @@ static void GrassAfterDraw(ID3D11DeviceContext* ctx, const DrawCall& d)
 // 1.97o: + the map (t86) and its place (t87); this frame's or the last's (the wet gloss pass comes before the map's
 // making), not only this frame's
 static ID3D11ShaderResourceView* SeasonCoverSrv();   // (season.inc)
+static ID3D11ShaderResourceView* GroundMapSrv();     // (ground.inc)
 static void GrassSoftBind(ID3D11DeviceContext* ctx)
 {
     bool on = g_enabled;   // (1.98: the lawns with the grass off too)
@@ -1371,6 +2006,8 @@ static void GrassSoftBind(ID3D11DeviceContext* ctx)
     ctx->PSSetShaderResources(121, 1, &pm);
     ID3D11ShaderResourceView* lc = SeasonCoverSrv();   // 2.1.0 dev.20: the fallen leaves' cover (t127: no puddle under them)
     ctx->PSSetShaderResources(127, 1, &lc);
+    ID3D11ShaderResourceView* gm = GroundMapSrv();   // 2.2.0-dev.279: the low ground's map (t44; none: the screen's way)
+    ctx->PSSetShaderResources(44, 1, &gm);
 }
 
 // 1.98c (diagnostics, the grass still see-through): which of the G-buffer's targets, its depth, the depth read a
@@ -1485,7 +2122,7 @@ static bool GrassDbgCopy(ID3D11DeviceContext* ctx, ID3D11Texture2D** dst, ID3D11
     }
     if (!*dst) {
         d.BindFlags = D3D11_BIND_SHADER_RESOURCE; d.MiscFlags = 0; d.CPUAccessFlags = 0; d.Usage = D3D11_USAGE_DEFAULT; d.MipLevels = 1;
-        if (FAILED(g_dev->CreateTexture2D(&d, 0, dst))) { *dst = 0; Log("grass debug: no copy (format %d)", (int)d.Format); return false; }
+        if (FAILED(NlTex2D(__FILE__, __LINE__, &d, 0, dst))) { *dst = 0; Log("grass debug: no copy (format %d)", (int)d.Format); return false; }
     }
     ctx->CopyResource(*dst, src);
     return true;
@@ -1586,7 +2223,7 @@ static void GrassDbgShow(ID3D11DeviceContext* ctx)
     D3D11_TEXTURE2D_DESC d;
     ((ID3D11Texture2D*)g_grassDbgScene)->GetDesc(&d);
     D3D11_VIEWPORT v = { 0, 0, (float)d.Width, (float)d.Height, 0, 1 };
-    ctx->OMSetRenderTargets(1, &g_grassDbgSceneRtv, 0);
+    OmSet(ctx, 1, &g_grassDbgSceneRtv, 0);
     ctx->RSSetViewports(1, &v);
     ctx->OMSetBlendState(0, 0, 0xffffffff);
     ctx->OMSetDepthStencilState(g_grassDsOff, 0);
@@ -1596,7 +2233,7 @@ static void GrassDbgShow(ID3D11DeviceContext* ctx)
     oPSSetShader(ctx, ps, 0, 0);
     ctx->PSSetShaderResources(0, 2, in);
     oDraw(ctx, 3, 0);
-    ctx->OMSetRenderTargets(8, sRtv, sDsv);
+    OmSet(ctx, 8, sRtv, sDsv);
     ctx->RSSetViewports(nVp, sVp);
     ctx->VSSetShader(sVs, 0, 0); oPSSetShader(ctx, sPs, 0, 0);
     ctx->IASetInputLayout(sIl); ctx->IASetPrimitiveTopology(sTop);
@@ -1700,12 +2337,18 @@ static void GrassDepthWatch(ID3D11DeviceContext* ctx)
 static bool IsFinalPS(ID3D11PixelShader* ps);
 static void GrassDbgAfter(ID3D11DeviceContext* ctx)
 {
-    ID3D11RenderTargetView* rt[4] = {};
-    ctx->OMGetRenderTargets(4, rt, 0);
-    bool gb = false;
-    for (int k = 0; k < 4; ++k) {
-        for (int j = 0; j < 4; ++j) if (rt[k] && rt[k] == g_grassGb[j]) gb = true;
-        if (rt[k]) rt[k]->Release();
+    static unsigned gen; static bool gbLast;   // (2.2.0-dev.153: asked once per set of targets)
+    bool gb = gbLast;
+    if (gen != g_rtGen) {
+        gen = g_rtGen;
+        ID3D11RenderTargetView* rt[4] = {};
+        ctx->OMGetRenderTargets(4, rt, 0);
+        gb = false;
+        for (int k = 0; k < 4; ++k) {
+            for (int j = 0; j < 4; ++j) if (rt[k] && rt[k] == g_grassGb[j]) gb = true;
+            if (rt[k]) rt[k]->Release();
+        }
+        gbLast = gb;
     }
     if (gb) { if (!g_grassDbgAfterN++) g_grassDbgFirstPs = g_lastPS; }
 }
@@ -1717,11 +2360,15 @@ static void GrassDbgAfter(ID3D11DeviceContext* ctx)
 static void GrassEarly(ID3D11DeviceContext* ctx)
 {
     if (g_grassDrawnFrame == g_frame + 1 || g_grassGbFrame != g_frame + 1 || g_grassMaskFrame != g_frame + 1 || !g_air.depth) return;
+    // (2.2.0-dev.153: "still the G-buffer" asked once per set of targets, not for each of its ~2000 draws)
+    static unsigned stillGen; static bool still;
+    if (stillGen == g_rtGen && still) return;
+    stillGen = g_rtGen; still = false;
     ID3D11RenderTargetView* rt = 0;
     ctx->OMGetRenderTargets(1, &rt, 0);
     if (!rt) return;
     rt->Release();
-    for (int k = 0; k < 4; ++k) if (rt == g_grassGb[k]) return;   // (still the G-buffer)
+    for (int k = 0; k < 4; ++k) if (rt == g_grassGb[k]) { still = true; return; }   // (still the G-buffer)
     ID3D11Resource* gr[5] = {};
     for (int k = 0; k < 4; ++k) if (g_grassGb[k]) g_grassGb[k]->GetResource(&gr[k]);
     g_air.depth->GetResource(&gr[4]);
@@ -1765,7 +2412,7 @@ static bool GrassStage(ID3D11DeviceContext* ctx, ID3D11Resource* src, ID3D11Text
     }
     if (!*st) {
         d.Usage = D3D11_USAGE_STAGING; d.BindFlags = 0; d.CPUAccessFlags = D3D11_CPU_ACCESS_READ; d.MiscFlags = 0; d.MipLevels = 1;
-        if (FAILED(g_dev->CreateTexture2D(&d, 0, st))) { *st = 0; Log("grass probe: no staging copy (format %d)", (int)d.Format); return false; }
+        if (FAILED(NlTex2D(__FILE__, __LINE__, &d, 0, st))) { *st = 0; Log("grass probe: no staging copy (format %d)", (int)d.Format); return false; }
     }
     ctx->CopyResource(*st, src);
     return SUCCEEDED(ctx->Map(*st, 0, D3D11_MAP_READ, 0, m));
@@ -1924,7 +2571,7 @@ static void GrassBeforeSun(ID3D11DeviceContext* ctx, const DrawCall& d)
     ID3D11PixelShader* sPs = 0; ctx->PSGetShader(&sPs, 0, 0);
     ID3D11DepthStencilState* sDs = 0; UINT sRef = 0; ctx->OMGetDepthStencilState(&sDs, &sRef);
     ID3D11BlendState* sBl = 0; FLOAT bf[4]; UINT bm; ctx->OMGetBlendState(&sBl, bf, &bm);
-    ctx->OMSetRenderTargets(1, &g_grassAlbRtv, 0);
+    OmSet(ctx, 1, &g_grassAlbRtv, 0);
     ID3D11ShaderResourceView* vin[2] = { g_grassMask.srv, g_air.depth };
     ctx->PSSetShaderResources(0, 2, vin);
     ctx->OMSetDepthStencilState(g_grassDsOff, 0);
@@ -1936,7 +2583,7 @@ static void GrassBeforeSun(ID3D11DeviceContext* ctx, const DrawCall& d)
     oPSSetShader(ctx, sPs, 0, 0);
     ctx->OMSetDepthStencilState(sDs, sRef);
     ctx->OMSetBlendState(sBl, bf, bm);
-    ctx->OMSetRenderTargets(8, rtv, dsv);
+    OmSet(ctx, 8, rtv, dsv);
     ctx->PSSetShaderResources(0, 16, saved);
     IUnknown* rel[] = { sPs, sDs, sBl, dsv };
     for (int k = 0; k < 4; ++k) if (rel[k]) rel[k]->Release();

@@ -117,7 +117,7 @@ static void SkyDump(ID3D11DeviceContext* ctx, SkyPs& s)
         std.ByteWidth = bufd.ByteWidth; std.Usage = D3D11_USAGE_STAGING; std.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
         ID3D11Buffer* st = 0;
         D3D11_MAPPED_SUBRESOURCE m;
-        if (SUCCEEDED(g_dev->CreateBuffer(&std, 0, &st))) {
+        if (SUCCEEDED(NlBuf(__FILE__, __LINE__, &std, 0, &st))) {
             ctx->CopyResource(st, cb);
             if (SUCCEEDED(ctx->Map(st, 0, D3D11_MAP_READ, 0, &m))) {
                 Log("sky:   cbuffer %s (b%u, %u bytes bound)", cbd.Name, bd.BindPoint, bufd.ByteWidth);
@@ -174,7 +174,7 @@ static void SkyReconDraw(ID3D11DeviceContext* ctx, const DrawCall& d)
     TexInfo(rtv, &rp, &w, &h, &fmt);
     if (rtv) rtv->Release();
     SkyPs* s = SkyFind(g_lastPS);
-    bool mainView = w * 2 >= g_bbW;   // the full or the half-size view (not shadow maps, not small buffers)
+    bool mainView = w * 2 >= MainW();   // the full or the half-size view (not shadow maps, not small buffers)
     if (mainView && g_skyLines < 400 && (g_lastPS != g_skyLastLogged || s)) {
         ++g_skyLines;
         g_skyLastLogged = g_lastPS;

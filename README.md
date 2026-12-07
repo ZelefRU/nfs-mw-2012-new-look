@@ -8,7 +8,8 @@ reflections, wet streets, volumetric clouds, street-lamp lights and haze, all tu
 
 [Русская версия](README.ru.md) · [Changelog](CHANGELOG.md) · [Known issues / TODO](TODO.md) · [Dev log](docs/DEVLOG.md)
 
-> Version **2.1.0** (formerly **NFSLight**). Work in progress: it runs and looks good on the author's PC; expect rough edges (see
+> Version **2.2.0-dev.513** (a development build of 2.2.0; formerly **NFSLight**). Work in progress: it runs and looks good on the
+> author's PC; expect rough edges (see
 > [Known issues](#known-issues)).
 
 ## Features
@@ -87,7 +88,8 @@ reflections, wet streets, volumetric clouds, street-lamp lights and haze, all tu
 ## Install
 1. Copy the release's contents (`dinput8.dll` and the `scripts` folder) into the game folder, next to `NFS13.exe`.
    If a `dinput8.dll` is already there from another mod, it is most likely the same loader: copy only `scripts`.
-2. Start the game. The first start compiles the shaders in the background (~10 s, during loading).
+2. Start the game. The first start compiles the shaders in the background (a progress line shows; the game is not
+   held up). To have them ready before you play, run `scripts\NewLookCC.exe` once (about 4 minutes).
 3. **P** shows / hides the menu, **Y** switches the mod on / off (to compare with the original).
 
 Updating from NFSLight (1.63 or older): copy the new files. At its first start NewLook renames your settings, lamp
@@ -95,6 +97,13 @@ map and edits (`scripts\NFSLight*`) to `NewLook*`. If the old `NFSLight.asi` is 
 this start does nothing: restart the game once.
 
 Uninstall: delete `scripts\NewLook*` (and `dinput8.dll` if nothing else uses it).
+
+### Optional add-on: ready lamp shadows
+`NewLook_lampshadows_20261207.zip` (a separate download, 1.4 GB; 3.5 GB unpacked): the shadow maps of 9,342 street lamps made in
+advance. Without it each lamp's shadow is drawn the first time you pass it (a short wait before its light shows);
+with it they are there at once all over the city. Unpack it into the game's `scripts` folder
+(`scripts\NewLook_lampshadows\` next to `NewLook.asi`). Needs "Lamp shadow maps" and "Lamp shadow maps kept on disk"
+on (both on in the included ini). The mod works fine without it.
 
 ### With ReShade
 Install ReShade for "DirectX 10/11/12" (it takes `dxgi.dll`); do not give it the name `dinput8.dll`. NewLook hooks
@@ -104,6 +113,8 @@ the real system D3D11 / DXGI, not ReShade's proxy.
 | Key | |
 |---|---|
 | Y | mod on / off |
+| F1 (in the menu) | every key, listed |
+| F3 | lamp editor |
 | P / Shift+P | menu show / hide / reload the shaders (`NewLook.hlsl`) |
 | I / O, Shift+I / O | select a setting / a section |
 | K / L | change the value; J: back to default; H: save all |
@@ -117,8 +128,13 @@ the real system D3D11 / DXGI, not ReShade's proxy.
 - `NewLook_lamps.txt`, `_zones`, `_lamp_presets`, `_lamp_templates`: the lamp map and zones.
 - `NewLook_carlights.txt`: light positions for traffic car models.
 - `NewLook_puddles.txt`: the puddles' character per ground texture.
+- `NewLook_weather.txt`: the weather kinds (edited in the menu).
+- `NewLook_halos.txt`, `NewLook_beams.txt`: which of the game's halo / beam textures are lamps.
+- `NewLook_grass\`: the grass clumps (cards and atlas from Poly Haven's CC0 scans).
+- `NewLookCC.exe`: compiles the shader cache outside the game (optional).
 - Written by the mod: `NewLook.log` (send it with a bug report), `NewLook_bench_report.txt` (the benchmark),
-  `NewLook_cache\` (compiled shaders), `NewLook_world.txt` (world editor edits).
+  `NewLook_cache\` (compiled shaders), `NewLook_world.txt` (world editor edits), `NewLook_lampshadows\` (lamp
+  shadow maps), `NewLook_profiles\` (settings profiles).
 
 ## Known issues
 See [TODO.md](TODO.md). The main ones: far buildings' shadows can still pop or come in ragged where the shadow
@@ -140,6 +156,7 @@ post effects. Details, every finding about the renderer and every mistake on the
 
 ## Credits
 - Ultimate ASI Loader by ThirteenAG (MIT).
+- Grass clump scans: Poly Haven (CC0).
 - Track-file formats: the Burnout / NFS community's documentation (burnout.wiki); the Blender workflow uses DGIorio's
   NFS Most Wanted 2012 import / export add-ons.
 - Techniques after published work: Guerrilla Games' Nubis clouds, AMD FidelityFX CAS (sharpening), PCSS-style soft

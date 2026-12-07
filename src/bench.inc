@@ -220,7 +220,7 @@ float4 ps_pad(float4 pos : SV_Position, float2 uv : TEXCOORD0) : SV_Target
 )HLSL";
 
 static const char* BenchName(int p) { return p < 0 ? "the whole mod" : g_p[p].label; }
-static void BenchApply(int p, float v) { if (p < 0) g_enabled = v > 0.5f; else g_p[p].v = v; }
+static void BenchApply(int p, float v) { if (p < 0) g_userOn = v > 0.5f; else g_p[p].v = v; }
 static void BenchSet(bool on) { for (int k = 0; k < g_benchPn; ++k) BenchApply(g_benchP[k], on ? g_benchOnV[k] : g_benchOffV[k]); }
 
 
@@ -246,7 +246,7 @@ static void BenchNextFx()
         bool differs = false;
         for (int k = 0; k < g_benchPn; ++k) {
             int p = g_benchP[k];
-            float cur = p < 0 ? (g_enabled ? 1.0f : 0.0f) : g_p[p].v, off = p < 0 ? 0.0f : BenchOff(p);
+            float cur = p < 0 ? (g_userOn ? 1.0f : 0.0f) : g_p[p].v, off = p < 0 ? 0.0f : BenchOff(p);
             g_benchOrig[k] = cur;
             g_benchOffV[k] = off;
             g_benchOnV[k] = cur != off ? cur : (p < 0 ? 1.0f : g_p[p].def != off ? g_p[p].def : g_p[p].mx);   // off now: what turning it on costs
@@ -276,14 +276,14 @@ static bool g_benchWasEnabled, g_benchWasEditor, g_benchEdEnabled;
 // the mod's state before the run, put back after (the run needs the effects on and the world editor closed)
 static void BenchRestore()
 {
-    if (g_benchWasEditor && !g_weOn) { g_enabled = g_benchEdEnabled; WeToggle(); }   // (the editor keeps what it will put back)
-    else g_enabled = g_benchWasEnabled;
+    if (g_benchWasEditor && !g_weOn) { g_userOn = g_benchEdEnabled; WeToggle(); }   // (the editor keeps what it will put back)
+    else g_userOn = g_benchWasEnabled;
 }
 static void BenchStart(bool all, int one)
 {
-    g_benchWasEnabled = g_enabled; g_benchWasEditor = g_weOn; g_benchEdEnabled = g_weWasEnabled;
+    g_benchWasEnabled = g_userOn; g_benchWasEditor = g_weOn; g_benchEdEnabled = g_weWasEnabled;
     if (g_weOn) WeToggle();   // (it switched the effects off; its own toggle puts them back)
-    g_enabled = true;
+    g_userOn = true;
     g_benchAll = all;
     g_benchOne = all ? -1 : one;
     g_benchFx = 0; g_benchPt = 0;
@@ -361,7 +361,7 @@ static void BenchPad(ID3D11DeviceContext* ctx)
         if (err) err->Release();
         D3D11_BUFFER_DESC bd = {};
         bd.ByteWidth = 32; bd.Usage = D3D11_USAGE_DYNAMIC; bd.BindFlags = D3D11_BIND_CONSTANT_BUFFER; bd.CPUAccessFlags = D3D11_CPU_ACCESS_WRITE;
-        g_dev->CreateBuffer(&bd, 0, &g_padCb);
+        NlBuf(__FILE__, __LINE__, &bd, 0, &g_padCb);
         if (!MakeRT(g_padRT, 1024, 1024, DXGI_FORMAT_R8_UNORM, false)) Log("bench: padding target failed");
         if (!g_psPad || !g_padCb || !g_padRT.rtv) { g_padOn = false; Log("bench: padding pass not available"); return; }
     }
@@ -384,7 +384,7 @@ static void BenchPad(ID3D11DeviceContext* ctx)
     ID3D11Buffer* sVcb = 0; ctx->VSGetConstantBuffers(13, 1, &sVcb);
     ID3D11Buffer* sPcb = 0; ctx->PSGetConstantBuffers(13, 1, &sPcb);
     D3D11_VIEWPORT vp = { 0, 0, 1024, 1024, 0, 1 };
-    ctx->OMSetRenderTargets(1, &g_padRT.rtv, 0);
+    OmSet(ctx, 1, &g_padRT.rtv, 0);
     ctx->RSSetViewports(1, &vp);
     ctx->VSSetShader(g_vsText, 0, 0);
     oPSSetShader(ctx, g_psPad, 0, 0);
@@ -398,7 +398,7 @@ static void BenchPad(ID3D11DeviceContext* ctx)
     ProfMark(ctx, PR_PAD, 0);
     for (int i = 0; i < draws; ++i) oDraw(ctx, 4, 0);
     ProfMark(ctx, PR_PAD, 1);
-    ctx->OMSetRenderTargets(1, &sRtv, sDsv);
+    OmSet(ctx, 1, &sRtv, sDsv);
     ctx->RSSetViewports(nVp, sVp);
     ctx->VSSetShader(sVs, 0, 0); oPSSetShader(ctx, sPs, 0, 0);
     ctx->IASetInputLayout(sIl); ctx->IASetPrimitiveTopology(sTop);
@@ -571,7 +571,7 @@ static double g_qbPhaseT, g_qbStartT;
 static int g_qbFrames;
 static double g_qbS[600], g_qbSW[600], g_qbSG[600], g_qbSM[600];
 static int g_qbSN, g_qbSGN;
-static float g_qbCost[kSecN] = { -1e9f, -1e9f, -1e9f, -1e9f, -1e9f, -1e9f, -1e9f, -1e9f, -1e9f, -1e9f, -1e9f, -1e9f, -1e9f, -1e9f };
+static float g_qbCost[kSecN] = { -1e9f, -1e9f, -1e9f, -1e9f, -1e9f, -1e9f, -1e9f, -1e9f, -1e9f, -1e9f, -1e9f, -1e9f, -1e9f, -1e9f, -1e9f };   // (2.2.0-dev.464: + CARS)
 static char g_qbSummary[3][240];
 static int g_qbCostSc[kSecN];                    // 1.96e: the scene of a section's cost (its most)
 static double g_qbAllMs[QB_SCN], g_qbModMs[QB_SCN];   // 1.96e: per scene: the frame with NewLook, NewLook's whole cost
@@ -622,8 +622,8 @@ static unsigned FreeAddrMb() { MEMORYSTATUSEX ms; ms.dwLength = sizeof(ms); Glob
 // a window's setting (and back): the mod, a section, a preset
 static void QbSet(int w, bool on)
 {
-    if (w == -2) g_enabled = on;
-    else if (w >= 0 && w < kSecN) { g_p[P_SEC0 + w].v = on ? 1.0f : 0.0f; SecEnforce(); }
+    if (w == -2) g_userOn = on;
+    else if (w >= 0 && w < kSecN) { g_p[SecP(w)].v = on ? 1.0f : 0.0f; SecEnforce(); }
     else if (w >= 100) {
         if (!on) QualApply(w - 100);
         else for (int i = 0; i < kQualN; ++i) *UserVal(kQual[i].p) = g_qbQual0[i];
@@ -646,19 +646,19 @@ static void QbPlanScene(int sc, bool first)
     static const int kNight[] = { S_SKY, S_SHADOW, S_AIR, S_CARL };
     static const int kRain[] = { S_RAIN, S_WET, S_REFL };
     for (int s = 0; s < kSecN; ++s) {
-        if (s == S_LAMPS || g_p[P_SEC0 + s].v < 0.5f) continue;
+        if (s == S_LAMPS || g_p[SecP(s)].v < 0.5f) continue;
         bool use = false;
         if (sc == QB_DAY || sc == QB_NOW) use = s != S_WX && s != S_RAIN;
         else if (sc == QB_NIGHT) { for (int k = 0; k < 4; ++k) use |= kNight[k] == s; }
         else for (int k = 0; k < 3; ++k) use |= kRain[k] == s;
         if (use) items[ni++] = s;
     }
-    if ((sc == QB_NIGHT || sc == QB_NOW) && g_p[P_SEC0 + S_LAMPS].v > 0.5f) items[ni++] = S_LAMPS;
+    if ((sc == QB_NIGHT || sc == QB_NOW) && g_p[SecP(S_LAMPS)].v > 0.5f) items[ni++] = S_LAMPS;
     int n = 0;
     g_qbPlan[sc][n++] = -1;
     for (int i = 0; i < ni; ++i) { g_qbPlan[sc][n++] = items[i]; g_qbPlan[sc][n++] = -1; }
     if (first)   // the presets (their own figures, no references between)
-        for (int q = 1; q <= 4; ++q) if (q != g_qbQualNow && (q < 4 || g_qbUltraOk)) g_qbPlan[sc][n++] = 100 + q;
+        for (int q = 1; q <= kQualTop; ++q) if (q != g_qbQualNow && (q < 4 || g_qbUltraOk)) g_qbPlan[sc][n++] = 100 + q;   // (2.2.0-dev.466: + EXTREME)
     g_qbPlanN[sc] = n;
     for (int i = 0; i < n; ++i) g_qbMs[sc][i] = g_qbGpu[sc][i] = g_qbWait[sc][i] = g_qbMod[sc][i] = 0;
 }
@@ -674,7 +674,7 @@ static const char* QbWinName(int w)
 
 static void QbRestore()
 {
-    g_enabled = g_qbWasEnabled;
+    g_userOn = g_qbWasEnabled;
     for (int i = 0; i < kQualN; ++i) *UserVal(kQual[i].p) = g_qbQual0[i];
     if (g_qbTodSet) {   // (the game's clock and our path as they were: its light, read back late, held 1.5 s)
         TodSet(g_qbTod0);
@@ -701,18 +701,18 @@ static void QbStart()
 {
     if (!g_profOk) { strcpy(g_lampMsg, "benchmark: the GPU timing is not ready yet"); return; }
     if (g_weOn) WeToggle();
-    g_qbWasEnabled = g_enabled;
-    g_enabled = true;
+    g_qbWasEnabled = g_userOn;
+    g_userOn = true;
     for (int i = 0; i < kQualN; ++i) g_qbQual0[i] = UserValue(kQual[i].p);
     g_qbQualNow = QualMatch();
-    g_qbUltraOk = FreeAddrMb() > 700;   // (32 bits: Ultra's shadow maps are 256 MB)
+    g_qbUltraOk = FreeAddrMb() > 700;   // (32 bits: Ultra's and Extreme's shadow maps are 256 MB)
     g_qbTodSet = g_qbTodUsed = TodKnown();
     g_qbTod0 = TodGet();
     g_qbSp = g_sp;
     g_qbScenesN = 0;
     if (g_qbTodSet) { g_qbScenes[g_qbScenesN++] = QB_DAY; g_qbScenes[g_qbScenesN++] = QB_NIGHT; }
     else g_qbScenes[g_qbScenesN++] = QB_NOW;   // (the game's clock not found: as it is now)
-    if (g_p[P_WX].v > 0.5f && g_p[P_SEC0 + S_WX].v > 0.5f) g_qbScenes[g_qbScenesN++] = QB_RAIN;
+    if (g_p[P_WX].v > 0.5f && g_p[SecP(S_WX)].v > 0.5f) g_qbScenes[g_qbScenesN++] = QB_RAIN;
     for (int k = 0; k < g_qbScenesN; ++k) QbPlanScene(g_qbScenes[k], k == 0);
     for (int s = 0; s < kSecN; ++s) g_qbCost[s] = -1e9f;
     g_qbSummary[0][0] = g_qbSummary[1][0] = g_qbSummary[2][0] = 0;
@@ -757,12 +757,12 @@ static double QbCost(int sc, int i)
 }
 static void QbReport()
 {
-    double cost[QB_SCN][kSecN], all[QB_SCN], allG[QB_SCN], off[QB_SCN], offG[QB_SCN], noise[QB_SCN], qual[QB_SCN][5];
+    double cost[QB_SCN][kSecN], all[QB_SCN], allG[QB_SCN], off[QB_SCN], offG[QB_SCN], noise[QB_SCN], qual[QB_SCN][kQualTop + 1];
     bool bound[QB_SCN] = {};
     for (int sc = 0; sc < QB_SCN; ++sc) {
         all[sc] = allG[sc] = off[sc] = offG[sc] = noise[sc] = 0;
         for (int s = 0; s < kSecN; ++s) cost[sc][s] = -1e9;
-        for (int q = 0; q < 5; ++q) qual[sc][q] = 0;
+        for (int q = 0; q <= kQualTop; ++q) qual[sc][q] = 0;
     }
     for (int k = 0; k < g_qbScenesN; ++k) {
         int sc = g_qbScenes[k];
@@ -815,7 +815,7 @@ static void QbReport()
                 "not found (another exe or mod): measured at the time it is now; run it again by day / at night");
         fprintf(f, "Quality: %s; sections off:", kQualNames[g_qbQualNow]);
         int offN = 0;
-        for (int s = 0; s < kSecN; ++s) if (g_p[P_SEC0 + s].v < 0.5f) fprintf(f, "%s %s", offN++ ? "," : "", kSec[s].name);
+        for (int s = 0; s < kSecN; ++s) if (g_p[SecP(s)].v < 0.5f) fprintf(f, "%s %s", offN++ ? "," : "", kSec[s].name);
         fprintf(f, "%s\n\n", offN ? "" : " none");
         fprintf(f, "Frame time in ms (lower is better), FPS in brackets:%*s", 14, "");
         for (int k = 0; k < g_qbScenesN; ++k) fprintf(f, "%-16s", kQbScn[g_qbScenes[k]]);
@@ -835,7 +835,7 @@ static void QbReport()
             fprintf(f, "  %-62s", kSec[s].name);
             for (int k = 0; k < g_qbScenesN; ++k) {
                 double c = cost[g_qbScenes[k]][s];
-                if (c < -1e8) fprintf(f, "%-16s", g_p[P_SEC0 + s].v < 0.5f ? "(off)" : ".");
+                if (c < -1e8) fprintf(f, "%-16s", g_p[SecP(s)].v < 0.5f ? "(off)" : ".");
                 else if (fabs(c) <= noise[g_qbScenes[k]] + 0.1) fprintf(f, "%-16s", "~0");
                 else if (modC[g_qbScenes[k]] > 0.3 && c > 0) fprintf(f, "%5.1f (%3.0f%%)    ", c, 100 * c / modC[g_qbScenes[k]]);
                 else fprintf(f, "%5.1f           ", c);
@@ -843,10 +843,10 @@ static void QbReport()
             fprintf(f, "\n");
         }
         fprintf(f, "\nQuality presets (%s):", kQbScn[s0]);
-        for (int q = 1; q <= 4; ++q) {
+        for (int q = 1; q <= kQualTop; ++q) {
             double ms = qual[s0][q];
             if (ms > 0) fprintf(f, "   %s %.1f ms (%.0f FPS)%s", kQualNames[q], ms, 1000 / ms, q == g_qbQualNow ? " <- now" : "");
-            else if (q == 4 && !g_qbUltraOk) fprintf(f, "   Ultra: not tried (little address space left)");
+            else if (q >= 4 && !g_qbUltraOk) fprintf(f, "   %s: not tried (little address space left)", kQualNames[q]);
         }
         fprintf(f, "\n\n");
         // the heaviest three
@@ -883,7 +883,7 @@ static void QbReport()
             bound[s0] ? "" : "  (* not GPU-bound)");
     char* q = g_qbSummary[1];
     q += sprintf(q, "   quality:");
-    for (int k = 1; k <= 4; ++k) if (qual[s0][k] > 0) q += sprintf(q, "  %s %.0f FPS", kQualNames[k], 1000 / qual[s0][k]);
+    for (int k = 1; k <= kQualTop; ++k) if (qual[s0][k] > 0) q += sprintf(q, "  %s %.0f FPS", kQualNames[k], 1000 / qual[s0][k]);
     for (int k = 1; k < g_qbScenesN; ++k) {
         int s1 = g_qbScenes[k];
         q += sprintf(q, "      %s: %.0f FPS", kQbScn[s1], all[s1] > 0 ? 1000 / all[s1] : 0);
@@ -980,9 +980,18 @@ static const PpFx kPpFx[] = {
     { "sun pass: lean shader (off: costs)", P_SUN_LEAN, false },   // (2.1.0)
     { "reflections + air in one pass (off: costs)", P_AIR_MERGE, false },
     { "sun mask taps over 2 frames (off: costs)", P_SS_MASK_HALF, false },
+    { "night: moon mask 1/4 size (off: costs)", 513, true, 0, false, true },   // (2.2.0-dev.191: remakes the targets: slow)
     { "relief sky 2 directions (off: costs)", P_REL_SKY2, false },
     { "reflections: skip dry walls early (off: costs)", P_SSR_EARLY_OUT, false },
     { "reflections at 100%: no blur (off: costs)", P_SSR_ONE, false },
+    { "reflections: at 50 % size, not as set", P_SSR + 3, false, 50.0f, true },   // (2.2.0-dev.127)
+    { "reflections: rays over 2 frames, not as set", P_SSR_CB, false, 1.0f, true },
+    { "reflections: rays reach 100 m, not as set", P_SSR_RAY, false, 100.0f, true },
+    { "test: reflections: no march (the rays' setup alone)", 266, false, 18.0f, true },   // (2.2.0-dev.130)
+    { "test: reflections: 16 steps, not 28", 266, false, 19.0f, true },
+    { "reflections: no edge fix (4 depth reads in the apply)", 257, false, 0.0f, true },
+    { "reflections: sharp detail on (below 100 %)", P_SSR_SHARP, false, 1.0f, true },
+    { "test: reflections: the apply works the wetness out again", 266, false, 15.0f, true },
     { "sky: no cloud march", 260, false, 1.0f, true },          // (SkyTest 1 .. 5, sky.inc / skyrefl.inc)
     { "sky: no cloud shadow map", 260, false, 2.0f, true },
     { "sky: no sky probe", 260, false, 3.0f, true },
@@ -1002,6 +1011,14 @@ static const PpFx kPpFx[] = {
     { "parallax: buildings", P_POM + 3, false },
     { "lighting model (modern)", P_PBR, false },
     { "grass", P_GRASS, false },
+    { "test: grass: depth and clearing as 2 passes, as before dev.129", 266, false, 16.0f, true },   // (2.2.0-dev.129)
+    { "test: grass: the first ring only (the near blades)", 266, false, 17.0f, true },
+    { "test: grass: blades' pixels not drawn (vertices alone)", 266, false, 20.0f, true },   // (2.2.0-dev.131)
+    { "test: grass: no whole-clump lawn check, as before dev.131", 266, false, 21.0f, true },
+    { "test: grass: far clumps 16 blades, not 32", 266, false, 22.0f, true },
+    { "lamps at a quarter size, not as set", P_LAMP_RES, true, 2.0f, true, true },
+    { "lamp soft shadows: every share, not as set", 514, true, 0.0f, true },   // (2.2.0-dev.194: as before it)
+    { "lamp soft shadows to 120 m, not as set", 515, true, 120.0f, true },   // (2.2.0-dev.192; remakes targets: slow)
     { "headlight beams", P_HL_BEAM, true },
     { "traffic car lights", P_TRAFFIC, true },
     { "lamps: glow in the air", P_GLOW, true },
@@ -1011,11 +1028,30 @@ static const PpFx kPpFx[] = {
     { "test: lamps split, no full-size fallback", 266, true, 3.0f, true },
     { "test: lamps split, by distance alone", 266, true, 4.0f, true },
     { "test: lamps split, no strongest lamp at full size", 266, true, 5.0f, true },
+    { "test: lamps: the 4 strongest hard (no soft, no screen ray)", 266, true, 7.0f, true },   // (2.2.0-dev.87)
+    { "test: lamps: no screen ray", 266, true, 8.0f, true },
+    { "test: lamps: no hard map shadow (the rest)", 266, true, 9.0f, true },
+    { "test: lamps: no specular", 266, true, 10.0f, true },
+    { "test: lamps: depth bins in the tiles", 266, true, 11.0f, true },   // (2.2.0-dev.120; dev.122: off by default)
+    { "test: lamps: lite shader (hard shadows, compiled out)", 266, true, 12.0f, true },   // (2.2.0-dev.122)
+    { "test: lamps: one pass, as before dev.123", 266, true, 13.0f, true },
+    { "test: lamps at full size in the sun pass, as before dev.125", 266, true, 14.0f, true },   // (2.2.0-dev.125)   // (2.2.0-dev.123: the split's saving, negated)
+    { "test: lamps baked: the gather in the lamp shader, as dev.268", 266, true, 23.0f, true },   // (2.2.0-dev.269: the pre-pass's saving, negated)
+    { "test: lamps: shadow maps / rays apart (the dev.271 split)", 266, true, 24.0f, true },   // (2.2.0-dev.271: the B split's saving, negated; dev.273: the split itself, a test: it was a wash)
+    { "lamps: cars at full size", 589, true },   // (2.2.0-dev.274: LampCarFull)
+    { "lamps: tiles cut by spot cones", 594, true },   // (2.2.0-dev.274: LampTileCone)
+    { "lamps: glow at a quarter (now half)", 595, true, 1.0f, true },   // (2.2.0-dev.274: LampGlowQuarter: + = it saves)
+    { "lamps: strongest's shadow at half size", 596, true, 1.0f, true },   // (2.2.0-dev.274: LampBestHalf 1)
     { "lamps: the other resolution", P_LAMP_RES, true, -1.0f, true, true },
+    { "lamps: far (cheap) ones", 457, true, 0.0f, true },   // (2.2.0-dev.429: LampFarReach 0)
+    { "lamps: hidden ones give way (off: back in the list)", 505, true },
+    { "lamps: lighting nothing seen out (off: back in the list)", 713, true },
+    { "lamps: list of 128, not as set", 164, true, 128.0f, true },
+    { "lamps: list of 32, not as set", 164, true, 32.0f, true },
     { "lamps (all)", P_LAMP, true },
 };
 static const int kPpFxN = sizeof(kPpFx) / sizeof(kPpFx[0]);
-static const int kPpWinMax = 48, kPpBlock = 8, kPpSkip = 3, kPpNeed = 60, kPpSmp = 400, kPpLeafMax = 32;
+static const int kPpWinMax = 96,   /* (2.2.0-dev.192: was 48: the night-only lamp items at the list's end were never run) */ kPpBlock = 8, kPpSkip = 3, kPpNeed = 60, kPpSmp = 400, kPpLeafMax = 40;
 static int g_ppPhase = -1;                       // -1 idle; 0 a scene settling; 1 a setting's A / B; 2 its last frames coming in
 static int g_ppScn[2], g_ppScnN, g_ppSc;         // the scenes (QB_DAY, QB_NIGHT or QB_NOW), the one now
 static int g_ppPlan[2][kPpWinMax], g_ppPlanN[2], g_ppWin;   // the items: -2 the mod, 0.. kPpFx's setting
@@ -1042,22 +1078,28 @@ static SunPathState g_ppSp;
 // the passes without overlaps: the umbrellas (half-res, air, snap) as their parts and what is left of them; ours first,
 // then the game's two timed ones
 static const char* kPpLeafN[] = {
-    "sun (our full-size light)", "half-res: camera record, lamp tiles", "half-res: sun shadow mask", "half-res: its pass (AO, sky occl., bounce)",
-    "half-res: the rest", "bounce blur", "lamps (their light)", "air: reflections' rays + blur", "air: snapshot (half size, mips)",
-    "air: reflections onto the frame", "air: the air itself (haze, shafts, glow)", "air: the rest (rain, lens)", "copy of the frame",
-    "look (grading)", "reflections' early copy", "sky probe", "clouds", "cloud shadows", "sky draw", "wet gloss", "grass",
+    "sun (our full-size light)", "lamps: at full size (before the sun)", "half-res: camera record, lamp tiles", "half-res: sun shadow mask", "half-res: its pass (AO, sky occl., bounce)",
+    "half-res: the rest", "bounce blur", "lamps: light pass A (every lamp's light)", "lamps: light pass B (the 4 strongest's shadows)", "lamps: light pass, the rest (bake pre-pass)", "lamps: far lamps", "lamps: the glow pass", "lamps: the rest (upload, setup)", "refl: rays", "refl: smoothing + history", "refl: sky panorama",
+    "refl: the rest of their setup", "air: snapshot (half size, mips)", "refl: sharp detail (full size)",
+    "refl: onto the frame (+ the air when merged)", "air: the air itself (haze, shafts, glow)", "air: the rest (rain, lens)", "copy of the frame",
+    "look (grading)", "reflections' early copy", "sky probe", "clouds", "cloud shadows", "sky draw", "wet gloss",
+    "grass: the map (the lawns seen)", "grass: copies (mask, depth)", "grass: the blades", "grass: depth out + clearing", "grass: the rest",
     "the game's sun light", "shadow maps (the game's + ours)" };
-static const int kPpLeafMod = 21, kPpLeafN_ = 23;   // the first of the game's; all
+static const int kPpLeafMod = 35, kPpLeafN_ = 37;   // (2.2.0-dev.273: the light pass in A, B, the rest)   // (2.2.0-dev.129: the grass in 5)   // (2.2.0-dev.127: the reflections in 6)   // (2.2.0-dev.125: + the full-size lamps)   // (2.2.0-dev.121: the lamps in 4)   // the first of the game's; all
 static int PpLeaves(const double* g, double* v)
 {
     int n = 0;
-    v[n++] = g[PR_SUN];
+    v[n++] = g[PR_SUN] - g[PR_LFULL]; v[n++] = g[PR_LFULL];
     v[n++] = g[PR_TILES]; v[n++] = g[PR_SSMASK]; v[n++] = g[PR_AO]; v[n++] = g[PR_HALF] - g[PR_TILES] - g[PR_SSMASK] - g[PR_AO];
-    v[n++] = g[PR_BLUR]; v[n++] = g[PR_LAMPS];
-    v[n++] = g[PR_SSR]; v[n++] = g[PR_SNAP] - g[PR_SSR]; v[n++] = g[PR_APPLY]; v[n++] = g[PR_AIRPS];
+    v[n++] = g[PR_BLUR];
+    v[n++] = g[PR_LPA]; v[n++] = g[PR_LPB]; v[n++] = g[PR_LPASS] - g[PR_LPA] - g[PR_LPB]; v[n++] = g[PR_LFAR]; v[n++] = g[PR_LGLOW]; v[n++] = g[PR_LAMPS] - g[PR_LPASS] - g[PR_LFAR] - g[PR_LGLOW];
+    v[n++] = g[PR_SRAY]; v[n++] = g[PR_SBLUR]; v[n++] = g[PR_SPANO]; v[n++] = g[PR_SSR] - g[PR_SRAY] - g[PR_SBLUR] - g[PR_SPANO];
+    v[n++] = g[PR_SNAP] - g[PR_SSR]; v[n++] = g[PR_SSHARP]; v[n++] = g[PR_APPLY] - g[PR_SSHARP]; v[n++] = g[PR_AIRPS];
     v[n++] = g[PR_AIR] - g[PR_SNAP] - g[PR_APPLY] - g[PR_AIRPS];
     v[n++] = g[PR_COPY]; v[n++] = g[PR_LOOK]; v[n++] = g[PR_EARLY]; v[n++] = g[PR_PROBE]; v[n++] = g[PR_CLOUDS]; v[n++] = g[PR_CSHADOW];
-    v[n++] = g[PR_SKYDRAW]; v[n++] = g[PR_WETGLOSS]; v[n++] = g[PR_GRASS];
+    v[n++] = g[PR_SKYDRAW]; v[n++] = g[PR_WETGLOSS];
+    v[n++] = g[PR_GRASSMAP]; v[n++] = g[PR_GCOPY]; v[n++] = g[PR_GBLADE]; v[n++] = g[PR_GOUT];
+    v[n++] = g[PR_GRASS] - g[PR_GRASSMAP] - g[PR_GCOPY] - g[PR_GBLADE] - g[PR_GOUT];
     v[n++] = g[PR_GAMESUN]; v[n++] = g[PR_SHPASS];
     return n;
 }
@@ -1065,7 +1107,7 @@ static int PpLeaves(const double* g, double* v)
 static const char* PpItemName(int w)
 {
     if (w == -2) return "the mod";
-    if (kPpFx[w].p == P_LAMP_RES) return g_ppOrig[w] < 0.5f ? "lamps: at half res (now full)" : "lamps: at full res (now half)";
+    if (kPpFx[w].p == P_LAMP_RES) return g_ppOrig[w] < 0.5f ? "lamps: at half res (now full)" : g_ppOrig[w] > 1.5f ? "lamps: at half res (now a quarter)" : "lamps: at full res (now half)";
     return kPpFx[w].name;
 }
 // its "off" (or other) value
@@ -1073,18 +1115,42 @@ static float PpOffV(int i)
 {
     const PpFx& F = kPpFx[i];
     if (!F.useAlt) return BenchOff(F.p);
-    return F.alt >= 0 ? F.alt : (g_ppOrig[i] < 0.5f ? 1.0f : 0.0f);
+    return F.alt >= 0 ? F.alt : (g_ppOrig[i] < 0.5f || g_ppOrig[i] > 1.5f ? 1.0f : 0.0f);   // (2.2.0-dev.114: a quarter against half)
 }
 // on as set (not at its off value, its section on)
+static int GroupOfParam(int p);   // (menu.inc)
+// 2.2.0-dev.89: the section an item belongs to (-1 none): its setting's, the tests' (PerfTest, SkyTest) by their names
+static int PpSec(int i)
+{
+    const char* nm = kPpFx[i].name;
+    if (!strncmp(nm, "test: ", 6)) nm += 6;
+    int p = kPpFx[i].p;
+    if (p == 266 || p == 260) {
+        if (!strncmp(nm, "lamps", 5)) return S_LAMPS;
+        if (!strncmp(nm, "relief", 6)) return S_MAT;
+        if (!strncmp(nm, "sky", 3)) return S_SKY;
+        if (strstr(nm, "bounce")) return S_AO;
+        return -1;
+    }
+    int g = GroupOfParam(p) - 1;
+    if (g >= 0 && g < kSecN) return g;
+    if (!strncmp(nm, "sky", 3) || !strncmp(nm, "clouds", 6)) return S_SKY;
+    if (!strncmp(nm, "reflections", 11) || !strncmp(nm, "car paint", 9)) return S_REFL;
+    if (!strncmp(nm, "relief", 6) || !strncmp(nm, "parallax", 8)) return S_MAT;
+    if (!strncmp(nm, "lamps", 5)) return S_LAMPS;
+    return -1;
+}
 static bool PpOn(int i)
 {
     int p = kPpFx[i].p, s = SecKilling(p);
     if (s >= 0 && g_secOff[s]) return false;
+    int ps = PpSec(i);
+    if (ps >= 0 && g_p[SecP(ps)].v < 0.5f) return false;   // (2.2.0-dev.89: its section off: nothing to measure)
     return fabsf(g_p[p].v - PpOffV(i)) > 1e-4f;
 }
 static void PpSet(int w, bool on)
 {
-    if (w == -2) { g_enabled = on; return; }
+    if (w == -2) { g_userOn = on; return; }
     if (w < 0) return;
     g_p[kPpFx[w].p].v = on ? g_ppOrig[w] : PpOffV(w);
     g_ppHeld = on ? -1 : w;
@@ -1092,6 +1158,19 @@ static void PpSet(int w, bool on)
 // at Present after the weather and the sections: the setting off stays off (the weather drives the haze, the puddles)
 static void PpHold() { if (g_ppPhase >= 0 && g_ppHeld >= 0) g_p[kPpFx[g_ppHeld].p].v = PpOffV(g_ppHeld); }
 static void PpScene(int sc) { if (g_ppTodSet) TodSet(sc == QB_NIGHT ? 7200.0f : 50000.0f); }
+// 2.2.0-dev.132 (ProfileOnly, 491): only this part's items (0 all, 1 + a section, kSecN + 1 the grass's)
+static bool PpWanted(int i)
+{
+    int f = (int)(g_p[491].v + 0.5f);
+    if (f <= 0) return true;
+    const char* nm = kPpFx[i].name;
+    if (!strncmp(nm, "test: ", 6)) nm += 6;
+    if (f > kSecN) return !strncmp(nm, "grass", 5);
+    int s = PpSec(i);
+    if (s < 0 && !strncmp(nm, "grass", 5)) s = S_MAT;
+    if (s < 0 && !strncmp(nm, "reflections", 11)) s = S_REFL;
+    return s == f - 1;
+}
 static void PpPlanScene(int k)
 {
     int sc = g_ppScn[k];
@@ -1099,7 +1178,7 @@ static void PpPlanScene(int k)
     int n = 0;
     g_ppPlan[k][n++] = -2;
     for (int i = 0; i < kPpFxN && n < kPpWinMax; ++i)
-        if (!((kPpFx[i].night && !night) || !PpOn(i))) g_ppPlan[k][n++] = i;
+        if (!((kPpFx[i].night && !night) || !PpOn(i)) && PpWanted(i)) g_ppPlan[k][n++] = i;
     g_ppPlanN[k] = n;
     for (int i = 0; i < n; ++i)
         for (int s = 0; s < 2; ++s) {
@@ -1121,7 +1200,7 @@ static void PpItemStart()
 }
 static void PpRestore()
 {
-    g_enabled = g_ppWasEnabled;
+    g_userOn = g_ppWasEnabled;
     if (g_ppTodSet) {   // (the game's clock and our path as they were: its light, read back late, held 1.5 s)
         TodSet(g_ppTod0);
         g_sp = g_ppSp;
@@ -1148,14 +1227,18 @@ static void PpStart()
 {
     if (!g_profOk) { strcpy(g_lampMsg, "pass profile: the GPU timing is not ready yet"); return; }
     if (g_weOn) WeToggle();
-    g_ppWasEnabled = g_enabled;
-    g_enabled = true;
+    g_ppWasEnabled = g_userOn;
+    g_userOn = true;
     for (int i = 0; i < kPpFxN; ++i) g_ppOrig[i] = g_p[kPpFx[i].p].v;
     g_ppTodSet = g_ppTodUsed = TodKnown();
     g_ppTod0 = TodGet();
     g_ppSp = g_sp;
     g_ppScnN = 0;
-    if (g_ppTodSet) { g_ppScn[g_ppScnN++] = QB_DAY; g_ppScn[g_ppScnN++] = QB_NIGHT; }
+    if (g_ppTodSet) {   // (2.2.0-dev.132: ProfileScenes, 492: both, the day, the night)
+        int ws = (int)(g_p[492].v + 0.5f);
+        if (ws != 2) g_ppScn[g_ppScnN++] = QB_DAY;
+        if (ws != 1) g_ppScn[g_ppScnN++] = QB_NIGHT;
+    }
     else g_ppScn[g_ppScnN++] = QB_NOW;   // (the game's clock not found: as it is now)
     for (int k = 0; k < g_ppScnN; ++k) PpPlanScene(k);
     g_ppSc = 0;
@@ -1238,7 +1321,7 @@ static void PpReport()
     fprintf(f, "GPU: %s\n", gpu);
     fprintf(f, "Screen %ux%u; the game draws %ux%u; quality %s; sections off:", g_bbW, g_bbH, g_rtW, g_rtH, kQualNames[QualMatch()]);
     int offN = 0;
-    for (int s = 0; s < kSecN; ++s) if (g_p[P_SEC0 + s].v < 0.5f) fprintf(f, "%s %s", offN++ ? "," : "", kSec[s].name);
+    for (int s = 0; s < kSecN; ++s) if (g_p[SecP(s)].v < 0.5f) fprintf(f, "%s %s", offN++ ? "," : "", kSec[s].name);
     fprintf(f, "%s\n", offN ? "" : " none");
     fprintf(f, "The game's clock: %s\n", g_ppTodUsed ? "set (day: its midday, night: 02:00), then put back" : "not found: measured as it was");
     fprintf(f, "GPU ms a frame. Each setting off and on in turn every %d frames (the first %d of each left out): the view and the\n"

@@ -412,6 +412,7 @@ typedef void(STDMETHODCALLTYPE* CopyResFn)(ID3D11DeviceContext*, ID3D11Resource*
 typedef void(STDMETHODCALLTYPE* CopySubFn)(ID3D11DeviceContext*, ID3D11Resource*, UINT, UINT, UINT, UINT, ID3D11Resource*, UINT, const D3D11_BOX*);
 typedef void(STDMETHODCALLTYPE* PSSetSRVFn)(ID3D11DeviceContext*, UINT, UINT, ID3D11ShaderResourceView* const*);
 static UpdSubFn oUpdSub;
+static UpdSubFn oUpdSubNext;   // (2.2.0-dev.155: the game's uploads go on here: NFS13Fix's hook, or Direct3D)
 static MapFn oMap;
 static UnmapFn oUnmap;
 static CopyResFn oCopyRes;
@@ -493,8 +494,10 @@ static void TxApply(ID3D11DeviceContext* ctx, ID3D11Texture2D* t, TxInfo* e)
 
 static void STDMETHODCALLTYPE HkUpdSub(ID3D11DeviceContext* ctx, ID3D11Resource* r, UINT sub, const D3D11_BOX* box, const void* data, UINT rp, UINT dp)
 {
+    REC_GUARD("UpdSub");
     HtScope ht(HT_MAP, HT_MAPDRV, false);   // (1.81d: hitch.inc)
     if (g_cbsCopy && sub == 0) CbsOnUpdate(r, box, data);   // an object's constants (worldedit.inc)
+    if (sub == 0) ScBufWritten(r);   // (dev.319: the sun shadows' caster list)
     if (g_txLockInit && data && TxIsTex2D(r)) {
         EnterCriticalSection(&g_txLock);
         TxInfo* e = TxFind((ID3D11Texture2D*)r, false);
@@ -503,7 +506,7 @@ static void STDMETHODCALLTYPE HkUpdSub(ID3D11DeviceContext* ctx, ID3D11Resource*
         LeaveCriticalSection(&g_txLock);
         if (drop) return;
     }
-    HT_CALL(ht, oUpdSub(ctx, r, sub, box, data, rp, dp));
+    HT_CALL(ht, oUpdSubNext(ctx, r, sub, box, data, rp, dp));
 }
 
 static HRESULT STDMETHODCALLTYPE HkMap(ID3D11DeviceContext* ctx, ID3D11Resource* r, UINT sub, D3D11_MAP type, UINT flags, D3D11_MAPPED_SUBRESOURCE* m)
@@ -512,6 +515,7 @@ static HRESULT STDMETHODCALLTYPE HkMap(ID3D11DeviceContext* ctx, ID3D11Resource*
     HRESULT hr;
     HT_CALL(ht, hr = oMap(ctx, r, sub, type, flags, m));
     if (g_cbsCopy && SUCCEEDED(hr) && sub == 0) CbsOnMap(r, type, m);   // an object's constants: written into our copy (worldedit.inc)
+    if (SUCCEEDED(hr) && sub == 0 && type != D3D11_MAP_READ) ScBufWritten(r);   // (dev.319)
     // (1.13: staging textures only: a dynamic one the game rewrites twice a second was hashed at every Unmap, read back
     // from GPU memory: a stutter twice a second, even with NewLook off)
     if (SUCCEEDED(hr) && m && sub == 0 && type != D3D11_MAP_READ && g_txLockInit && TxIsTex2D(r) && TxIsStaging((ID3D11Texture2D*)r)) {
@@ -561,6 +565,7 @@ static void STDMETHODCALLTYPE HkCopyRes(ID3D11DeviceContext* ctx, ID3D11Resource
 {
     HtScope ht(HT_COPY, -1, false);   // (1.82b: hitch.inc)
     oCopyRes(ctx, dst, src);
+    ScBufWritten(dst);   // (dev.319)
     TxCopied(ctx, dst, src);
 }
 static void STDMETHODCALLTYPE HkCopySub(ID3D11DeviceContext* ctx, ID3D11Resource* dst, UINT ds, UINT x, UINT y, UINT z, ID3D11Resource* src, UINT ss, const D3D11_BOX* box)
@@ -575,6 +580,7 @@ static void STDMETHODCALLTYPE HkCopySub(ID3D11DeviceContext* ctx, ID3D11Resource
     }
     if (drop) return;
     oCopySub(ctx, dst, ds, x, y, z, src, ss, box);
+    if (ds == 0) ScBufWritten(dst);   // (dev.319)
     if (ds == 0 && ss == 0 && !box) TxCopied(ctx, dst, src);
 }
 
@@ -729,7 +735,7 @@ static void TxPickAfterDraw(ID3D11DeviceContext* ctx, const DrawCall& d)
             ID3D11Buffer* sCb = 0; ctx->PSGetConstantBuffers(13, 1, &sCb);
             ID3D11DepthStencilState* sDs = 0; UINT sRef = 0; ctx->OMGetDepthStencilState(&sDs, &sRef);
             ID3D11BlendState* sBl = 0; FLOAT bf[4]; UINT bm; ctx->OMGetBlendState(&sBl, bf, &bm);
-            ctx->OMSetRenderTargets(1, &g_pickId.rtv, dsv);
+            OmSet(ctx, 1, &g_pickId.rtv, dsv);
             ctx->OMSetDepthStencilState(g_pickDs, 0);
             ctx->OMSetBlendState(0, 0, 0xffffffff);
             oPSSetShader(ctx, g_psPickId, 0, 0);
@@ -739,7 +745,7 @@ static void TxPickAfterDraw(ID3D11DeviceContext* ctx, const DrawCall& d)
             ctx->PSSetConstantBuffers(13, 1, &sCb);
             ctx->OMSetDepthStencilState(sDs, sRef);
             ctx->OMSetBlendState(sBl, bf, bm);
-            ctx->OMSetRenderTargets(4, rtv, dsv);
+            OmSet(ctx, 4, rtv, dsv);
             IUnknown* rel[] = { sPs, sCb, sDs, sBl };
             for (int k = 0; k < 4; ++k) if (rel[k]) rel[k]->Release();
         }
@@ -868,7 +874,7 @@ static void TxPickFrame()
             if (err) err->Release();
             D3D11_BUFFER_DESC bd = {};
             bd.ByteWidth = 16; bd.Usage = D3D11_USAGE_DYNAMIC; bd.BindFlags = D3D11_BIND_CONSTANT_BUFFER; bd.CPUAccessFlags = D3D11_CPU_ACCESS_WRITE;
-            g_dev->CreateBuffer(&bd, 0, &g_pickCb);
+            NlBuf(__FILE__, __LINE__, &bd, 0, &g_pickCb);
             D3D11_DEPTH_STENCIL_DESC dd = {};
             dd.DepthEnable = TRUE; dd.DepthWriteMask = D3D11_DEPTH_WRITE_MASK_ZERO; dd.DepthFunc = D3D11_COMPARISON_LESS_EQUAL;
             g_dev->CreateDepthStencilState(&dd, &g_pickDs);

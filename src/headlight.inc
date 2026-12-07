@@ -24,7 +24,7 @@ static void HlAfterDraw(ID3D11DeviceContext* ctx)
         g_hlCb = 0;
         D3D11_BUFFER_DESC d = {};
         d.ByteWidth = bd.ByteWidth; d.Usage = D3D11_USAGE_DEFAULT; d.BindFlags = D3D11_BIND_CONSTANT_BUFFER;
-        if (FAILED(g_dev->CreateBuffer(&d, 0, &g_hlCb))) { g_hlCb = 0; cb->Release(); return; }
+        if (FAILED(NlBuf(__FILE__, __LINE__, &d, 0, &g_hlCb))) { g_hlCb = 0; cb->Release(); return; }
         g_hlCbSize = bd.ByteWidth;
         Log("headlights: the game's spot light found (constants %u bytes)", bd.ByteWidth);
     }
@@ -106,7 +106,7 @@ static void HlBind(ID3D11DeviceContext* ctx, bool on)
     ID3D11ShaderResourceView* t[2] = { on ? g_hlTex : 0, on ? g_hlShadow : 0 };
     ctx->PSSetShaderResources(43, 2, t);
     ID3D11SamplerState* s = on ? g_hlCmp : 0;
-    ctx->PSSetSamplers(14, 1, &s);
+    PsSmp(ctx, 14, 1, &s);
 }
 
 // ---- the game's headlight light with a soft shadow: a copy of its shader (both variants: the position from the
@@ -141,6 +141,22 @@ float4 Light(float2 uv, float3 P, float2 spos)
     float3 q = c.xyz / c.w;
     float inside = all(abs(c.xyz) < c.w) ? 1 : 0;
     float2 suv = q.xy * 0.5 + 0.5;
+    // 2.2.0-dev.461: the light first; no shadow taps where it gives nothing (outside the cone, faded out, facing away):
+    // the result is 0 there anyway (light and lam both scale with it)
+    float3 pat = tProj.Sample(sProj, suv).rgb;
+    float3 L = Pos.xyz - P;
+    float d2 = dot(L, L);
+    float dl = sqrt(d2 + 0.001);
+    float att = saturate(1 / (Att.x * d2 + Att.y * dl + Att.z));
+    L /= dl;
+    float3 n = normalize(tNormal.Sample(sNorm, uv).xyz * 2 - 1);
+    float ndlRaw = dot(n, L);
+    float ndl = saturate(ndlRaw);
+    float4 D = tDiff.Sample(sDiff, uv);   // (dev.461: before the branch: gradients)
+    float flag = tAdd.Sample(sAdd, uv).w > 0.992157 ? 1 : 0;
+    float reach = inside * att * ndl * max(max(pat.r, pat.g), pat.b) * max(max(Col.r, Col.g), Col.b);
+    float4 res = float4(0, 0, 0, 0);
+    [branch] if (reach >= 1e-5) {
     float sh;
     if (Hs.z > 0.5) {
         float a = frac(52.9829189 * frac(dot(spos, float2(0.06711056, 0.00583715)))) * 6.2831853;
@@ -148,29 +164,27 @@ float4 Light(float2 uv, float3 P, float2 spos)
         sincos(a, sn, cs);
         float2x2 rot = float2x2(cs, -sn, sn, cs);
         float r = Hs.x * Hs.y;
-        sh = 0;
-        [unroll] for (int k = 0; k < 16; ++k) sh += tShadow.SampleCmpLevelZero(sCmp, float2(suv.x, 1 - suv.y) + mul(rot, kDisc[k]) * r, q.z);
-        sh /= 16;
+        float2 c0 = float2(suv.x, 1 - suv.y);
+        // dev.461: 4 outer taps first; all lit or all shadowed: that (no edge here), else the 16
+        float s4 = tShadow.SampleCmpLevelZero(sCmp, c0 + mul(rot, kDisc[0]) * r, q.z) + tShadow.SampleCmpLevelZero(sCmp, c0 + mul(rot, kDisc[1]) * r, q.z) +
+                   tShadow.SampleCmpLevelZero(sCmp, c0 + mul(rot, kDisc[7]) * r, q.z) + tShadow.SampleCmpLevelZero(sCmp, c0 + mul(rot, kDisc[12]) * r, q.z);
+        [branch] if (s4 < 0.001 || s4 > 3.999) sh = s4 * 0.25;
+        else {
+            sh = 0;
+            [unroll] for (int k = 0; k < 16; ++k) sh += tShadow.SampleCmpLevelZero(sCmp, c0 + mul(rot, kDisc[k]) * r, q.z);
+            sh /= 16;
+        }
     } else sh = tShadow.SampleCmpLevelZero(sCmp, float2(suv.x, 1 - suv.y), q.z);
-    float3 pat = tProj.Sample(sProj, suv).rgb;
-    float3 L = Pos.xyz - P;
-    float d2 = dot(L, L);
-    float dl = sqrt(d2 + 0.001);
-    float att = saturate(1 / (Att.x * d2 + Att.y * dl + Att.z));
     float3 light = inside * pat * Col.rgb * (sh * att);
-    L /= dl;
-    float3 n = normalize(tNormal.Sample(sNorm, uv).xyz * 2 - 1);
-    float ndlRaw = dot(n, L);
-    float ndl = saturate(ndlRaw);
-    float4 D = tDiff.Sample(sDiff, uv);
-    float flag = tAdd.Sample(sAdd, uv).w > 0.992157 ? 1 : 0;
     float3 alb = D.rgb * D.rgb;
     float3 lam = ndl * alb * light * 0.318310;
     float vn = saturate(dot(n, normalize(-P)));
     float a1 = 1 - 0.5 * vn, a2 = 1 - 0.5 * ndlRaw;
     a1 = 1 - a1 * a1 * a1 * a1 * a1; a2 = 1 - a2 * a2 * a2 * a2 * a2;
     float3 ash = a1 * a2 * alb * 0.387508 * ndl;
-    return float4(flag * (light * ash - lam) + lam, 0);
+    res = float4(flag * (light * ash - lam) + lam, 0);
+    }
+    return res;
 }
 
 #ifdef VAR_A
@@ -210,7 +224,7 @@ static void HlCompile()
     if (!g_hlSoftCb) {
         D3D11_BUFFER_DESC bd = {};
         bd.ByteWidth = 16; bd.Usage = D3D11_USAGE_DYNAMIC; bd.BindFlags = D3D11_BIND_CONSTANT_BUFFER; bd.CPUAccessFlags = D3D11_CPU_ACCESS_WRITE;
-        g_dev->CreateBuffer(&bd, 0, &g_hlSoftCb);
+        NlBuf(__FILE__, __LINE__, &bd, 0, &g_hlSoftCb);
     }
 }
 

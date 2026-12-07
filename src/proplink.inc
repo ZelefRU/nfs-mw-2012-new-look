@@ -53,22 +53,70 @@ static bool PropAlive(const float* f, const float* T, bool loose)
     float dx = f[12] - T[0], dy = f[13] - T[1], dz = f[14] - T[2];
     return dx * dx + dy * dy + dz * dz < 40.0f * 40.0f;
 }
+// 2.2.0-dev.139: the hit flag alone is not a knock: dev.138's log had two posts flagged 0x800 with the car 11 m off,
+// not moved (0.00 m) and upright (1.000, 0.998), and they went out (the user: lamps out driving past). The game sets it
+// when its physics wakes the prop (a near car, a light touch). Knocked = moved 0.3 m or tipped past 14 degrees, both
+// kinds; a flagged post still standing is logged (the first 20)
+static int g_propFlagOnly;
 static bool PropHit(const float* f, const float* T, bool loose)
 {
     float dx = f[12] - T[0], dy = f[13] - T[1], dz = f[14] - T[2];
     if (dx * dx + dy * dy + dz * dz > 0.3f * 0.3f) return true;
-    return loose ? f[5] < 0.97f : (U32(f, 47) & 0x800) != 0;   // tipped over / the hit flag
+    if (f[5] < 0.97f) return true;   // tipped over
+    if (!loose && (U32(f, 47) & 0x800) && g_propFlagOnly < 20) {
+        static const float* seen[20];
+        bool known = false;
+        for (int k = 0; k < g_propFlagOnly; ++k) if (seen[k] == T) known = true;
+        if (!known) { seen[g_propFlagOnly++] = T;
+            Log("props: a post at %.1f %.1f %.1f flagged hit by the game but standing (moved %.2f m, up %.3f): kept lit",
+                T[0], T[1], T[2], sqrtf(dx * dx + dy * dy + dz * dz), f[5]); }
+    }
+    return false;
+}
+
+// 2.2.0-dev.145: a post flagged hit (0x800) but not moved: its memory snapshotted (A-48 .. A+352) and compared 2 s later
+// (8 a session): what the game changes in a knocked post's instance when its position here stays (the user: a post lying
+// on the road, its lamp lit; the log: "flagged hit but standing", never knocked)
+struct PropFlagWatch { unsigned char* a; int lamp; DWORD at; unsigned w[100]; };
+static PropFlagWatch g_propFW[8];
+static int g_propFWN;
+static void PropFlagWatchStart(unsigned char* a, int lamp)
+{
+    if (g_propFWN >= 8) return;
+    PropFlagWatch& W = g_propFW[g_propFWN];
+    if (!SafeCopy(W.w, a - 48, 400)) return;
+    W.a = a; W.lamp = lamp; W.at = GetTickCount() | 1;
+    ++g_propFWN;
+}
+static void PropFlagWatchTick()
+{
+    DWORD now = GetTickCount();
+    for (int k = 0; k < g_propFWN; ++k) {
+        PropFlagWatch& W = g_propFW[k];
+        if (!W.at || now - W.at < 2000) continue;
+        W.at = 0;
+        unsigned w[100];
+        if (!SafeCopy(w, W.a - 48, 400)) { Log("props: flag watch lamp %d (%p): its memory not readable 2 s on", W.lamp, W.a); continue; }
+        char b[1400]; int n = 0, ch = 0;
+        for (int i = 0; i < 100 && n < (int)sizeof(b) - 48; ++i) if (w[i] != W.w[i]) {
+            ++ch;
+            if (ch <= 24) n += _snprintf(b + n, sizeof(b) - 1 - n, " A%+d:%08x>%08x", i * 4 - 48, W.w[i], w[i]);
+        }
+        b[n] = 0;
+        float p[3]; memcpy(p, &w[12], 12);
+        Log("props: flag watch lamp %d (%p) 2 s on: %d words changed, at %.2f %.2f %.2f, flags %08x:%s", W.lamp, W.a, ch, p[0], p[1], p[2], w[47], n ? b : " none");
+    }
 }
 
 // ---- worker: find standing props by position
-struct PropFind { float T[3]; unsigned char* addr; int loose; };
+struct PropFind { float T[3]; unsigned char* addr; int loose; int isNear; };   // (2.2.0-dev.143: near: within 80 m of the camera)
 static CRITICAL_SECTION g_propLock;
 static PropFind g_propReq[256], g_propRes[256];
 static int g_propReqN, g_propResN;
 static unsigned char* g_propPool[16];   // allocations the game keeps its props in (learnt from exact matches)
 static volatile LONG g_propPoolN;
 static DWORD g_propLastFull;
-static volatile LONG g_propThreadOn, g_propSearches, g_propFound;
+static volatile LONG g_propThreadOn, g_propSearches, g_propFound, g_propFull;
 
 static bool InPool(const unsigned char* a)
 {
@@ -128,6 +176,44 @@ static void ScanAllocation(unsigned char* ab, PropFind* q, int n, bool* found)
     }
 }
 
+// 2.2.0-dev.143: a probe (the user: one block's posts never found, its lamps went out by the game-lamp path): a tied
+// lamp near the camera still not found after a whole scan: every place in memory within 0.1 m of where its post should
+// be is logged (address, position, its pattern), to see why the exact match fails. 6 lamps a session at most
+static volatile LONG g_propProbeOn;
+static float g_propProbeT[3];
+static int g_propProbeLamp;
+static void PropProbe()
+{
+    float T[3];
+    memcpy(T, g_propProbeT, 12);
+    int lamp = g_propProbeLamp, hits = 0;
+    unsigned char* a = 0;
+    MEMORY_BASIC_INFORMATION mi;
+    while ((size_t)a < 0xFFFF0000u && VirtualQuery(a, &mi, sizeof(mi)) == sizeof(mi)) {
+        unsigned char* next = (unsigned char*)mi.BaseAddress + mi.RegionSize;
+        if (mi.State == MEM_COMMIT && mi.Type == MEM_PRIVATE && (mi.Protect & (PAGE_READWRITE | PAGE_EXECUTE_READWRITE)) && !(mi.Protect & PAGE_GUARD)) {
+            __try {
+                const float* u = (const float*)mi.BaseAddress;
+                size_t cnt = mi.RegionSize / 4;
+                for (size_t i = 12; i + 48 < cnt && hits < 8; ++i) {
+                    if (!(fabsf(u[i] - T[0]) <= 0.1f && fabsf(u[i + 1] - T[1]) <= 0.1f && fabsf(u[i + 2] - T[2]) <= 0.1f)) continue;   // (dev.145: NaN out)
+                    float f[60];
+                    unsigned char* p = (unsigned char*)(u + i);
+                    if (!ReadProp(p, f)) continue;
+                    ++hits;
+                    Log("props: probe lamp %d: at %p (%s): %.4f %.4f %.4f (off %.4f %.4f %.4f) w %.3f, up %.3f, still %d, flags %08x %08x, radius %.2f; standing %d, loose %d",
+                        lamp, p, InPool(p) ? "in a known pool" : "not in a known pool", f[12], f[13], f[14], f[12] - T[0], f[13] - T[1], f[14] - T[2],
+                        f[15], f[5], f[16] == 0 && f[17] == 0 && f[18] == 0 && f[19] == 0, U32(f, 47), U32(f, 55), f[51],
+                        (int)PropStanding(f, T), (int)PropLooseStanding(f, T));
+                }
+            } __except (EXCEPTION_EXECUTE_HANDLER) {}
+        }
+        if (next <= a) break;
+        a = next;
+    }
+    Log("props: probe lamp %d (its post at %.3f %.3f %.3f): %d places within 0.1 m%s", lamp, T[0], T[1], T[2], hits, hits >= 8 ? " (8 shown)" : "");
+}
+
 static DWORD WINAPI PropThread(void*)
 {
     static PropFind q[256];
@@ -139,6 +225,7 @@ static DWORD WINAPI PropThread(void*)
         memcpy(q, g_propReq, n * sizeof(PropFind));
         g_propReqN = 0;
         LeaveCriticalSection(&g_propLock);
+        if (g_propProbeOn == 1) { PropProbe(); g_propProbeOn = 2; }
         if (!n) continue;
         InterlockedIncrement(&g_propSearches);
         bool found[256] = {};
@@ -151,7 +238,12 @@ static DWORD WINAPI PropThread(void*)
         // nothing waits twice as long next time (to 2 min): a prop not in memory (its area not loaded) had the whole
         // address space read every 15 s for as long as the game ran; the known pools are still read every 0.4 s
         static DWORD gap = 15000;
-        if (left && GetTickCount() - g_propLastFull > gap) {
+        // (2.2.0-dev.143: a post near the camera not found: the whole scan every 15 s, the gap not grown: a block streamed
+        // in has its props in an allocation not known yet)
+        bool nearLeft = false;
+        for (int k = 0; k < n; ++k) if (!found[k] && q[k].isNear) nearLeft = true;
+        if (left && GetTickCount() - g_propLastFull > (nearLeft ? 15000u : gap)) {
+            InterlockedIncrement(&g_propFull);
             g_propLastFull = GetTickCount();
             int before = 0;
             for (int k = 0; k < n; ++k) if (found[k]) ++before;
@@ -187,23 +279,34 @@ static DWORD WINAPI PropThread(void*)
     }
 }
 
-static void PropRequest(const float* T)
+static bool PropRequest(const float* T, bool isNear)
 {
     if (!InterlockedExchange(&g_propThreadOn, 1)) {
         InitializeCriticalSection(&g_propLock);
         CloseHandle(CreateThread(0, 0, PropThread, 0, 0, 0));
     }
     EnterCriticalSection(&g_propLock);
-    bool dup = false;
+    bool dup = false, ok = true;
     for (int i = 0; i < g_propReqN && !dup; ++i) dup = !memcmp(g_propReq[i].T, T, 12);
-    if (!dup && g_propReqN < 256) { memcpy(g_propReq[g_propReqN].T, T, 12); g_propReq[g_propReqN].addr = 0; ++g_propReqN; }
+    if (!dup && g_propReqN < 256) { memcpy(g_propReq[g_propReqN].T, T, 12); g_propReq[g_propReqN].addr = 0; g_propReq[g_propReqN].isNear = isNear; ++g_propReqN; }
+    else if (!dup) ok = false;
     LeaveCriticalSection(&g_propLock);
+    return ok;
 }
 
 // ---- every frame (render thread): results in, every tied lamp near the camera checked
+// 2.2.0-dev.143: the posts looked for, nearest first. Before, every lamp due asked in index order, all every 2 s in step:
+// with more than 256 waiting (1508 lamps from templates, far ones never found) the same first 256 by index went every
+// time, the rest dropped: one block's posts were never looked for (the user: its lamps went out by the game-lamp path)
+struct PropWant { int i; float d2; };
+static PropWant g_propWant[kMaxMap];
+static DWORD g_propSearchFrom[kMaxMap];
+static unsigned g_propDropped, g_propAsked;
+static int g_propProbed[6], g_propProbedN;
 static void PropTick()
 {
     DWORD now = GetTickCount();
+    int wantN = 0;
     if (g_propThreadOn) {
         EnterCriticalSection(&g_propLock);
         for (int r = 0; r < g_propResN; ++r)
@@ -219,6 +322,7 @@ static void PropTick()
                     else Log("props: lamp %d tied to its prop at %p (standing)", i + 1, L.propAddr);
                 }
                 L.propState = PS_LIT;
+                g_propSearchFrom[i] = 0;   // (2.2.0-dev.143)
             }
         g_propResN = 0;
         LeaveCriticalSection(&g_propLock);
@@ -231,27 +335,133 @@ static void PropTick()
         if (g_camKnown && Dist2(L.obj, g_cam[3]) > farM * farM) continue;   // far away: left as it is
         float f[60];
         if (L.propAddr) {
-            if (ReadProp(L.propAddr, f) && PropAlive(f, L.obj, L.propLoose != 0)) {
-                if (!PropHit(f, L.obj, L.propLoose != 0)) {
+            bool alive = ReadProp(L.propAddr, f) && PropAlive(f, L.obj, L.propLoose != 0);
+            if (alive) {   // 2.2.0-dev.138: moved but standing still, upright, not flagged hit: the game's memory holds
+                // another prop now (its instances are reused as the city streams): not a knock (the user: lamps out driving
+                // past); looked for again
+                float dx = f[12] - L.obj[0], dy = f[13] - L.obj[1], dz = f[14] - L.obj[2];
+                bool moved = dx * dx + dy * dy + dz * dz > 0.3f * 0.3f, still = true;
+                for (int k = 16; k < 24; ++k) if (f[k] != 0.0f) still = false;
+                bool flagged = !L.propLoose && (U32(f, 47) & 0x800) != 0;
+                if (moved && still && f[5] > 0.97f && !flagged) {
+                    Log("props: lamp %d: its prop's memory now holds another (at %.1f %.1f %.1f, %.1f m away, standing): looked for again",
+                        i + 1, f[12], f[13], f[14], sqrtf(dx * dx + dy * dy + dz * dz));
+                    alive = false;
+                    if (L.propState == PS_KNOCKED) L.propState = PS_LIT;
+                }
+            }
+            bool flaggedNow = alive && !L.propLoose && (U32(f, 47) & 0x800) != 0;
+            if (flaggedNow && !L.propFlagAt) {
+                L.propFlagAt = now | 1;
+                PropFlagWatchStart(L.propAddr, i + 1);
+                // 2.2.0-dev.147: the flag came with the player's car near: a hit (dev.146's log: posts flagged one after
+                // another along the road as the user drove through them, their instances never changing: kept lit)
+                float cd = -1;
+                if (g_carNowFrame && g_frame + 1 - g_carNowFrame < 30) { float ex = g_carNow[0] - L.obj[0], ez = g_carNow[2] - L.obj[2]; cd = sqrtf(ex * ex + ez * ez); }
+                // (2.2.0-dev.341: and the car touching its post (GlCarHitTick's box): the user, lamp 2425 out driving by
+                // 4.2 m off, flagged, its post not moved in 2 s; hit for real 6 s later; lamp 2386 the same at 5.7 m)
+                // (2.2.0-dev.342: the car in its post (glCarDeep), not only near it (glCarHit, + 0.6 m): lamp 2425 out at
+                // 2.8 m, "touching it", hit 7 s later)
+                bool touched = L.glCarDeep && g_frame + 1 - L.glCarDeep < 120;
+                L.propFlagCar = cd >= 0 && cd < 8.0f && touched;
+                static int flagLog;
+                if (flagLog < 40) { ++flagLog; Log("props: lamp %d: its post flagged hit, the player's car %.1f m away%s: %s", i + 1, cd, touched ? ", touching it" : "", L.propFlagCar ? "knocked" : "kept lit"); }
+            }
+            if (!flaggedNow) L.propFlagCar = 0;
+            // (2.2.0-dev.145: the flag with the player's car in its post, this second: knocked at once (the game moves it
+            // a few frames later))
+            bool carOn = flaggedNow && ((L.glCarDeep && g_frame + 1 - L.glCarDeep < 120) || L.propFlagCar);   // (dev.342: glCarDeep, was glCarHit)
+            if (alive) {
+                if (!carOn && !PropHit(f, L.obj, L.propLoose != 0)) {
+                    if (!flaggedNow) L.propFlagAt = 0;
+                    if (!flaggedNow && L.glCarDeep && g_frame + 1 - L.glCarDeep > 480) L.glCarDeep = 0;   // (2.2.0-dev.147: standing, not hit)
                     // standing: where the lamp sits in the prop's own axes (it may have been moved in the editor)
                     float d[3] = { L.p[0] - f[12], L.p[1] - f[13], L.p[2] - f[14] };
                     for (int r = 0; r < 3; ++r) L.propLocal[r] = d[0] * f[r * 4] + d[1] * f[r * 4 + 1] + d[2] * f[r * 4 + 2];
                     if (L.propState == PS_KNOCKED || L.propState == PS_GONE) Log("props: lamp %d: its prop stands again", i + 1);
                     L.propState = PS_LIT;
                 } else {
-                    if (L.propState == PS_LIT) { L.propFlicker = now + 450; Log("props: lamp %d: its prop was knocked down", i + 1); }
+                    if (L.propState == PS_LIT) {
+                        L.propFlicker = now + 450;
+                        float dx = f[12] - L.obj[0], dy = f[13] - L.obj[1], dz = f[14] - L.obj[2];
+                        Log("props: lamp %d: its prop was knocked down (moved %.2f m, up %.3f, flags %08x, %s%s; the camera %.0f m away)", i + 1,
+                            sqrtf(dx * dx + dy * dy + dz * dz), f[5], U32(f, 47), L.propLoose ? "by its matrix" : "exact",
+                            carOn ? ", flagged with the car in it" : "", sqrtf(Dist2(L.obj, g_cam[3])));
+                    }
                     L.propState = PS_KNOCKED;
                 }
                 memcpy(L.propM, f, 16 * sizeof(float));
                 continue;
             }
             // the instance is gone (streamed out, or a hit prop removed): look for it standing again
+            // 2.2.0-dev.145: a post flagged hit whose instance then goes (the game takes a knocked post out and drops a
+            // loose one of its own): out, not looked for lit (before: a lit lamp over the post lying on the road). It is lit
+            // again when its post is found standing
+            {
+                static int lostLog;
+                float cd = g_camKnown ? sqrtf(Dist2(L.obj, g_cam[3])) : -1;
+                if (L.propState == PS_LIT && L.propFlagAt) {
+                    Log("props: lamp %d: its post, flagged hit %.1f s ago, gone from memory: out (the camera %.0f m away)", i + 1, (now - L.propFlagAt) / 1000.0f, cd);
+                    L.propFlicker = now + 450;
+                    L.propState = PS_KNOCKED;
+                } else if (L.propState == PS_LIT && cd >= 0 && cd < 60 && lostLog < 30) {
+                    ++lostLog;
+                    Log("props: lamp %d: its post's instance gone, not flagged (the camera %.0f m away): looked for again, lit", i + 1, cd);
+                }
+            }
             L.propAddr = 0;
+            L.propFlagAt = 0;
+            L.propFlagCar = 0;
             if (L.propState == PS_KNOCKED) L.propState = PS_GONE;
             else if (L.propState != PS_GONE) L.propState = PS_SEARCH;
         }
         if (L.propState == PS_NONE) L.propState = PS_SEARCH;
-        if ((LONG)(now - L.propNext) >= 0) { L.propNext = now + 2000; PropRequest(L.obj); }
+        if (!g_propSearchFrom[i]) g_propSearchFrom[i] = now | 1;
+        if ((LONG)(now - L.propNext) >= 0) { g_propWant[wantN].i = i; g_propWant[wantN].d2 = g_camKnown ? Dist2(L.obj, g_cam[3]) : 0; ++wantN; }
+    }
+    if (wantN) {
+        std::sort(g_propWant, g_propWant + wantN, [](const PropWant& a, const PropWant& b) { return a.d2 < b.d2; });
+        for (int w = 0; w < wantN; ++w) {
+            MapLamp& L = g_map[g_propWant[w].i];
+            if (PropRequest(L.obj, g_propWant[w].d2 < 80.0f * 80.0f)) { L.propNext = now + 2000; ++g_propAsked; }
+            else { L.propNext = now + 300; g_propDropped += wantN - w; break; }   // (full: the rest again soon, nearest first)
+        }
+    }
+    PropFlagWatchTick();
+    // a probe: the nearest tied lamp within 30 m still searched for 25 s, a whole scan done since
+    static LONG fullAt;
+    static DWORD logAt;
+    if (g_propProbeOn != 1 && g_propProbedN < 6) {
+        int best = -1; float bd = 30.0f * 30.0f;
+        for (int i = 0; i < g_mapCount; ++i) {
+            const MapLamp& L = g_map[i];
+            if (!L.hasObj || L.propAddr || !g_propSearchFrom[i] || now - g_propSearchFrom[i] < 25000) continue;
+            bool done = false;
+            for (int k = 0; k < g_propProbedN; ++k) if (g_propProbed[k] == i) done = true;
+            if (done) continue;
+            float d = Dist2(L.obj, g_cam[3]);
+            if (d < bd) { bd = d; best = i; }
+        }
+        if (best >= 0 && g_propFull > fullAt) {
+            fullAt = g_propFull;
+            g_propProbed[g_propProbedN++] = best;
+            memcpy(g_propProbeT, g_map[best].obj, 12); g_propProbeLamp = best + 1;
+            g_propProbeOn = 1;
+        }
+    }
+    if (now - logAt > 15000) {
+        logAt = now;
+        int searching = 0, nearS = 0, lit = 0;
+        for (int i = 0; i < g_mapCount; ++i) {
+            const MapLamp& L = g_map[i];
+            if (!L.hasObj) continue;
+            if (L.propAddr) { ++lit; continue; }
+            ++searching;
+            if (g_camKnown && Dist2(L.obj, g_cam[3]) < 80.0f * 80.0f) ++nearS;
+        }
+        Log("props: tied lamps with their post found %d, looked for %d (%d within 80 m); asked %u, put off (the queue full) %u; whole scans %ld, pools %ld",
+            lit, searching, nearS, g_propAsked, g_propDropped, g_propFull, g_propPoolN);
+        g_propAsked = g_propDropped = 0;
     }
 }
 
@@ -259,16 +469,19 @@ static void PropTick()
 static float PropLight(MapLamp& L, float* pos)
 {
     memcpy(pos, L.p, 12);
-    if (!L.hasObj) return 1;
+    if (!L.hasObj || L.breakable == 2) return 1;   // (2.2.0-dev.80: made unbreakable: always lit where it is)
     DWORD now = GetTickCount();
     bool follow = g_p[P_KNOCK].v > 0.5f;
     float target = 1;
+    // 2.2.0-dev.140: a knocked-down lamp is out either way (the user: knocked lamps no light at all); "falls with the
+    // post" now only moves its editor dot with the post
     if (L.propState == PS_KNOCKED) {
-        if (follow) {   // the light falls with the post
+        if (follow) {
             const float* f = L.propM;
             for (int j = 0; j < 3; ++j) pos[j] = f[12 + j] + L.propLocal[0] * f[j] + L.propLocal[1] * f[4 + j] + L.propLocal[2] * f[8 + j];
-        } else target = 0;
-    } else if (L.propState == PS_GONE) target = follow ? 1.0f : 0.0f;
+        }
+        target = 0;
+    } else if (L.propState == PS_GONE) target = 0;
     L.propFade += (target - L.propFade) * 0.25f;
     float k = L.propFade;
     if ((LONG)(L.propFlicker - now) > 0) k *= ((now / 40) % 3) ? 1.0f : 0.15f;   // the bulb flickers as the post goes down

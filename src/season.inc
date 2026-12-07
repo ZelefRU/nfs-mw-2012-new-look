@@ -199,7 +199,10 @@ float2 psSweep(float4 pos : SV_Position) : SV_Target
 )HLSL";
 
 static bool SeasonOn() { return g_enabled && g_p[P_SEASON].v >= 0.5f; }
-static bool SeasonWinter() { return g_p[P_SEASON].v >= 1.5f; }   // dev.23
+static void SnowMeshSeasonCb(float* sn9);                 // 2.2.0-dev.376 (snowmesh.inc)
+static ID3D11ShaderResourceView* SnowMeshMapSrv(int L);   // (dev.377: 0 near, 1 far)
+static bool SeasonWinter() { return g_p[P_SEASON].v >= 1.5f && g_p[P_SEASON].v < 2.5f; }   // dev.23 (2.2.0-dev.200: 3 is spring)
+static bool SeasonSpring() { return g_p[P_SEASON].v >= 2.5f; }   // 2.2.0-dev.200
 
 // the state our passes set, saved and put back
 struct SnSave {
@@ -225,7 +228,7 @@ struct SnSave {
     }
     void Restore(ID3D11DeviceContext* c)
     {
-        c->OMSetRenderTargets(8, rtv, dsv);
+        OmSet(c, 8, rtv, dsv);
         c->RSSetViewports(nVp, vp);
         c->VSSetShader(vs, 0, 0); c->GSSetShader(gs, 0, 0); oPSSetShader(c, ps, 0, 0);
         c->IASetInputLayout(il); c->IASetPrimitiveTopology(top);
@@ -258,8 +261,8 @@ static bool SeasonInit()
     dd.DepthEnable = FALSE; dd.DepthFunc = D3D11_COMPARISON_ALWAYS;
     g_dev->CreateDepthStencilState(&dd, &g_snDsOff);
     D3D11_BUFFER_DESC bd = {};
-    bd.ByteWidth = 113 * 16; bd.Usage = D3D11_USAGE_DYNAMIC; bd.BindFlags = D3D11_BIND_CONSTANT_BUFFER; bd.CPUAccessFlags = D3D11_CPU_ACCESS_WRITE;
-    g_dev->CreateBuffer(&bd, 0, &g_snCb);
+    bd.ByteWidth = 116 * 16;   /* (2.2.0-dev.377: + SN10) */ bd.Usage = D3D11_USAGE_DYNAMIC; bd.BindFlags = D3D11_BIND_CONSTANT_BUFFER; bd.CPUAccessFlags = D3D11_CPU_ACCESS_WRITE;   // (2.2.0-dev.200: + SN8; dev.201: this comment had swallowed the flags)
+    NlBuf(__FILE__, __LINE__, &bd, 0, &g_snCb);
     {   // the albedo and the cover written; the normal buffer: + c x (1 - a), its alpha (the gloss code) a x the blend
         // factor (a leaf's) + its own x (1 - a) (dev.21: its normal too: the asphalt's under the leaves showed its stones)
         D3D11_BLEND_DESC bl = {};
@@ -306,7 +309,7 @@ static bool SeasonCanInit()
     }
     D3D11_BUFFER_DESC bd = {};
     bd.ByteWidth = 3 * 16; bd.Usage = D3D11_USAGE_DYNAMIC; bd.BindFlags = D3D11_BIND_CONSTANT_BUFFER; bd.CPUAccessFlags = D3D11_CPU_ACCESS_WRITE;
-    g_dev->CreateBuffer(&bd, 0, &g_snCanCb);
+    NlBuf(__FILE__, __LINE__, &bd, 0, &g_snCanCb);
     D3D11_BLEND_DESC bl = {};
     bl.RenderTarget[0].BlendEnable = TRUE;
     bl.RenderTarget[0].SrcBlend = bl.RenderTarget[0].DestBlend = D3D11_BLEND_ONE; bl.RenderTarget[0].BlendOp = D3D11_BLEND_OP_MAX;
@@ -338,7 +341,7 @@ static bool SeasonSwInit()
     } else if (err) { Log("season: the swept map's shader did not compile: %s", (const char*)err->GetBufferPointer()); err->Release(); }
     D3D11_BUFFER_DESC bd = {};
     bd.ByteWidth = 4 * 16; bd.Usage = D3D11_USAGE_DYNAMIC; bd.BindFlags = D3D11_BIND_CONSTANT_BUFFER; bd.CPUAccessFlags = D3D11_CPU_ACCESS_WRITE;
-    g_dev->CreateBuffer(&bd, 0, &g_snSwCb);
+    NlBuf(__FILE__, __LINE__, &bd, 0, &g_snSwCb);
     bool ok = MakeRT(g_snSw[0], kSnSw, kSnSw, DXGI_FORMAT_R32G32_FLOAT, false) && MakeRT(g_snSw[1], kSnSw, kSnSw, DXGI_FORMAT_R32G32_FLOAT, false);
     if (!ok || !g_psSnSweep || !g_snSwCb) { Log("season: no swept map (its parts not made)"); return false; }
     g_snSwFailed = false;
@@ -401,7 +404,8 @@ static bool SeasonTexPave(ID3D11DeviceContext* ctx, VsInfo* e)
 // into the mask
 static void SeasonLeafAfterDraw(ID3D11DeviceContext* ctx, const DrawCall& d)
 {
-    if (!SeasonOn()) return;
+    // (2.2.0-dev.153: the view first: the texture was asked and looked up for every draw of every view, 0.5 - 0.9 ms)
+    if (!SeasonOn() || !MainTarget(ctx)) return;
     VsInfo* e = DrawVs(ctx);
     bool leaves = g_p[P_AUT_LEAVES].v > 0 && (WindIsLeaves(g_lastPS, e) || SeasonTexLeaves(ctx, e));
     bool pave = !leaves && SeasonWinter() && SeasonTexPave(ctx, e);
@@ -428,7 +432,7 @@ static void SeasonLeafAfterDraw(ID3D11DeviceContext* ctx, const DrawCall& d)
             ID3D11PixelShader* sPs = 0; ctx->PSGetShader(&sPs, 0, 0);
             ID3D11DepthStencilState* sDs = 0; UINT sRef = 0; ctx->OMGetDepthStencilState(&sDs, &sRef);
             ID3D11BlendState* sBl = 0; FLOAT bf[4]; UINT bm; ctx->OMGetBlendState(&sBl, bf, &bm);
-            ctx->OMSetRenderTargets(1, &g_snLeaf.rtv, dsv);
+            OmSet(ctx, 1, &g_snLeaf.rtv, dsv);
             ctx->OMSetDepthStencilState(g_snDsEq, 0);
             ctx->OMSetBlendState(0, 0, 0xffffffff);
             oPSSetShader(ctx, pave ? g_psSnPave : g_psSnLeaf, 0, 0);
@@ -437,7 +441,7 @@ static void SeasonLeafAfterDraw(ID3D11DeviceContext* ctx, const DrawCall& d)
             oPSSetShader(ctx, sPs, 0, 0);
             ctx->OMSetDepthStencilState(sDs, sRef);
             ctx->OMSetBlendState(sBl, bf, bm);
-            ctx->OMSetRenderTargets(4, rtv, dsv);
+            OmSet(ctx, 4, rtv, dsv);
             IUnknown* rel[] = { sPs, sDs, sBl };
             for (int k = 0; k < 3; ++k) if (rel[k]) rel[k]->Release();
         }
@@ -470,7 +474,7 @@ static void SeasonCanopy(ID3D11DeviceContext* ctx, int cur, ID3D11ShaderResource
     int nx = !had ? 0 : moved ? 1 - g_snCanCur : g_snCanCur;
     SnSave sv;
     sv.Save(ctx);
-    ctx->OMSetRenderTargets(1, &g_snCan[nx].rtv, 0);
+    OmSet(ctx, 1, &g_snCan[nx].rtv, 0);
     D3D11_VIEWPORT v = { 0, 0, (float)kSnCan, (float)kSnCan, 0, 1 };
     ctx->RSSetViewports(1, &v);
     ctx->RSSetState(g_snRs);
@@ -510,7 +514,7 @@ static void SeasonCanopy(ID3D11DeviceContext* ctx, int cur, ID3D11ShaderResource
         ID3D11ShaderResourceView* no[5] = {};
         ctx->VSSetShaderResources(0, 5, no);
     }
-    ctx->OMSetRenderTargets(0, 0, 0);
+    OmSet(ctx, 0, 0, 0);
     ctx->GenerateMips(g_snCan[nx].srv);
     g_snCanCur = nx; g_snCanCorner[0] = cx; g_snCanCorner[1] = cz;
     sv.Restore(ctx);
@@ -546,7 +550,7 @@ static void SeasonSweep(ID3D11DeviceContext* ctx, float now)
     int nx = had ? 1 - g_snSwCur : 0;
     SnSave sv;
     sv.Save(ctx);
-    ctx->OMSetRenderTargets(1, &g_snSw[nx].rtv, 0);
+    OmSet(ctx, 1, &g_snSw[nx].rtv, 0);
     D3D11_VIEWPORT v = { 0, 0, (float)kSnSw, (float)kSnSw, 0, 1 };
     ctx->RSSetViewports(1, &v);
     ctx->RSSetState(g_snRs);
@@ -672,7 +676,7 @@ static void SeasonPass(ID3D11DeviceContext* ctx, const DrawCall& d, SunInfo* s)
         td.BindFlags = D3D11_BIND_SHADER_RESOURCE; td.Usage = D3D11_USAGE_DEFAULT; td.CPUAccessFlags = 0; td.MiscFlags = 0; td.MipLevels = 1;
         D3D11_SHADER_RESOURCE_VIEW_DESC cd = {};
         cd.Format = sd.Format; cd.ViewDimension = D3D11_SRV_DIMENSION_TEXTURE2D; cd.Texture2D.MipLevels = 1;
-        if (FAILED(g_dev->CreateRenderTargetView(r, &rd, &g_snAlbRtv)) || FAILED(g_dev->CreateTexture2D(&td, 0, &g_snAlbCopy)) ||
+        if (FAILED(g_dev->CreateRenderTargetView(r, &rd, &g_snAlbRtv)) || FAILED(NlTex2D(__FILE__, __LINE__, &td, 0, &g_snAlbCopy)) ||
             FAILED(g_dev->CreateShaderResourceView(g_snAlbCopy, &cd, &g_snAlbCopySrv))) {
             if (g_snAlbRtv) g_snAlbRtv->Release();
             if (g_snAlbCopySrv) g_snAlbCopySrv->Release();
@@ -715,7 +719,7 @@ static void SeasonPass(ID3D11DeviceContext* ctx, const DrawCall& d, SunInfo* s)
     double now = g_qpf.QuadPart ? (double)q.QuadPart / g_qpf.QuadPart : 0;
     if (g_snT0 == 0) g_snT0 = now;
     float clock = (float)(now - g_snT0) + 200;   // (dev.23d: + 200, was 10: the ruts' older times stay above 0)
-    float c[113 * 4] = {};
+    float c[116 * 4] = {};   // (2.2.0-dev.376: + SN9; dev.377: + SN10)
     c[0] = 1.0f; c[1] = g_p[P_AUT_LEAVES].v; c[2] = g_p[P_AUT_LEAVES + 1].v; c[3] = g_p[P_AUT_LEAVES + 2].v;
     c[4] = g_p[P_AUT_LEAVES + 3].v; c[5] = g_p[P_AUT_LEAVES + 4].v; c[6] = g_p[P_AUT_AWAY].v; c[7] = (float)s->oView;
     c[8] = (float)W; c[9] = (float)H; c[10] = g_p[P_AUT_FALL].v; c[11] = g_p[P_AUT_KICK].v;
@@ -730,10 +734,16 @@ static void SeasonPass(ID3D11DeviceContext* ctx, const DrawCall& d, SunInfo* s)
     // in whirls
     if (SeasonWinter()) {
         c[111 * 4 + 2] = 1; c[111 * 4 + 3] = g_p[P_WIN_SNOW].v;
-        c[112 * 4] = g_p[P_WIN_SNOW + 1].v; c[112 * 4 + 1] = g_p[P_WIN_SNOW + 2].v; c[112 * 4 + 2] = g_p[P_WIN_SNOW + 3].v;
+        c[112 * 4] = g_p[P_WIN_SNOW + 1].v; c[112 * 4 + 1] = g_p[P_WIN_SNOW + 2].v; c[112 * 4 + 2] = g_p[P_WIN_SNOW + 3].v * WxSnowK();   // (2.2.0-dev.375: x the weather's snowfall)
         c[4] = 0; c[10] = 0; c[11] = 0; c[18] = 0;   // (dev.23b: no fallen leaves at all, the user)
     }
+    // 2.2.0-dev.200: spring (Season 3): the autumn's machinery with the spring's settings (SN0.yzw, SN1.x, SN2.z), SN8
+    if (SeasonSpring()) {
+        c[1] = g_p[527].v; c[2] = g_p[528].v; c[3] = 1.0f; c[4] = g_p[530].v; c[10] = g_p[531].v;
+        c[113 * 4] = 1; c[113 * 4 + 1] = g_p[532].v; c[113 * 4 + 2] = g_p[529].v;
+    }
     SeasonSweep(ctx, clock);   // (before the records' map below: this frame's stamp in)
+    SnowMeshSeasonCb(c + 114 * 4);   // 2.2.0-dev.376 (SN9; dev.377: + SN10, the far map): the snow map's place (snowmesh.inc)
     c[20] = g_snSwCorner[0]; c[21] = g_snSwCorner[1]; c[22] = 1 / kSnSwExt; c[23] = g_snSwCur >= 0 ? 1.0f : 0.0f;
     D3D11_MAPPED_SUBRESOURCE m;
     if (SUCCEEDED(ctx->Map(g_snCb, 0, D3D11_MAP_WRITE_DISCARD, 0, &m))) { memcpy(m.pData, c, sizeof(c)); ctx->Unmap(g_snCb, 0); g_snCbFrame = g_frame + 1; }
@@ -759,13 +769,15 @@ static void SeasonPass(ID3D11DeviceContext* ctx, const DrawCall& d, SunInfo* s)
     { ID3D11ShaderResourceView* pm = g_paintSrv && g_paintFrame == g_frame + 1 ? g_paintSrv : 0; ctx->PSSetShaderResources(93, 1, &pm); }
     if (g_snCover.rtv) { float z[4] = {}; ctx->ClearRenderTargetView(g_snCover.rtv, z); }   // (none left from the last frame)
     ID3D11RenderTargetView* out[3] = { g_snAlbRtv, g_snCover.rtv, g_snNrmRtv };
-    ctx->OMSetRenderTargets(3, out, 0);
+    OmSet(ctx, 3, out, 0);
     bool leafOk = g_snLeaf.srv && g_snLeafFrame == g_frame + 1;
     bool grassOk = g_grassMask.srv && g_grassMaskFrame == g_frame + 1;
     ID3D11ShaderResourceView* in[5] = { g_snAlbCopySrv, g_air.depth, g_air.spec, leafOk ? g_snLeaf.srv : 0, grassOk ? g_grassMask.srv : 0 };
     ctx->PSSetShaderResources(122, 5, in);
     ID3D11ShaderResourceView* maps[2] = { g_snSwCur >= 0 ? g_snSw[g_snSwCur].srv : 0, g_snCanCur >= 0 ? g_snCan[g_snCanCur].srv : 0 };
     ctx->PSSetShaderResources(118, 2, maps);
+    ID3D11ShaderResourceView* savedMsh = 0, *savedMshF = 0; ctx->PSGetShaderResources(49, 1, &savedMsh); ctx->PSGetShaderResources(50, 1, &savedMshF);   // 2.2.0-dev.376: the snow map (t49)
+    { ID3D11ShaderResourceView* ms[2] = { SnowMeshMapSrv(0), SnowMeshMapSrv(1) }; ctx->PSSetShaderResources(49, 2, ms); }   // (dev.377: + t50 the far one)
     // dev.22: the river as the last frame saw it (water.inc: its target cleared at this frame's first river draw, later)
     bool wOk = g_waterSrv && (g_waterFrame == g_frame || g_waterFrame == g_frame + 1);
     ID3D11ShaderResourceView* wv = wOk ? g_waterSrv : 0;
@@ -785,6 +797,9 @@ static void SeasonPass(ID3D11DeviceContext* ctx, const DrawCall& d, SunInfo* s)
     for (int k = 0; k < 2; ++k) if (savedCan[k]) savedCan[k]->Release();
     ctx->PSSetShaderResources(91, 1, &savedW);
     if (savedW) savedW->Release();
+    ctx->PSSetShaderResources(49, 1, &savedMsh); ctx->PSSetShaderResources(50, 1, &savedMshF);
+    if (savedMsh) savedMsh->Release();
+    if (savedMshF) savedMshF->Release();
     ctx->PSSetShaderResources(93, 1, &savedPm);
     if (savedPm) savedPm->Release();
     ctx->PSSetConstantBuffers(4, 1, &sCb);
@@ -792,7 +807,7 @@ static void SeasonPass(ID3D11DeviceContext* ctx, const DrawCall& d, SunInfo* s)
     oPSSetShader(ctx, sPs, 0, 0);
     ctx->OMSetDepthStencilState(sDs, sRef);
     ctx->OMSetBlendState(sBl, bf, bm);
-    ctx->OMSetRenderTargets(8, rtv, dsv);
+    OmSet(ctx, 8, rtv, dsv);
     ctx->PSSetShaderResources(0, 32, gameSrv);
     for (int k = 0; k < 32; ++k) if (gameSrv[k]) gameSrv[k]->Release();
     ID3D11ShaderResourceView* lc = SeasonCoverSrv();   // (for our sun pass; the reflections' bind it themselves: GrassSoftBind)
@@ -816,9 +831,11 @@ static void SeasonAirDraw(ID3D11DeviceContext* ctx, int cur, ID3D11ShaderResourc
 {
     if (!SeasonOn() || !g_vsLeaf || !g_psLeaf || !g_snCb || !g_snAirBlend || g_snCbFrame != g_frame + 1 || g_camFrame[cur] != g_frame + 1) return;
     bool win = SeasonWinter();
-    bool fall = win ? g_p[P_WIN_SNOW + 3].v > 0 : g_p[P_AUT_FALL].v > 0 && g_snCanCur >= 0,
-         kick = !win && g_p[P_AUT_KICK].v > 0 && g_p[P_AUT_LEAVES + 3].v > 0 && g_snRecN > 0 && g_snSwCur >= 0,
-         whirl = !win && g_p[P_AUT_WHIRL].v > 0 && g_p[P_AUT_LEAVES + 3].v > 0 && g_snCanCur >= 0;
+    bool spr = SeasonSpring();   // (2.2.0-dev.200: petals: the spring's amounts)
+    float fallen = spr ? g_p[530].v : g_p[P_AUT_LEAVES + 3].v, falling = spr ? g_p[531].v : g_p[P_AUT_FALL].v;
+    bool fall = win ? g_p[P_WIN_SNOW + 3].v * WxSnowK() > 0.001f : falling > 0 && g_snCanCur >= 0,
+         kick = !win && g_p[P_AUT_KICK].v > 0 && fallen > 0 && g_snRecN > 0 && g_snSwCur >= 0,
+         whirl = !win && g_p[P_AUT_WHIRL].v > 0 && fallen > 0 && g_snCanCur >= 0;
     if (!fall && !kick && !whirl) return;
     // save
     ID3D11Buffer* sVcb[2] = {}; ctx->VSGetConstantBuffers(4, 2, sVcb);
@@ -844,7 +861,7 @@ static void SeasonAirDraw(ID3D11DeviceContext* ctx, int cur, ID3D11ShaderResourc
         }
         ID3D11Buffer* cb = ss ? g_ssCb : 0;
         ctx->PSSetConstantBuffers(7, 1, &cb);
-        ctx->PSSetSamplers(15, 1, &g_ssCmp);
+        PsSmp(ctx, 15, 1, &g_ssCmp);
         ctx->PSSetShaderResources(57, 10, v);
     }
     D3D11_PRIMITIVE_TOPOLOGY sTop; ctx->IAGetPrimitiveTopology(&sTop);
@@ -859,10 +876,13 @@ static void SeasonAirDraw(ID3D11DeviceContext* ctx, int cur, ID3D11ShaderResourc
     ctx->VSSetSamplers(13, 1, &g_sText);
     ctx->PSSetShaderResources(79, 1, &g_camRec[cur].srv);
     ctx->PSSetShaderResources(17, 1, &depth);
+    // 2.2.0-dev.85: the lamps' light (t35) for the leaves at night (the glow, t41, still bound from the air pass)
+    ID3D11ShaderResourceView* s35 = 0; ctx->PSGetShaderResources(35, 1, &s35);
+    { ID3D11ShaderResourceView* l = g_lampLFrame == g_frame + 1 ? g_lampLT.srv : 0; ctx->PSSetShaderResources(35, 1, &l); }
     ID3D11ShaderResourceView* sky[2] = { g_panoSrv[g_panoLast], g_probeSrv };
     ctx->PSSetShaderResources(67, 2, sky);
     ID3D11SamplerState* smp[3] = { g_sPoint, g_sWrap, g_sText };
-    ctx->PSSetSamplers(11, 3, smp);
+    PsSmp(ctx, 11, 3, smp);
     ctx->IASetInputLayout(0);
     ctx->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLESTRIP);
     ctx->OMSetBlendState(g_snAirBlend, 0, 0xffffffff);
@@ -875,10 +895,11 @@ static void SeasonAirDraw(ID3D11DeviceContext* ctx, int cur, ID3D11ShaderResourc
     // back
     ctx->VSSetConstantBuffers(4, 2, sVcb); ctx->PSSetConstantBuffers(4, 1, &sPcb);
     ctx->VSSetShaderResources(79, 1, &sVsrv[0]); ctx->VSSetShaderResources(118, 2, &sVsrv[1]); ctx->VSSetSamplers(13, 1, &sVsm);
+    ctx->PSSetShaderResources(35, 1, &s35); if (s35) s35->Release();
     ctx->PSSetShaderResources(67, 2, sPsrv); ctx->PSSetShaderResources(79, 1, &sPsrv[2]); ctx->PSSetShaderResources(17, 1, &sPsrv[3]);
-    ctx->PSSetSamplers(11, 3, sPsm);
+    PsSmp(ctx, 11, 3, sPsm);
     ctx->PSSetConstantBuffers(7, 1, &sSsCb); if (sSsCb) sSsCb->Release();
-    ctx->PSSetSamplers(15, 1, &sSsSm); if (sSsSm) sSsSm->Release();
+    PsSmp(ctx, 15, 1, &sSsSm); if (sSsSm) sSsSm->Release();
     ctx->PSSetShaderResources(57, 10, sSs); for (int k = 0; k < 10; ++k) if (sSs[k]) sSs[k]->Release();
     ctx->OMSetBlendState(sBl, sBf, sBm);
     ctx->VSSetShader(sVs, 0, 0); ctx->IASetInputLayout(sIl); ctx->IASetPrimitiveTopology(sTop);

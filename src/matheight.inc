@@ -322,8 +322,8 @@ static bool BldEnsure()
     code->Release();
     D3D11_BUFFER_DESC bd = {};
     bd.ByteWidth = 16; bd.Usage = D3D11_USAGE_DEFAULT; bd.BindFlags = D3D11_BIND_CONSTANT_BUFFER;
-    g_dev->CreateBuffer(&bd, 0, &g_bldCbOn);
-    g_dev->CreateBuffer(&bd, 0, &g_bldCbOff);
+    NlBuf(__FILE__, __LINE__, &bd, 0, &g_bldCbOn);
+    NlBuf(__FILE__, __LINE__, &bd, 0, &g_bldCbOff);
     D3D11_SAMPLER_DESC sd = {};
     sd.Filter = D3D11_FILTER_MIN_MAG_MIP_LINEAR; sd.AddressU = sd.AddressV = sd.AddressW = D3D11_TEXTURE_ADDRESS_WRAP; sd.MaxLOD = D3D11_FLOAT32_MAX;
     g_dev->CreateSamplerState(&sd, &g_hgtSmp);
@@ -384,7 +384,7 @@ static void BldBeforeDraw(ID3D11DeviceContext* ctx)
         if (r) r->Release();
     }
     ctx->PSSetShaderResources(10, 1, &hv);
-    ctx->PSSetSamplers(10, 1, &g_hgtSmp);
+    PsSmp(ctx, 10, 1, &g_hgtSmp);
     ctx->PSSetConstantBuffers(10, 1, hv ? &g_bldCbOn : &g_bldCbOff);
 }
 

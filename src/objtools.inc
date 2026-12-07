@@ -123,6 +123,13 @@ static char g_obStatus[160] = "off";
 static DWORD g_obWatchEnd, g_obNextCheck;
 static volatile LONG g_obScanDone;
 static int g_obConnectLamp = -1;        // the lamp the pick is for
+// 2.2.0-dev.137: the hover readout. In connect mode (Shift+N) a quiet pick (no log, no constants, no scan) every half
+// second: the mesh under the cross (its index count, stride, start, base, how many of it drawn) and the template it
+// matches, shown on the object tools' line (the user: to see why a post gets no lamps: another mesh than the template's)
+static bool g_obHover, g_obPickQueued;
+static DWORD g_obHoverNext;
+static char g_obHoverText[200];
+static const char* TplNameFor(UINT count, UINT start, INT base, UINT stride, bool* exact);   // autolamps.inc
 
 static ID3D11RasterizerState* ScissorClone(ID3D11RasterizerState* rs)
 {
@@ -210,7 +217,7 @@ static bool ObGeometryDraw(ID3D11DeviceContext* ctx, UINT* w, UINT* h, int* nrt)
         ID3D11Texture2D* t = 0;
         if (res) { res->QueryInterface(__uuidof(ID3D11Texture2D), (void**)&t); res->Release(); }
         ok = false;
-        if (t) { D3D11_TEXTURE2D_DESC td; t->GetDesc(&td); *w = td.Width; *h = td.Height; ok = !(g_bbW && td.Width + 8 < g_bbW); t->Release(); }
+        if (t) { D3D11_TEXTURE2D_DESC td; t->GetDesc(&td); *w = td.Width; *h = td.Height; ok = !(g_bbW && td.Width + 8 < MainW()); t->Release(); }
     }
     for (int i = 0; i < 8; ++i) if (rv[i]) rv[i]->Release();
     if (dv) dv->Release();
@@ -253,7 +260,7 @@ static void ObAfterDraw(ID3D11DeviceContext* ctx, const DrawCall& d)
                 D3D11_BUFFER_DESC sd = {};
                 sd.ByteWidth = bd.ByteWidth; sd.Usage = D3D11_USAGE_STAGING; sd.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
                 m.st[k] = 0;
-                if (FAILED(g_dev->CreateBuffer(&sd, 0, &m.st[k]))) { m.st[k] = 0; continue; }
+                if (FAILED(NlBuf(__FILE__, __LINE__, &sd, 0, &m.st[k]))) { m.st[k] = 0; continue; }
                 m.size[k] = bd.ByteWidth;
             }
             ctx->CopyResource(m.st[k], m.r.vscb[k]);
@@ -272,7 +279,7 @@ static void ObAfterDraw(ID3D11DeviceContext* ctx, const DrawCall& d)
                 D3D11_BUFFER_DESC sd = {};
                 sd.ByteWidth = bytes; sd.Usage = D3D11_USAGE_STAGING; sd.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
                 m.inst = 0;
-                if (SUCCEEDED(g_dev->CreateBuffer(&sd, 0, &m.inst))) {
+                if (SUCCEEDED(NlBuf(__FILE__, __LINE__, &sd, 0, &m.inst))) {
                     D3D11_BOX box = { off, 0, 0, off + bytes, 1, 1 };
                     ctx->CopySubresourceRegion(m.inst, 0, 0, 0, 0, m.r.vb[1], 0, &box);
                     m.instBytes = bytes; m.instStride = stride;
@@ -474,6 +481,26 @@ static void ObPresent(ID3D11DeviceContext* ctx)
             r.samples = 0;
             if (r.q && WaitQuery(ctx, r.q, &r.samples) && r.samples) { win = i; ++seen; }
         }
+        if (g_obHover) {
+            g_obHover = false;
+            if (win >= 0) {
+                const DrawRec& W = g_obRecs[win];
+                int same = 0;
+                for (int i = 0; i < g_obRecCount; ++i)
+                    if (g_obRecs[i].dc.kind == W.dc.kind && g_obRecs[i].dc.a == W.dc.a && g_obRecs[i].vbStride[0] == W.vbStride[0]) ++same;
+                bool exact = false;
+                const char* tn = W.dc.kind == DK_INDEXED ? TplNameFor(W.dc.a, W.dc.b, W.dc.base, W.vbStride[0], &exact) : 0;
+                sprintf(g_obHoverText, "under the cross: %s %u idx, stride %u (start %u base %d), %d drawn - template: %s%s",
+                        W.dc.kind == DK_INDEXED ? "mesh" : "mesh (other draw kind)", W.dc.a, W.vbStride[0], W.dc.b, W.dc.base, same,
+                        tn ? tn : "none", tn && !exact ? " (another copy)" : "");
+            } else strcpy(g_obHoverText, "under the cross: nothing (sky?)");
+            for (int i = 0; i < g_obRecCount; ++i) RecRelease(g_obRecs[i]);
+            g_obRecCount = 0;
+            ObFreeClones();
+            g_obPhase = OB_IDLE;
+            if (g_obPickQueued) { g_obPickQueued = false; ObPickRequest(); }
+            return;
+        }
         OLog("pick: %d geometry draws before the lighting, %d cover the pixel under the cross (%.3f %.3f)", g_obRecCount, seen, g_obU, g_obV);
         for (int i = 0; i < g_obRecCount; ++i) if (g_obRecs[i].samples) RecLog(i == win ? "pick  WINNER" : "pick  covered", g_obRecs[i], i);
         if (win >= 0) {
@@ -584,7 +611,7 @@ static void ObPresent(ID3D11DeviceContext* ctx)
                 sprintf(g_lampMsg, "lamp %d tied to the object at %.1f %.1f %.1f", g_obConnectLamp + 1, best[0], best[1], best[2]);
                 OLog("lamp %d tied to the object at %.4f %.4f %.4f", g_obConnectLamp + 1, best[0], best[1], best[2]);
                 L.propAddr = 0; L.propState = PS_SEARCH; L.propNext = 0; L.propFade = 1;
-                PropRequest(L.obj);
+                PropRequest(L.obj, true);
                 sprintf(g_obStatus, "lamp %d tied; looking for the object in memory", g_obConnectLamp + 1);
                 g_obPhase = OB_IDLE;   // no research scan when tying a lamp
                 return;
@@ -628,7 +655,15 @@ static void ObPresent(ID3D11DeviceContext* ctx)
 // the click in connect mode: pick what is under the cross next frame
 static void ObPickRequest()
 {
-    if (g_obPhase != OB_IDLE || g_obScanBusy) { strcpy(g_obStatus, "busy - wait until the watch ends"); return; }
+    // 2.2.0-dev.136: a click during the research watch ends it (the user: its 3 minutes blocked the next post's pick)
+    if (g_obPhase == OB_WATCH && g_obScanBusy && g_obScanDone) {
+        g_obWatchEnd = GetTickCount();
+        strcpy(g_obStatus, "watch stopped - click again");
+        OLog("watch: stopped by a new click");
+        return;
+    }
+    if (g_obHover) { g_obPickQueued = true; return; }   // (2.2.0-dev.137: a hover pick under way: the click after it)
+    if (g_obPhase != OB_IDLE || g_obScanBusy) { strcpy(g_obStatus, "busy - wait until the memory scan ends"); return; }
     if (!ObEnsure()) return;
     g_obU = g_mouseU; g_obV = g_mouseV;
     memcpy(g_obPoint, g_aim, 16);
@@ -643,4 +678,18 @@ static void ObPickRequest()
         g_obConnectLamp = g_lampSel;
     } else g_obConnectLamp = -1;
     g_obConnect = false;   // one click per pick
+}
+
+// 2.2.0-dev.137: the hover pick (connect mode in the lamp editor), every half second while nothing else runs
+static void ObHoverTick()
+{
+    if (!g_obConnect || g_viewR != 24) { g_obHoverText[0] = 0; return; }
+    if (g_obPhase != OB_IDLE || g_obScanBusy || (LONG)(GetTickCount() - g_obHoverNext) < 0) return;
+    if (!ObEnsure()) return;
+    g_obHoverNext = GetTickCount() + 500;
+    g_obU = g_mouseU; g_obV = g_mouseV;
+    g_obRecCount = 0;
+    g_obHover = true;
+    g_obPhase = OB_QUERY;
+    g_obPhaseFrame = g_frame;
 }

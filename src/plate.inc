@@ -87,7 +87,7 @@ static void PlateDraw(ID3D11DeviceContext* ctx, int cur)
     if (!g_plCb) {
         D3D11_BUFFER_DESC d = {};
         d.ByteWidth = sizeof(data); d.Usage = D3D11_USAGE_DYNAMIC; d.BindFlags = D3D11_BIND_CONSTANT_BUFFER; d.CPUAccessFlags = D3D11_CPU_ACCESS_WRITE;
-        if (FAILED(g_dev->CreateBuffer(&d, 0, &g_plCb))) { g_plCb = 0; return; }
+        if (FAILED(NlBuf(__FILE__, __LINE__, &d, 0, &g_plCb))) { g_plCb = 0; return; }
     }
     if (!g_plBlend) {
         D3D11_BLEND_DESC bd = {};
