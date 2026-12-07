@@ -24,7 +24,7 @@
 // 2.0.0: the version, one place (the menu's title, the log, the bench / profile files). MAJOR.MINOR.PATCH, and
 // "-dev.N" for the test builds before it is published (_NFSLight/VERSIONING.md)
 #include <intrin.h>
-#define NL_VERSION "2.2.0-dev.514"
+#define NL_VERSION "2.2.0-dev.515"
 
 #pragma comment(lib, "d3d11.lib")
 #pragma comment(lib, "dxguid.lib")

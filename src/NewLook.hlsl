@@ -7456,6 +7456,21 @@ float3 ThermalPal(float t, int m)
 }
 float ThermalL(float3 c) { return dot(c, float3(0.299, 0.587, 0.114)); }
 
+Texture2D<float4> tCamNow : register(t79);   // this frame's view ray record (PS_Cam: A, B, C, the camera)
+// 2.2.0-dev.515 (the user's shot: a car's outline, a dark band and hatching on a wall: CarSeparation took the cars'
+// mask (t120) with no depth test, so a car behind the wall lifted / darkened the wall): a mask texel counts only where its
+// depth is this pixel's surface (as CarMaskAt: 1 % + 3 cm), from the scene's depth (t17) and this frame's view ray record
+// (t79), both bound for the grade draw; without them no separation at all
+float GradeCarVis(float2 uv, float m, float4 A, float4 B, float4 C, uint dw, uint dh)
+{
+    if (m == 0) return 0;
+    float4 t1 = A + B * uv.x + C * uv.y;
+    float z = tDepth.Load(int3(clamp(uv * float2(dw, dh), 0, float2(dw, dh) - 1), 0)).x;
+    float dz = z - t1.w, dm = abs(m) - t1.w;
+    if (abs(dz) < 1e-9 || abs(dm) < 1e-9) return 0;
+    float dS = length(t1.xyz / dz);
+    return abs(length(t1.xyz / dm) - dS) < dS * 0.01 + 0.03 ? 1 : 0;
+}
 float4 PS_Grade(VSOut i) : SV_Target
 {
     float2 uv = i.uv;
@@ -7510,15 +7525,17 @@ float4 PS_Grade(VSOut i) : SV_Target
     // background held back softly round a car (2 rings of 8 taps of the cars' mask, 1 % and 2.5 % of the height out)
     float carK = 0, whK = 0, nearK = 0;
     [branch] if (Gr7.w > 0) {
-        uint mw, mh; tCarMask.GetDimensions(mw, mh);
-        if (mw > 0) {
+        uint mw, mh, dw, dh, cw, ch; tCarMask.GetDimensions(mw, mh); tDepth.GetDimensions(dw, dh); tCamNow.GetDimensions(cw, ch);
+        if (mw > 0 && dw > 0 && cw >= 4) {   // (2.2.0-dev.515: only the cars seen here, by depth)
+            float4 cA = tCamNow.Load(int3(0, 0, 0)), cB = tCamNow.Load(int3(1, 0, 0)), cC = tCamNow.Load(int3(2, 0, 0));
             float2 ps = i.pos.xy * float2(mw, mh) * Gr3.zw;
             float cm = tCarMask.Load(int3(ps, 0));
-            carK = cm != 0 ? 1 : 0; whK = cm < 0 ? 1 : 0;
+            float vis = GradeCarVis((floor(ps) + 0.5) / float2(mw, mh), cm, cA, cB, cC, dw, dh);
+            carK = vis; whK = cm < 0 ? vis : 0;
             [unroll] for (int ri = 0; ri < 2; ++ri) [unroll] for (int k = 0; k < 8; ++k) {
                 float a = k * 0.785398 + ri * 0.392699;
                 float2 q = clamp(ps + float2(cos(a), sin(a)) * mh * (ri ? 0.025 : 0.01), 0, float2(mw, mh) - 1);
-                nearK += tCarMask.Load(int3(q, 0)) != 0 ? 1.0 / 16 : 0;
+                nearK += GradeCarVis((floor(q) + 0.5) / float2(mw, mh), tCarMask.Load(int3(q, 0)), cA, cB, cC, dw, dh) / 16;
             }
         }
     }
@@ -7814,7 +7831,6 @@ float4 PS_Overlay(VSOut i) : SV_Target
 // this (carrain.inc), blended over (dest x (1 - a) + c): at a glass pixel the drop there (PS_Sun's atlas lookup; the
 // glass's own normal from its triangle), shaded as a water cap on glass: the sky mirrored by its Fresnel (the ground
 // below the horizon), the sky's soft highlight, the sun's glint; what is behind it darker through it, its rim dark.
-Texture2D<float4> tCamNow : register(t79);   // this frame's view ray record (PS_Cam: A, B, C, the camera)
 Texture2D<float4> tRainBg : register(t80);   // the scene, last frame (mips): the light round a drop (2.2.0-dev.92: the glass's drops too)
 float4 RfClip(float3 world, out float dist);
 float4 PS_CarGlass(float4 pos : SV_Position) : SV_Target0

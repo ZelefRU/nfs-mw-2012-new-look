@@ -4,6 +4,18 @@ Game: Need for Speed: Most Wanted (2012), Steam 1262560, NFS13.exe 1.5.0.0 (x86,
 `um scan`: no anti-cheat, ASI loader present (HD Effects' dinput8.dll), route = proxy DLL / native hooks.
 Loader: Ultimate ASI Loader (dinput8.dll from NFSMW2012 HD Effects). Our plugin: `scripts\NFSLight.asi` + `.hlsl` + `.ini`.
 
+## 2.2.0-dev.515 (2026-12-07) - cars no longer show through walls (CarSeparation by depth); release rebuilt
+- The author's shot: a car's outline, a dark vertical band and hatching on a wall. dev.504's CarSeparation (732) read the
+  cars' mask (t120) in PS_Grade with no depth test (its own MODLOG note: "The mask has no occlusion test"): a car behind
+  the wall lifted its clarity / the wheels' darks there, and the 16 taps round it held the wall's tones back.
+- Now GradeCarVis: a mask texel counts only where its depth is this pixel's surface (1 % + 3 cm, as CarMaskAt), from the
+  scene's depth (t17 = g_air.depth) and this frame's view ray record (t79 = g_camRec[cur]), bound for the grade draw
+  (and restored); the 16 background taps too. Without depth / record that frame: no separation (was: the mask alone).
+  tCamNow's declaration moved above PS_Grade.
+- dev.505-510's paint parts (the soft box, the paint's SSR gloss / Fresnel, PaintDeckSides, the wet ground in the paint)
+  checked: all go through PaintAt / PaintHere / PaintNewHere, which test the depth already. Left as they were: the car
+  glints' burst (StarBright, t120 != 0) and a few old t120 reads in other passes.
+
 ## DroneCam 1.1.0 (2026-12-07) - packaged
 - The hub (for the author): release DroneCam as 1.1.0 (dev.8's code; only the log line's version changed). Defaults as
   1.0.0 (CrashMode / CrashCutscenes 0, probes 0, ResearchDump only with DC_RESEARCH) plus FreeCamStream 1 and

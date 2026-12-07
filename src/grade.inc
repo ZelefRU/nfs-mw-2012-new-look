@@ -417,10 +417,23 @@ static void GradePass(ID3D11DeviceContext* ctx)
         ctx->VSSetConstantBuffers(13, 1, &g_cbText);
         ctx->PSSetConstantBuffers(12, 1, &g_cbGrade);
         ID3D11ShaderResourceView* sCm0 = 0; ctx->PSGetShaderResources(120, 1, &sCm0);   // (2.2.0-dev.504: the cars mask for CarSeparation)
-        { ID3D11ShaderResourceView* nul0 = 0; ctx->PSSetShaderResources(120, 1, g_carMaskSrv && g_carMaskFrame == g_frame + 1 ? &g_carMaskSrv : &nul0); }
+        ID3D11ShaderResourceView* sGd = 0; ctx->PSGetShaderResources(17, 1, &sGd);      // (2.2.0-dev.515: + the scene's depth and
+        ID3D11ShaderResourceView* sGc = 0; ctx->PSGetShaderResources(79, 1, &sGc);      //  this frame's view ray: the mask by depth)
+        {
+            ID3D11ShaderResourceView* nul0 = 0;
+            int gcur = g_frame & 1;
+            bool gOk = g_carMaskSrv && g_carMaskFrame == g_frame + 1 && g_air.frame == g_frame && g_air.depth && g_camFrame[gcur] == g_frame + 1;
+            ctx->PSSetShaderResources(120, 1, gOk ? &g_carMaskSrv : &nul0);
+            ctx->PSSetShaderResources(17, 1, gOk ? &g_air.depth : &nul0);
+            ctx->PSSetShaderResources(79, 1, gOk ? &g_camRec[gcur].srv : &nul0);
+        }
         oDraw(ctx, 4, 0);
         ctx->PSSetShaderResources(120, 1, &sCm0);
+        ctx->PSSetShaderResources(17, 1, &sGd);
+        ctx->PSSetShaderResources(79, 1, &sGc);
         if (sCm0) sCm0->Release();
+        if (sGd) sGd->Release();
+        if (sGc) sGc->Release();
         // 2.2.0-dev.242: the star filter (StarEnsure): bright light, streaks along each line, added over the picture;
         // 2.2.0-dev.245: and the smeared lens (LensStreaks: long soft streaks from every light), into the same sum
         int nr = (int)(g_p[564].v + 0.5f), nl = (int)(g_p[572].v + 0.5f), nb = (int)(g_p[579].v + 0.5f);
