@@ -12,6 +12,8 @@ Loader: Ultimate ASI Loader (dinput8.dll from NFSMW2012 HD Effects). Our plugin:
   scene's depth (t17 = g_air.depth) and this frame's view ray record (t79 = g_camRec[cur]), bound for the grade draw
   (and restored); the 16 background taps too. Without depth / record that frame: no separation (was: the mask alone).
   tCamNow's declaration moved above PS_Grade.
+- Verified in game by the author (dev.515 loaded 22:06): the car no longer shows through the wall. (The first report
+  "still there" was on dev.514: the game restarted before the install.)
 - dev.505-510's paint parts (the soft box, the paint's SSR gloss / Fresnel, PaintDeckSides, the wet ground in the paint)
   checked: all go through PaintAt / PaintHere / PaintNewHere, which test the depth already. Left as they were: the car
   glints' burst (StarBright, t120 != 0) and a few old t120 reads in other passes.
