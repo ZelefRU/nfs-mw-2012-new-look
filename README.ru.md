@@ -129,6 +129,7 @@
 - `NewLook_weather.txt`: виды погоды (правятся в меню).
 - `NewLook_halos.txt`, `NewLook_beams.txt`: какие текстуры ореолов и лучей игры относятся к фонарям.
 - `NewLook_grass\`: пучки травы (карточки и атлас из сканов Poly Haven, CC0).
+- `NewLook_rain\`, `NewLook_thunder\`: записи дождя и грома (CC0).
 - `NewLookCC.exe`: собирает кэш шейдеров вне игры (по желанию).
 - Мод создаёт сам: `NewLook.log` (прикладывайте к сообщению об ошибке), `NewLook_bench_report.txt` (бенчмарк),
   `NewLook_cache\` (скомпилированные шейдеры), `NewLook_world.txt` (правки редактора мира), `NewLook_lampshadows\`
@@ -155,6 +156,7 @@
 ## Благодарности
 - Ultimate ASI Loader от ThirteenAG (MIT).
 - Сканы растений для травы: Poly Haven (CC0).
+- Записи дождя и грома: библиотеки звуков CC0.
 - Форматы файлов трасс: документация сообщества Burnout / NFS (burnout.wiki). Работа в Blender идёт через аддоны
   импорта и экспорта NFS Most Wanted 2012 от DGIorio.
 - Приёмы по опубликованным работам: облака Nubis (Guerrilla Games), AMD FidelityFX CAS (резкость), мягкие тени в духе

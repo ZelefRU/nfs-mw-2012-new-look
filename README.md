@@ -131,6 +131,7 @@ the real system D3D11 / DXGI, not ReShade's proxy.
 - `NewLook_weather.txt`: the weather kinds (edited in the menu).
 - `NewLook_halos.txt`, `NewLook_beams.txt`: which of the game's halo / beam textures are lamps.
 - `NewLook_grass\`: the grass clumps (cards and atlas from Poly Haven's CC0 scans).
+- `NewLook_rain\`, `NewLook_thunder\`: the rain and thunder recordings (CC0).
 - `NewLookCC.exe`: compiles the shader cache outside the game (optional).
 - Written by the mod: `NewLook.log` (send it with a bug report), `NewLook_bench_report.txt` (the benchmark),
   `NewLook_cache\` (compiled shaders), `NewLook_world.txt` (world editor edits), `NewLook_lampshadows\` (lamp
@@ -157,6 +158,7 @@ post effects. Details, every finding about the renderer and every mistake on the
 ## Credits
 - Ultimate ASI Loader by ThirteenAG (MIT).
 - Grass clump scans: Poly Haven (CC0).
+- Rain and thunder recordings: CC0 sound libraries.
 - Track-file formats: the Burnout / NFS community's documentation (burnout.wiki); the Blender workflow uses DGIorio's
   NFS Most Wanted 2012 import / export add-ons.
 - Techniques after published work: Guerrilla Games' Nubis clouds, AMD FidelityFX CAS (sharpening), PCSS-style soft
