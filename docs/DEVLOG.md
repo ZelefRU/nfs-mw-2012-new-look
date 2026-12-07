@@ -21,6 +21,9 @@ Loader: Ultimate ASI Loader (dinput8.dll from NFSMW2012 HD Effects). Our plugin:
   descriptions, README / README.ru, CHANGELOG. Installed with the game closed, NewLookCC run.
 - The rain and thunder recordings added to the zip (NewLook_rain 16 + NewLook_thunder 16 wav, CREDITS: all CC0, the
   author confirmed): 56 files, 42 MB; the "no sounds" note dropped from the texts, credits lines added.
+- Nexus quarantined the zip (the new NewLookCC.exe: executables are flagged). The author: ship it without the exe
+  (it only sped up his own loading): zip rebuilt, 55 files; the texts no longer mention NewLookCC (the first start
+  compiles in game, as 2.1.0). GitHub release asset and notes replaced.
 
 ## 2.2.0-dev.513 (2026-12-07) - the release build: key aliases out, PaintModel 0 by default; packaged
 - The hub (for the author): package the current build as a development release (2.2.0-dev.N, not 2.2.0).
