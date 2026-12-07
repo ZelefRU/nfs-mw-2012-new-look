@@ -88,8 +88,8 @@ reflections, wet streets, volumetric clouds, street-lamp lights and haze, all tu
 ## Install
 1. Copy the release's contents (`dinput8.dll` and the `scripts` folder) into the game folder, next to `NFS13.exe`.
    If a `dinput8.dll` is already there from another mod, it is most likely the same loader: copy only `scripts`.
-2. Start the game. The first start compiles the shaders in the background (a progress line shows; the game is not
-   held up). To have them ready before you play, run `scripts\NewLookCC.exe` once (about 4 minutes).
+2. Start the game. The first start compiles the shaders in the background (a progress line shows); the effects come
+   on as they are ready, after a few minutes. The next starts are quick.
 3. **P** shows / hides the menu, **Y** switches the mod on / off (to compare with the original).
 
 Updating from NFSLight (1.63 or older): copy the new files. At its first start NewLook renames your settings, lamp
@@ -132,7 +132,6 @@ the real system D3D11 / DXGI, not ReShade's proxy.
 - `NewLook_halos.txt`, `NewLook_beams.txt`: which of the game's halo / beam textures are lamps.
 - `NewLook_grass\`: the grass clumps (cards and atlas from Poly Haven's CC0 scans).
 - `NewLook_rain\`, `NewLook_thunder\`: the rain and thunder recordings (CC0).
-- `NewLookCC.exe`: compiles the shader cache outside the game (optional).
 - Written by the mod: `NewLook.log` (send it with a bug report), `NewLook_bench_report.txt` (the benchmark),
   `NewLook_cache\` (compiled shaders), `NewLook_world.txt` (world editor edits), `NewLook_lampshadows\` (lamp
   shadow maps), `NewLook_profiles\` (settings profiles).

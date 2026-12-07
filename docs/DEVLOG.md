@@ -4,6 +4,14 @@ Game: Need for Speed: Most Wanted (2012), Steam 1262560, NFS13.exe 1.5.0.0 (x86,
 `um scan`: no anti-cheat, ASI loader present (HD Effects' dinput8.dll), route = proxy DLL / native hooks.
 Loader: Ultimate ASI Loader (dinput8.dll from NFSMW2012 HD Effects). Our plugin: `scripts\NFSLight.asi` + `.hlsl` + `.ini`.
 
+## DroneCam 1.1.0 (2026-12-07) - packaged
+- The hub (for the author): release DroneCam as 1.1.0 (dev.8's code; only the log line's version changed). Defaults as
+  1.0.0 (CrashMode / CrashCutscenes 0, probes 0, ResearchDump only with DC_RESEARCH) plus FreeCamStream 1 and
+  FreeCamMouseEven 1. Installed when the game closed.
+- Zip _DroneCam/publish/release/DroneCam_1.1.0.zip (version.dll, READMEs, LICENSE). Texts: README / README.ru (photo
+  mode section, NewLook 2.2.0-dev.514+), CHANGELOG, publish/github/release_1.1.0.md, nexus/update_1.1.0.txt,
+  description_en/ru.bbcode, summary.txt. Pushed (7a668db), GitHub release v1.1.0 (the author said yes).
+
 ## 2.2.0-dev.514 (2026-12-07) - release amendments: weather and the clear coat on by default; packaged
 - The hub (for the author): WEATHER on (SecWeather 244 default 1) and shown as a full feature in the texts; the new
   clear coat of dev.505-510 on (PaintModel 605 default 1) over the car's own colour: PaintFinish 0 stays, nothing
