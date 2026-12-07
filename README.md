@@ -8,7 +8,7 @@ reflections, wet streets, volumetric clouds, street-lamp lights and haze, all tu
 
 [Русская версия](README.ru.md) · [Changelog](CHANGELOG.md) · [Known issues / TODO](TODO.md) · [Dev log](docs/DEVLOG.md)
 
-> Version **2.2.0-dev.513** (a development build of 2.2.0; formerly **NFSLight**). Work in progress: it runs and looks good on the
+> Version **2.2.0-dev.514** (a development build of 2.2.0; formerly **NFSLight**). Work in progress: it runs and looks good on the
 > author's PC; expect rough edges (see
 > [Known issues](#known-issues)).
 
@@ -47,7 +47,7 @@ reflections, wet streets, volumetric clouds, street-lamp lights and haze, all tu
 - Our own eye adaptation: the exposure follows the real light, so a storm stays darker than a clear day.
 - Parallax on roads, pavements and building walls (heights made from the normal maps), texture replacement.
 
-**Rain, weather, wind** (experimental)
+**Rain, weather, wind** (on by default)
 - Rain drops on the player's car, simulated on its shape: they land, merge, run down and blow back with speed.
 - Wind in the trees' leaves.
 - Grass on the city's lawns (MATERIALS, off by default: it costs). The lawns never get puddles, with the grass off too.
@@ -55,7 +55,7 @@ reflections, wet streets, volumetric clouds, street-lamp lights and haze, all tu
 - Weather (rain by hand or by itself, weather kinds, falling rain, splashes, ripples, rain on the lens): in the menu's
   WEATHER section, **off** in the release while it is being finished.
 
-**Seasons** (experimental)
+**Seasons**
 - Summer (the game as it is), autumn or winter (**Season** in the menu, summer by default).
 - Autumn: turned trees, dried lawns, fallen leaves heaped under the trees, leaves falling from the crowns, drifting
   with the wind, thrown up by the car, whirls.

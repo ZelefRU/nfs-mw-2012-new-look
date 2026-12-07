@@ -4,6 +4,31 @@ Game: Need for Speed: Most Wanted (2012), Steam 1262560, NFS13.exe 1.5.0.0 (x86,
 `um scan`: no anti-cheat, ASI loader present (HD Effects' dinput8.dll), route = proxy DLL / native hooks.
 Loader: Ultimate ASI Loader (dinput8.dll from NFSMW2012 HD Effects). Our plugin: `scripts\NFSLight.asi` + `.hlsl` + `.ini`.
 
+## 2.2.0-dev.514 (2026-12-07) - release amendments: weather and the clear coat on by default; packaged
+- The hub (for the author): WEATHER on (SecWeather 244 default 1) and shown as a full feature in the texts; the new
+  clear coat of dev.505-510 on (PaintModel 605 default 1) over the car's own colour: PaintFinish 0 stays, nothing
+  recolours the car. Seasons section on, Season 0 (summer).
+- Packaged: publish/release/NewLook_2.2.0-dev.514(.zip), same contents as dev.513 with the new asi and release ini
+  (SecWeather 1, PaintModel 1). Texts: github/release_2.2.0-dev.514.md, nexus/update_2.2.0-dev.514.txt, both
+  descriptions, README / README.ru, CHANGELOG. Installed with the game closed, NewLookCC run.
+
+## 2.2.0-dev.513 (2026-12-07) - the release build: key aliases out, PaintModel 0 by default; packaged
+- The hub (for the author): package the current build as a development release (2.2.0-dev.N, not 2.2.0).
+- The key aliases 2 = Y, 3 = Ctrl+J (dev.453) only with /DNL_DEV_KEYS (build.bat does not set it): this build and the
+  next ones have no aliases unless the define is added.
+- PaintModel (605, "Car paint: new model (your car)") default 0: it turned dev.505-510's coat on the player's car
+  whatever PaintFinish said (PaintNewHere needs only P46.z and PaintFinish < 6).
+- Packaged: publish/release/NewLook_2.2.0-dev.513(.zip), 22 files, 4.2 MB: asi, hlsl, the release ini (the author's
+  ini with every section back on as the code's defaults but WEATHER, Grass / PaintFinish / PaintModel / Season /
+  BakeScan 0, tests and debug at their defaults (ProfileOnly, ProfileScenes, LampGraph, ThunderTestClip, WeKeepFx),
+  TimeOfDay / NewLamp / SeenDev dropped), the lamp map files, puddles, weather kinds, halo / beam lists, NewLook_grass
+  (CC0), NewLookCC.exe (rebuilt). Not in it: the rain and thunder recordings (licences unchecked), the game's captured
+  halo / beam textures, the bake data, the lamp shadow pack (a separate add-on: publish/lampshadows).
+- Texts: publish/github/release_2.2.0-dev.513.md, publish/nexus/update_2.2.0-dev.513.txt, description_en/ru.bbcode
+  (2.1.0's kept as *_2.1.0.bbcode.bak), README / CHANGELOG / TODO / docs/DEVLOG / src / worldtools / tools in the repo
+  copy, committed locally (76413fa), NOT pushed. um publish check: PASS (22 files).
+- Not installed for the author (the game was running, and this build has no 2 / 3 aliases).
+
 ## 2.2.0-dev.512 (2026-12-07) - the lamp shadow tour (Shift+F3) and the pack for players (tools/lscpack.py)
 - The user: make a ready-made cache for players. Count (lscpack --report-only): 9345 lamps lit at night, all 6 faces
   for now's settings (flags 17 = small objects on + dev.494's +16, far 100 m) only 1053; 64k faces made before dev.494

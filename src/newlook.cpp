@@ -24,7 +24,7 @@
 // 2.0.0: the version, one place (the menu's title, the log, the bench / profile files). MAJOR.MINOR.PATCH, and
 // "-dev.N" for the test builds before it is published (_NFSLight/VERSIONING.md)
 #include <intrin.h>
-#define NL_VERSION "2.2.0-dev.513"
+#define NL_VERSION "2.2.0-dev.514"
 
 #pragma comment(lib, "d3d11.lib")
 #pragma comment(lib, "dxguid.lib")
@@ -346,7 +346,7 @@ static Param g_p[] = {
     { "MenuAdvanced", "Menu", 0.0f, 0.0f, 1.0f, 1.0f, 0 },
     { "SecSunMoon", "Section: sun & moon", 1.0f, 0.0f, 1.0f, 1.0f, 0 },
     { "SecSky", "Section: sky & clouds", 1.0f, 0.0f, 1.0f, 1.0f, 0 },
-    { "SecWeather", "Section: weather", 0.0f, 0.0f, 1.0f, 1.0f, 0 },
+    { "SecWeather", "Section: weather", 1.0f, 0.0f, 1.0f, 1.0f, 0 },
     { "SecShadows", "Section: shadows", 1.0f, 0.0f, 1.0f, 1.0f, 0 },
     { "SecAO", "Section: ambient occlusion & bounce light", 1.0f, 0.0f, 1.0f, 1.0f, 0 },
     { "SecAir", "Section: air", 1.0f, 0.0f, 1.0f, 1.0f, 0 },
@@ -747,7 +747,7 @@ static Param g_p[] = {
     { "CarDropsCourse", "Rain on the car: run side steps, x", 1.0f, 0.0f, 2.0f, 0.1f, 0 },   // 2.2.0-dev.286 (602): D11.y, carrain.inc ps_sim: a running drop's own course (its jogs aside)
     { "CarDropsCourseStep", "Rain on the car: side step length", 10.0f, 2.0f, 30.0f, 1.0f, 0 },   // 2.2.0-dev.286 (603): D11.z (mm), how often it chooses its course anew
     { "CarCubeGroundDeck", "Car paint: overcast ground mirror", 0.5f, 0.3f, 1.0f, 0.05f, 0 },   // 2.2.0-dev.290 (604): skyrefl.inc CcMake: the car cube's ground under the deck x this
-    { "PaintModel", "Car paint: new model (your car)", 0.0f, 0.0f, 1.0f, 1.0f, 0 },   // 2.2.0-dev.292 (605): P46.z, NewLook.hlsl PaintNewHere, water.inc (the game's reflection out)
+    { "PaintModel", "Car paint: new model (your car)", 1.0f, 0.0f, 1.0f, 1.0f, 0 },   // 2.2.0-dev.292 (605): P46.z, NewLook.hlsl PaintNewHere, water.inc (the game's reflection out)
     { "PaintPeel", "Car paint: orange peel", 0.5f, 0.0f, 2.0f, 0.1f, 0 },   // 2.2.0-dev.292 (606): P46.w, PeelN
     { "PaintDeckSides", "Car paint: overcast, sides darker", 0.7f, 0.0f, 1.0f, 0.05f, 0 },   // 2.2.0-dev.294 (607): P42.w, PS_Sun's paint block
     { "PaintPeelSize", "Car paint: orange peel size, mm", 3.0f, 0.5f, 10.0f, 0.5f, 0 },   // 2.2.0-dev.295 (608): P37.w, PeelN, PeelFade

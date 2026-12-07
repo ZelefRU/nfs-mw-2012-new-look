@@ -3,7 +3,7 @@
 Rule: features first, polish later. (check) = done, not yet seen in game.
 
 ## BEFORE THE RELEASE (the user, 2026-12-05): MUST
-- Remove the key aliases 2 = Y and 3 = Ctrl+J (newlook.cpp, 2.2.0-dev.453: "alias2", "alias3"): the user's own
+- (done 2.2.0-dev.513: only with /DNL_DEV_KEYS) Remove the key aliases 2 = Y and 3 = Ctrl+J (newlook.cpp, 2.2.0-dev.453: "alias2", "alias3"): the user's own
   convenience only, never in a release.
 
 ## Traffic lights from the engine (the user, 2026-12-06: "записать в todo")
