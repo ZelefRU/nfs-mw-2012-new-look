@@ -1040,6 +1040,7 @@ static const PpFx kPpFx[] = {
     { "test: lamps: shadow maps / rays apart (the dev.271 split)", 266, true, 24.0f, true },   // (2.2.0-dev.271: the B split's saving, negated; dev.273: the split itself, a test: it was a wash)
     { "lamps: cars at full size", 589, true },   // (2.2.0-dev.274: LampCarFull)
     { "lamps: tiles cut by spot cones", 594, true },   // (2.2.0-dev.274: LampTileCone)
+    { "lamps: tiles by the other way (compute / pixel)", 788, true, -1.0f, true },   // (2.2.0-dev.526: LampTilesCS; dev.527: alt -1 = the other value, so it runs with it on too)
     { "lamps: glow at a quarter (now half)", 595, true, 1.0f, true },   // (2.2.0-dev.274: LampGlowQuarter: + = it saves)
     { "lamps: strongest's shadow at half size", 596, true, 1.0f, true },   // (2.2.0-dev.274: LampBestHalf 1)
     { "lamps: the other resolution", P_LAMP_RES, true, -1.0f, true, true },

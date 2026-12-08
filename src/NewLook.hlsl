@@ -2708,6 +2708,138 @@ TileOut PS_Tiles(PSIn i)
     return o;
 }
 
+// 2.2.0-dev.526 (LampTilesCS 788; feature level 11 only, else PS_TileZ + PS_Tiles as before): both in one compute pass.
+// One group of 16 x 16 threads a 32 x 32 tile. Each thread takes 2 x 2 pixels into its 8 x 8 block's nearest / furthest
+// distance, depth bins and sky (groupshared atomics); the blocks go to t90's texture as PS_TileZ wrote them (the CPU's
+// hidden lamps read it). Then each thread tests one lamp (256 at most) with PS_Tiles' tests unchanged (PS_Tiles ran all
+// 256 one after another in one pixel), its bit ORed into the tile's 24 words: the same 6 tile textures (t31 / t32,
+// t81 .. t84) for the lamp passes, the glow and the editor. The view ray as the camera record has it (t28: A + B u + C v)
+RWTexture2D<uint4> uTileA : register(u0);
+RWTexture2D<uint4> uTileB : register(u1);
+RWTexture2D<uint4> uTileC : register(u2);
+RWTexture2D<uint4> uTileD : register(u3);
+RWTexture2D<uint4> uTileE : register(u4);
+RWTexture2D<uint4> uTileF : register(u5);
+RWTexture2D<float4> uTileZ : register(u6);
+groupshared uint gsBMin[16], gsBMax[16], gsBOcc[16], gsBSky[16];
+groupshared uint gsTW[24];   // the tile's words: 0 .. 7 the lamps' (A, B), 8 .. 15 the surfaces' (C, D), 16 .. 23 the glow's (E, F)
+[numthreads(16, 16, 1)]
+void CS_Tiles(uint3 gid : SV_GroupID, uint3 tid : SV_GroupThreadID, uint ti : SV_GroupIndex)
+{
+    float4 A = tCamPrev.Load(int3(0, 0, 0)), B = tCamPrev.Load(int3(1, 0, 0)), C = tCamPrev.Load(int3(2, 0, 0));
+    float2 tn = float2(LampN.yz);
+    bool cut = P23.w > 0.5;
+    uint dw, dh;
+    tDepth.GetDimensions(dw, dh);
+    if (ti < 16) { gsBMin[ti] = asuint(1e9); gsBMax[ti] = 0; gsBOcc[ti] = 0; gsBSky[ti] = 0; }
+    if (ti < 24) gsTW[ti] = 0;
+    GroupMemoryBarrierWithGroupSync();
+    uint bi = (tid.y >> 2) * 4 + (tid.x >> 2);   // the thread's 8 x 8 block in the tile
+    if (cut) {
+        float bmin = 1e9, bmax = 0;
+        uint bocc = 0, bsky = 0;
+        [unroll] for (int q = 0; q < 4; ++q) {
+            int2 p = int2(gid.xy) * 32 + int2(tid.xy) * 2 + int2(q & 1, q >> 1);
+            bool ok = p.x < (int)dw && p.y < (int)dh;
+            float2 uq = (float2(p) + 0.5) / (tn * 32);   // (as PS_TileZ's rays: its target is 4 x the tiles)
+            float4 tq = A + B * uq.x + C * uq.y;
+            float dq = tDepth.Load(int3(min(p, int2(dw, dh) - 1), 0)).x - tq.w;
+            bool surf = ok && abs(dq) >= 1e-9;
+            bsky = ok && !surf ? 1u : bsky;
+            float lq = length(tq.xyz / (surf ? dq : 1));
+            bmin = surf ? min(bmin, lq) : bmin;
+            bmax = surf ? max(bmax, lq) : bmax;
+            bocc |= surf ? 1u << LampBin(lq) : 0u;
+        }
+        InterlockedMin(gsBMin[bi], asuint(bmin));   // (positive floats: their bits order as the values)
+        InterlockedMax(gsBMax[bi], asuint(bmax));
+        InterlockedOr(gsBOcc[bi], bocc);
+        InterlockedOr(gsBSky[bi], bsky);
+    }
+    GroupMemoryBarrierWithGroupSync();
+    if (cut && (tid.x & 3) == 0 && (tid.y & 3) == 0)
+        uTileZ[gid.xy * 4 + (tid.xy >> 2)] = float4(asfloat(gsBMin[bi]), asfloat(gsBMax[bi]), (float)gsBSky[bi] + 2 * (float)(gsBOcc[bi] >> 16), (float)(gsBOcc[bi] & 0xFFFF));
+    float dmin = 1e9, dmax = 0;
+    bool skyIn = false;
+    uint occ = 0;
+    if (cut)
+        [unroll] for (int b = 0; b < 16; ++b) {
+            dmin = min(dmin, asfloat(gsBMin[b])); dmax = max(dmax, asfloat(gsBMax[b]));
+            skyIn = skyIn || gsBSky[b] != 0;
+            occ |= gsBOcc[b];
+        }
+    bool bins = PerfT() == 11;
+    // the tile's centre ray and its corner rays (PS_Tiles: i.t1 and ddx / ddy of it over the tiles, halved)
+    float2 uc = (float2(gid.xy) + 0.5) / tn;
+    float4 t1 = A + B * uc.x + C * uc.y;
+    float3 X = B.xyz / tn.x * 0.5, Y = C.xyz / tn.y * 0.5;
+    float dd = tDepth.Load(int3(min(int2(uc * float2(dw, dh)), int2(dw, dh) - 1), 0)).x - t1.w;
+    float sg = abs(dd) > 1e-9 ? sign(dd) : -1;
+    float3 c = sg * t1.xyz;
+    float3 r0 = sg * (t1.xyz - X - Y), r1 = sg * (t1.xyz + X - Y), r2 = sg * (t1.xyz + X + Y), r3 = sg * (t1.xyz - X + Y);
+    float3 p0 = normalize(cross(r0, r1)), p1 = normalize(cross(r1, r2)), p2 = normalize(cross(r2, r3)), p3 = normalize(cross(r3, r0));
+    p0 *= sign(dot(p0, c)); p1 *= sign(dot(p1, c)); p2 *= sign(dot(p2, c)); p3 *= sign(dot(p3, c));
+    float3 cam = tCamPrev.Load(int3(3, 0, 0)).xyz;
+    float R = P8.z;
+    float gEnd = skyIn || !cut ? 300 : min(dmax, 300);
+    int cnt = min(LampN.x, 256);
+    bool coneCut = cut && LampMisc4.w > 0.5 && dmax >= dmin;
+    float3 sC = 0;
+    float sR = 0;
+    if (coneCut) {
+        float3 n0 = normalize(r0), n1 = normalize(r1), n2 = normalize(r2), n3 = normalize(r3);
+        sC = normalize(c) * (0.5 * (dmin + dmax));
+        float rr = max(max(length(n0 * dmin - sC), length(n0 * dmax - sC)), max(length(n1 * dmin - sC), length(n1 * dmax - sC)));
+        rr = max(rr, max(max(length(n2 * dmin - sC), length(n2 * dmax - sC)), max(length(n3 * dmin - sC), length(n3 * dmax - sC))));
+        sR = rr * 1.01 + 0.05;
+    }
+    int k = (int)ti;
+    if (k < cnt) {   // (PS_Tiles' tests for lamp k, as they are)
+        float4 LPk = LampP(k), LXk = LampX(k), LCk = LampC(k);
+        float4 LDk = coneCut ? LampD(k) : 0, LAk = coneCut ? LampA(k) : 0;
+        float3 rel = LPk.xyz - cam;
+        float2 xk = LXk.yz;
+        float rk = xk.x;
+        float Rk = rk > 0 ? rk : R;
+        float mc = max(LCk.r, max(LCk.g, LCk.b)) * max(1, P8.w);
+        float Rs = LampMisc2.x > 0 ? min(Rk, sqrt(max(mc / LampMisc2.x - 0.25, 1e-4))) : Rk;
+        float dl = length(rel);
+        bool inCone = true;
+        float dlen = length(LDk.xyz);
+        float ca = dlen > 1e-6 ? LDk.w / dlen : 0;
+        if (coneCut && ca > 0.02 && ca < 0.9999 && frac(LCk.w) == 0) {
+            float sa = sqrt(1 - ca * ca);
+            float3 ax = LDk.xyz / dlen;
+            float hd = length(LAk.xy);
+            float hb = hd * ca / sa;
+            float3 tv = sC - (rel - ax * hb);
+            float v1 = dot(tv, ax);
+            float dc = ca * sqrt(max(dot(tv, tv) - v1 * v1, 0)) - v1 * sa;
+            inCone = !(dc > sR || v1 < -sR || v1 > sR + Rs + hb + hd);
+        }
+        uint w = (uint)k >> 5, bit = 1u << ((uint)k & 31);
+        if (dot(p0, rel) > -Rs && dot(p1, rel) > -Rs && dot(p2, rel) > -Rs && dot(p3, rel) > -Rs) {
+            InterlockedOr(gsTW[w], bit);
+            uint b0 = LampBin(dl - Rs), b1 = LampBin(dl + Rs);
+            uint span = (b1 >= 31 ? 0xFFFFFFFFu : (2u << b1) - 1) & ~((1u << b0) - 1);
+            if (!cut || (dl - Rs < dmax && dl + Rs > dmin && (!bins || (occ & span) != 0) && inCone)) InterlockedOr(gsTW[8 + w], bit);
+        }
+        float Rg = max(Rk, R);
+        if (xk.y <= 0.5 && dl - Rg < gEnd + Rg && dot(p0, rel) > -Rg && dot(p1, rel) > -Rg && dot(p2, rel) > -Rg && dot(p3, rel) > -Rg)
+            InterlockedOr(gsTW[16 + w], bit);
+    }
+    GroupMemoryBarrierWithGroupSync();
+    if (ti == 0) {
+        int2 o = int2(gid.xy);
+        uTileA[o] = uint4(gsTW[0], gsTW[1], gsTW[2], gsTW[3]);
+        uTileB[o] = uint4(gsTW[4], gsTW[5], gsTW[6], gsTW[7]);
+        uTileC[o] = uint4(gsTW[8], gsTW[9], gsTW[10], gsTW[11]);
+        uTileD[o] = uint4(gsTW[12], gsTW[13], gsTW[14], gsTW[15]);
+        uTileE[o] = uint4(gsTW[16], gsTW[17], gsTW[18], gsTW[19]);
+        uTileF[o] = uint4(gsTW[20], gsTW[21], gsTW[22], gsTW[23]);
+    }
+}
+
 // Output of the sun pass as result = dest * K + S: written directly (copy variant, dest read from the
 // copy of the frame) or by the blender (BLEND_OUT, dual-source: no copy of the frame at all).
 // ---- our sun shadows (sunshadow.inc): four square cascades around the camera, their texel grid fixed in the world:
@@ -7368,7 +7500,7 @@ cbuffer GradeCB : register(b12)
     float4 Gr7;   // dev.32: x = a hit's white flash (DroneCam); 2.2.0-dev.76: y = Thermal (the palette); 2.2.0-dev.391: z = NightPurkinje x the night
     float4 Gr8;   // 2.2.0-dev.234: the star filter: x strength, y ray length (screen heights), z rays, w turn (rad)
     float4 Gr9;   // x rainbow, y threshold, z on cars x (dev.238), w glow (dev.244)
-    float4 Gr10;  // 2.2.0-dev.506: x = OvercastDepth x the flat light's share; yzw free
+    float4 Gr10;  // 2.2.0-dev.506: x = OvercastDepth x the flat light's share; 2.2.0-dev.519: y = a near miss's edge flash (DroneCam); zw free
 };
 
 float3 ToLin(float3 c) { return pow(max(c, 0), 2.2); }
@@ -7651,6 +7783,8 @@ float4 PS_Grade(VSOut i) : SV_Target
     if (Gr6.w > 0) lin *= 1 - Gr6.w * 0.85 * smoothstep(0.04, 0.6, dot(v, v) * 2.2);
     // dev.32: a hit's flash: the picture washed towards white (most in the middle), quickly gone
     if (Gr7.x > 0) lin = lerp(lin, max(lin, 1.0) * 1.05, Gr7.x * 0.85 * (1 - 0.4 * saturate(dot(v, v) * 2.0)));
+    // 2.2.0-dev.519: a near miss (DroneCam): a flash at the frame's edges only, a touch cool, the middle left alone
+    if (Gr10.y > 0) lin = lerp(lin, max(lin, 1.0) * float3(1.0, 1.04, 1.1), Gr10.y * 0.8 * smoothstep(0.08, 0.7, dot(v, v) * 2.2));
     // 1.65: the 8-bit picture dithered: triangular noise of +-1 step (two uniform ones added) before it is rounded, so
     // smooth gradients (the sky, haze, a lamp's falloff after the curves) show no bands; below what the eye sees
     float tp = IgnStill(i.pos.xy) + IgnStill(i.pos.xy + float2(37.17, 11.83)) - 1;
@@ -9332,6 +9466,7 @@ cbuffer PhotoCB : register(b3)
     float4 Ph1;   // x focus distance (m), y f-number, z the biggest blur radius (px), w -
     float4 Ph2;   // xy texel (1 / w, 1 / h), z the player's car's matrix on the GPU (t77) this frame, w the car known (Ph3..5)
     float4 Ph3, Ph4, Ph5;   // the player's car (CPU, a few frames old): x axis, z axis, place
+    float4 Mb[44];          // 2.2.0-dev.529: the motion blur's (PS_Mb*, mblur.inc; the photo passes leave it out)
 };
 float PhDist(float2 uv, out float3 rel)
 {
@@ -9739,3 +9874,315 @@ MshO PS_MshMesh(MshV i)
     o.o4 = float4(2, i.pos.z, 0, 0);   // (the grass mask: x 2 = our snow; its depth)
     return o;
 }
+
+// ---------------------------------------------------------------- 2.2.0-dev.529: our motion blur (mblur.inc)
+// The game's MotionBlurPixel pass is its tone mapping with 2 taps of a camera streak (x5 by HD Effects' MotionBlurStrength:
+// the hatched, stepped streaks); its streak x the HDR scene's alpha. Ours goes into that scene right before it (linear HDR,
+// before the tone mapping: bright things draw bright streaks), alpha 0 (its own streak none), the alpha put back after
+// (PS_MbAlpha). McGuire et al. 2012, "A Reconstruction Filter for Plausible Motion Blur":
+// 1 PS_MbVel: each pixel's streak over the shutter (px): its world point from the depth and the camera records, where it
+//   was last frame (the player's car by its own motion, PlayerPrev; other cars by their velocity, Mb[8..]), the
+//   difference x the shutter; the photo mode: a camera following the car (the car's travel over the shutter, the car
+//   sharp). Also its distance and a mark for the player's wheels (the car mask's wheels, checked against the depth)
+// 2 PS_MbTile: the longest streak per K x K tile; 3 PS_MbNbr: the longest of the 3 x 3 tiles round it
+// 4 PS_MbWheelA / PS_MbWheelB: the player's four wheels found on screen (their pixels' extent in the car's frame: centre,
+//   radius), for the wheels' spin
+// 5 PS_MbGather: 8..32 taps along the neighbourhood's streak, jittered per pixel (no steps), each weighted by the
+//   paper's cases with a soft depth test (a nearer sharp car is not smeared over the world behind it; the world behind
+//   its outline is smeared); the player's wheels: taps round their axle by the turn over the shutter
+Texture2D<float4> tMbVel : register(t3);    // xy the streak (px), z distance (m), w 1 the player's wheel, 0.5 the player's car
+Texture2D<float4> tMbTile : register(t10);  // xy the tile's longest streak, z its length
+Texture2D<float4> tMbNbr : register(t11);
+Texture2D<float4> tMbWA : register(t13);    // per wheel tile: min z, max z, min y (the car's frame), pixels
+Texture2D<float4> tMbWB : register(t14);    // per wheel (4 x 1): centre z, centre y, radius, pixels
+Texture2D<float4> tMbWBPrev : register(t15);   // 2.2.0-dev.536: the last found (kept while the wheel is cut by the screen's edge)
+// Mb (PhotoCB after Ph5): [0] w, h, K (px), taps | [1] shutter / frame, mode (0 drive, 1 photo), wheels, other cars
+// [2] the player's travel over the shutter (m, for the wheels' turn), soft depth (share of the distance), -, -
+// [3] the photo's travel over the shutter (m) | [4] tiles x, y, wheel tiles x, y | [8 + 3k] other car k: centre, half
+// width | its forward axis, half length | its travel this frame (m), its height
+float MbDist(int2 p, out float3 w, out float sg)
+{
+    uint W, H; tDepth.GetDimensions(W, H);
+    float2 uv = (p + 0.5) / float2(W, H);
+    float4 t1 = tCamNow.Load(int3(0, 0, 0)) + tCamNow.Load(int3(1, 0, 0)) * uv.x + tCamNow.Load(int3(2, 0, 0)) * uv.y;
+    float z = tDepth.Load(int3(min(uint2(p), uint2(W - 1, H - 1)), 0)).x;
+    float dd = z - t1.w;
+    float3 rel;
+    float d;
+    // (the game's rays point back: rel = t1 / (depth - t1.w), that negative; the sky (no depth): its direction, far)
+    if (abs(dd) < 1e-9) { sg = t1.w > 0 ? -1 : 1; rel = normalize(t1.xyz * sg) * 5000; d = 1e6; }
+    else { sg = dd; rel = t1.xyz / dd; d = length(rel); }
+    w = tCamNow.Load(int3(3, 0, 0)).xyz + rel;
+    return d;
+}
+// where a world point was on the last frame's screen (uv, beyond the screen too); false: behind that camera
+bool MbPrevUv(float3 world, float sgn, out float2 uv)
+{
+    float4 A = tCamPrev.Load(int3(0, 0, 0)), B = tCamPrev.Load(int3(1, 0, 0)), C = tCamPrev.Load(int3(2, 0, 0));
+    float3 rel = world - tCamPrev.Load(int3(3, 0, 0)).xyz;
+    float3 c0 = B.xyz, c1 = C.xyz, c2 = -rel, b = -A.xyz;
+    float3 c12 = cross(c1, c2);
+    float det = dot(c0, c12);
+    uv = 0;
+    if (abs(det) < 1e-12) return false;
+    uv = float2(dot(b, c12), dot(c0, cross(b, c2))) / det;
+    return dot(c0, cross(c1, b)) / det * sgn > 0;
+}
+// an other car's box holding the point: its travel this frame
+bool MbOtherCar(float3 w, out float3 tr)
+{
+    tr = 0;
+    int n = (int)Mb[1].w;
+    [loop] for (int k = 0; k < n; ++k) {
+        float4 c0 = Mb[8 + k * 3], c1 = Mb[9 + k * 3], c2 = Mb[10 + k * 3];
+        float3 l = w - c0.xyz, az = c1.xyz, ax = normalize(cross(float3(0, 1, 0), az) + 1e-6);
+        if (abs(dot(l, ax)) < c0.w + 0.12 && abs(dot(l, az)) < c1.w + 0.12 && l.y > 0.12 && l.y < c2.w + 0.2) { tr = c2.xyz; return true; }
+    }
+    return false;
+}
+// the player's car's frame (t77 / Ph3..5) and a point in it: x across, y up, z along
+bool MbLocal(float3 w, out float3 lp)
+{
+    float3 P, ax, az;
+    lp = 0;
+    if (!PhCar(P, ax, az)) return false;
+    float3 up = normalize(cross(az, ax));
+    if (up.y < 0) up = -up;
+    float3 l = w - P;
+    lp = float3(dot(l, ax), dot(l, up), dot(l, az));
+    return true;
+}
+float4 PS_MbVel(float4 pos : SV_Position) : SV_Target
+{
+    int2 p = int2(pos.xy);
+    float3 w; float dd;
+    float d = MbDist(p, w, dd);
+    float2 uv = (p + 0.5) * Ph2.xy;
+    float3 cam = tCamNow.Load(int3(3, 0, 0)).xyz;
+    float3 rel = w - cam;
+    bool sky = d > 1e5;
+    bool car = !sky && PhOnCar(uv, rel);
+    // 2.2.0-dev.536: PhOnCar drops low surfaces facing up (the road): a front lip's top too; a car draw at this very depth
+    // (the car mask) inside the car's box is the car
+    float mk = abs(tCarMask.Load(int3(p, 0)));
+    if (!car && !sky && mk > 0) {
+        float4 t1m = tCamNow.Load(int3(0, 0, 0)) + tCamNow.Load(int3(1, 0, 0)) * uv.x + tCamNow.Load(int3(2, 0, 0)) * uv.y;
+        float dmk = mk - t1m.w;
+        float lmk = abs(dmk) < 1e-9 ? 1e6 : length(t1m.xyz / dmk);
+        float3 lb;
+        if (abs(lmk - d) < 0.05 + 0.02 * d && MbLocal(w, lb) && abs(lb.x) < 1.15 && abs(lb.z) < 2.7 && lb.y > -0.1 && lb.y < 1.8) car = true;
+    }
+    // the player's wheels: the car mask's wheel draws (negative) at this very depth (not one behind a wall)
+    float mark = car ? 0.5 : 0;
+    float m = tCarMask.Load(int3(p, 0));
+    if (car && m < 0) {
+        float4 t1 = tCamNow.Load(int3(0, 0, 0)) + tCamNow.Load(int3(1, 0, 0)) * uv.x + tCamNow.Load(int3(2, 0, 0)) * uv.y;
+        float dm = -m - t1.w;
+        float lm = abs(dm) < 1e-9 ? 1e6 : length(t1.xyz / dm);
+        if (abs(lm - d) < 0.05 + 0.02 * d) mark = 1;
+    }
+    float2 v = 0;
+    if (Mb[1].y > 0.5) {   // the photo mode: the camera rides along with the car (its travel over the shutter)
+        if (!car && !sky) {
+            bool okA, okB;
+            float2 a = PhUv(w - Mb[3].xyz * 0.5, okA), b = PhUv(w + Mb[3].xyz * 0.5, okB);
+            if (okA && okB) v = (b - a) / Ph2.xy;
+        }
+    } else {
+        float3 wp = w;
+        float3 tr;
+        if (sky) wp = tCamPrev.Load(int3(3, 0, 0)).xyz + (w - cam);   // (the sky: the camera's turn only)
+        else if (car && RN4.w > 0.5 && RP[0].w > 0.5) wp = PlayerPrev(w);
+        else if (Mb[1].w > 0 && MbOtherCar(w, tr)) wp = w - tr;
+        float2 pu;
+        if (MbPrevUv(wp, dd, pu)) v = (uv - pu) / Ph2.xy * Mb[1].x;
+    }
+    float L = length(v), Lmax = 2 * Mb[0].z;
+    if (!(L < 1e5)) v = 0;
+    else if (L > Lmax) v *= Lmax / L;
+    return float4(v, min(d, 6e4), mark);
+}
+float4 PS_MbTile(float4 pos : SV_Position) : SV_Target
+{
+    int K = (int)Mb[0].z;
+    int2 o = int2(pos.xy) * K;
+    int st = max(1, K / 20);
+    float2 best = 0; float bl = 0;
+    int2 lim = int2(Mb[0].xy) - 1;
+    [loop] for (int y = 0; y < K; y += st)
+        [loop] for (int x = 0; x < K; x += st) {
+            float2 v = tMbVel.Load(int3(min(o + int2(x, y), lim), 0)).xy;
+            float l = dot(v, v);
+            if (l > bl) { bl = l; best = v; }
+        }
+    return float4(best, sqrt(bl), 0);
+}
+float4 PS_MbNbr(float4 pos : SV_Position) : SV_Target
+{
+    int2 t = int2(pos.xy), lim = int2(Mb[4].xy) - 1;
+    float4 best = 0;
+    [unroll] for (int y = -1; y <= 1; ++y)
+        [unroll] for (int x = -1; x <= 1; ++x) {
+            float4 c = tMbTile.Load(int3(clamp(t + int2(x, y), 0, lim), 0));
+            if (c.z > best.z) best = c;
+        }
+    return best;
+}
+// a wheel's index (0 front left .. 3 rear right) from its point in the car's frame
+int MbWheelOf(float3 lp) { return (lp.z > 0 ? 0 : 2) + (lp.x > 0 ? 1 : 0); }
+float4 PS_MbWheelA(float4 pos : SV_Position) : SV_Target
+{
+    int2 q = int2(pos.xy);
+    int TW = (int)Mb[4].z, TH = (int)Mb[4].w;
+    int wi = q.x / TW;
+    int2 tile = int2(q.x - wi * TW, q.y);
+    int2 sz = int2(ceil(Mb[0].x / TW), ceil(Mb[0].y / TH));
+    int2 o = tile * sz, lim = int2(Mb[0].xy) - 1;
+    float4 r = float4(1e4, -1e4, 1e4, 0);
+    [loop] for (int y = 0; y < sz.y; y += 2)
+        [loop] for (int x = 0; x < sz.x; x += 2) {
+            int2 p = min(o + int2(x, y), lim);
+            if (tMbVel.Load(int3(p, 0)).w < 0.75) continue;
+            float3 w, lp; float dd;
+            MbDist(p, w, dd);
+            if (!MbLocal(w, lp) || MbWheelOf(lp) != wi) continue;
+            r.x = min(r.x, lp.z); r.y = max(r.y, lp.z); r.z = min(r.z, lp.y); r.w += 4;
+            if (any(p < 4) || any(p > lim - 4)) r.w += 1e6;   // (2.2.0-dev.536: cut by the screen's edge)
+        }
+    return r;
+}
+float4 PS_MbWheelB(float4 pos : SV_Position) : SV_Target
+{
+    int wi = (int)pos.x;
+    int TW = (int)Mb[4].z, TH = (int)Mb[4].w;
+    float4 r = float4(1e4, -1e4, 1e4, 0);
+    [loop] for (int y = 0; y < TH; ++y)
+        [loop] for (int x = 0; x < TW; ++x) {
+            float4 c = tMbWA.Load(int3(wi * TW + x, y, 0));
+            if (c.w <= 0) continue;
+            r.x = min(r.x, c.x); r.y = max(r.y, c.y); r.z = min(r.z, c.z); r.w += c.w;
+        }
+    float R = (r.y - r.x) * 0.5;
+    // 2.2.0-dev.536: one cut by the screen's edge (or not found) keeps the last whole one (the camera close: dev.535's
+    // discs slid off the wheels)
+    bool cut = r.w >= 1e6;
+    float n = fmod(r.w, 1e6);
+    float4 pv = tMbWBPrev.Load(int3(wi, 0, 0));
+    bool ok = n >= 60 && R >= 0.18 && R <= 0.6;
+    if ((!ok || cut) && pv.w > 0) return pv;
+    if (!ok) return 0;
+    return float4((r.x + r.y) * 0.5, r.z + R, R, n);
+}
+float MbCone(float dist, float r) { return saturate(1 - dist / max(r, 1e-3)); }
+float MbCyl(float dist, float r) { return 1 - smoothstep(0.95 * r, 1.05 * r + 0.5, dist); }
+float MbFront(float za, float zb) { return saturate(1 - (za - zb) / max(Mb[2].y * min(za, zb), 0.08)); }   // 1: a is nearer (or level)
+float4 PS_MbGather(float4 pos : SV_Position) : SV_Target
+{
+    int2 p = int2(pos.xy);
+    float2 uv = (p + 0.5) * Ph2.xy;
+    float4 c0 = tText.Load(int3(p, 0));
+    float4 X = tMbVel.Load(int3(p, 0));
+    bool ldr = Mb[2].w > 0.5;   // (2.2.0-dev.533: the photo mode's finished picture: linear for the mix)
+    if (ldr) c0.rgb = ToLin(c0.rgb);
+    float jit = frac(IgnStill(pos.xy) + Mb[3].w * 0.6180340) - 0.5;   // (2.2.0-dev.538: another pattern each frame of a still photo, averaged: no grain)
+    int S = (int)Mb[0].w;
+    // the player's wheels: their spin (taps round the axle over the shutter's turn). 2.2.0-dev.535: any pixel inside a found
+    // wheel's disc (the rim's spokes too: the car mask marks only the tyre and what is behind; dev.534 left the rims sharp),
+    // on the car's outer side, near the camera
+    bool whl = false;
+    float3 wlp = 0; float4 Wh = 0; float2 wo = 0;
+    [branch] if (Mb[1].z > 0.5 && X.z < 60 && (X.w > 0.25 || length(X.xy) < 1e5)) {
+        float3 w; float dd;
+        MbDist(p, w, dd);
+        if (MbLocal(w, wlp) && abs(wlp.x) > 0.45 && abs(wlp.x) < 1.15) {   // (2.2.0-dev.536: not beyond the tyre: the road)
+            Wh = tMbWB.Load(int3(MbWheelOf(wlp), 0, 0));
+            wo = float2(wlp.z - Wh.x, wlp.y - Wh.y);
+            whl = Wh.w > 0 && length(wo) < Wh.z * 1.03 && (X.w > 0.25 || (length(wo) < Wh.z * 0.85 && wo.y > -Wh.z * 0.97));   // (dev.539: the tyre's own bottom spins too: dev.536 left its last pixel row sharp)
+        }
+    }
+    if (whl && Mb[2].z < 0.5) {
+        float3 lp = wlp;
+        float2 o = wo;
+        float3 P, ax, az;
+        if (PhCar(P, ax, az)) {
+            float th = min(Mb[2].x / max(Wh.z, 0.1), 6.2832);   // (a full turn at most: an even disc)
+            float3 camP = tCamNow.Load(int3(3, 0, 0)).xyz;
+            if (th > 0.03) {
+                float3 up = normalize(cross(az, ax));
+                if (up.y < 0) up = -up;
+                // 2.2.0-dev.536: mixed as shown (not linear: a glint on the tyre no longer lights the whole turn), each
+                // tap's brightness held near the pixel's own
+                float3 cd = ldr ? ToDisp(c0.rgb) : c0.rgb;
+                float lc = Lum(cd);
+                float3 acc = cd; float ws = 1;
+                [loop] for (int k = 0; k < S; ++k) {
+                    float a = th * ((k + 0.5 + jit) / S - 0.5);
+                    float cs = cos(a), sn = sin(a);
+                    float2 r2 = float2(o.x * cs - o.y * sn, o.x * sn + o.y * cs);
+                    float3 q = P + ax * lp.x + up * (Wh.y + r2.y) + az * (Wh.x + r2.x);
+                    bool ok;
+                    float2 su = PhUv(q, ok);
+                    if (!ok || any(su != saturate(su))) continue;
+                    int2 sp = int2(su / Ph2.xy);
+                    float zq = tMbVel.Load(int3(sp, 0)).z, lq = length(q - camP);
+                    // (the wheel's own pixels: not something nearer (the arch), not far behind (the road); behind the
+                    // spokes (the brake, the gaps) counts: dev.535 took the spokes only: their ghost)
+                    if (zq < lq - 0.06 - 0.02 * lq || zq > lq + 0.45) continue;
+                    float3 cw = tText.Load(int3(sp, 0)).rgb;
+                    float lw = Lum(cw);
+                    cw *= min(1, (lc * 1.6 + 0.04) / max(lw, 1e-4));
+                    acc += cw; ws += 1;
+                }
+                float3 rs = acc / ws;
+                return float4(ldr ? rs : rs, ldr ? c0.a : 0);
+            }
+        }
+    }
+    // 2.2.0-dev.535: the neighbourhood's tile read at a jittered point (half a tile; no tile edges: dev.534's squares)
+    float2 jt = float2(jit, frac(IgnStill(pos.yx + 37.0) + Mb[3].w * 0.7548777) - 0.5) * Mb[0].z;
+    float4 N = tMbNbr.Load(int3(clamp(int2(pos.xy + jt), 0, int2(Mb[0].xy) - 1) / (int)Mb[0].z, 0));
+    [branch] if (Mb[2].z > 0.5) {   // (2.2.0-dev.534: debug views 1-6)
+        int dv = (int)(Mb[2].z + 0.5);
+        float Lm = 2 * Mb[0].z;
+        float3 o = 0;
+        if (dv == 1) o = float3(abs(X.xy) / Lm, X.w > 0.75 ? 1 : 0);                  // the streak: red across, green up / down, blue wheels
+        else if (dv == 2) o = float3(abs(N.xy) / Lm, any(frac(pos.xy / Mb[0].z) < 0.03) ? 0.5 : 0);   // the tiles' longest (grid)
+        else if (dv == 3) o = frac(X.z / 20).xxx * float3(1, 0.8, 0.6);              // distance, bands of 20 m
+        else if (dv == 4) o = whl ? float3(0, 0.4, 1) : X.w > 0.25 ? float3(1, 0.2, 0.1) : c0.rgb * 0.3;   // car red, wheels blue
+        else if (dv == 5) o = c0.rgb;                                                  // the source copy as read
+        else o = length(X.xy) > 0.5 ? float3(0, 1, 0) : float3(1, 0, 0);              // green moving, red still
+        return float4(dv == 5 && ldr ? ToDisp(o) : o, ldr ? c0.a : 0);
+    }   // (2.2.0-dev.531: the streaks shown)
+    // 2.2.0-dev.539: the car over the blur: its pixels as they are (dev.536: the road just under the bumper, level with it in
+    // depth, still smeared over it)
+    if (X.w > 0.25 && Mb[1].y > 0.5) return float4(ldr ? ToDisp(c0.rgb) : c0.rgb, ldr ? c0.a : 0);
+    float rN = N.z * 0.5;
+    if (rN < 0.5) return float4(ldr ? ToDisp(c0.rgb) : c0.rgb, ldr ? c0.a : 0);
+    float rX = max(length(X.xy) * 0.5, 0.5);
+    float2 dir = N.xy / max(N.z, 1e-4);
+    // 2.2.0-dev.535 (Guertin et al. 2014): every other tap along the pixel's own streak (smooth across the tiles)
+    float2 dirC = length(X.xy) > 1 ? X.xy / length(X.xy) : dir;
+    float wX = 1 / rX;
+    float3 acc = c0.rgb * wX; float ws = wX;
+    [loop] for (int k = 0; k < S; ++k) {
+        float t = lerp(-1, 1, (k + 0.5 + jit) / S);
+        float2 off = ((k & 1) ? dirC : dir) * (t * rN);
+        float dist = abs(t * rN);
+        if (dist < 0.5) continue;
+        float2 sp = pos.xy + off;
+        if (any(sp < 0) || any(sp >= Mb[0].xy)) continue;
+        float4 Y = tMbVel.Load(int3(sp, 0));
+        if (Y.w > 0.25 && Mb[1].y > 0.5) continue;   // (2.2.0-dev.539: the sharp car's colour not streaked onto the world round it)
+        float rY = max(length(Y.xy) * 0.5, 0.5);
+        float f = MbFront(Y.z, X.z), b = MbFront(X.z, Y.z);
+        float a = f * MbCone(dist, rY) + b * MbCone(dist, rX) + MbCyl(dist, rY) * MbCyl(dist, rX) * 2;
+        float3 cs = tText.SampleLevel(sText, sp * Ph2.xy, 0).rgb;
+        acc += (ldr ? ToLin(cs) : cs) * a; ws += a;
+    }
+    return float4(ldr ? ToDisp(acc / ws) : acc / ws, ldr ? c0.a : 0);
+}
+// the source's alpha put back (the game's pass and the scene), after the game's pass drew with ours (alpha 0: its own
+// streak, x that alpha, none)
+// 2.2.0-dev.538: also the photo's averaged blur (t3) put on the picture, its alpha kept (t0); the driving path (dev.529-532,
+// no longer called) wrote only the alpha (its blend)
+float4 PS_MbAlpha(float4 pos : SV_Position) : SV_Target { return float4(tMbVel.Load(int3(pos.xy, 0)).rgb, tText.Load(int3(pos.xy, 0)).a); }

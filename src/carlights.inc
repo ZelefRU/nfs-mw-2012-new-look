@@ -255,15 +255,38 @@ static int g_carAim = -1;      // the car aimed at while editing (its lights bli
 static double NowS() { LARGE_INTEGER c; QueryPerformanceCounter(&c); return g_qpf.QuadPart ? (double)c.QuadPart / g_qpf.QuadPart : 0; }
 static Car g_car[kCars];
 
+// 2.2.0-dev.523: DroneCam's near miss asks for the cars about (which side the passed one is): they are followed while
+// it keeps asking (each ~1 s at speed). out: per car 6 floats (place now: the last seen + its velocity x the age,
+// velocity); returns the count
+static volatile DWORD g_dcCarsAsk;
+extern "C" __declspec(dllexport) int __cdecl NewLook_GetCars(float* out, int max)
+{
+    g_dcCarsAsk = GetTickCount();
+    double now = NowS();
+    int n = 0;
+    __try {
+        for (int t = 0; t < g_carN && n < max; ++t) {
+            const Car& C = g_car[t];
+            double age = now - C.t;
+            if (age > 0.6 || age < -0.1) continue;
+            float a = (float)age;
+            float* o = out + n * 6;
+            for (int j = 0; j < 3; ++j) { o[j] = C.p[j] + C.v[j] * a; o[3 + j] = C.v[j]; }
+            ++n;
+        }
+    } __except (EXCEPTION_EXECUTE_HANDLER) {}
+    return n;
+}
 static void CarAfterDraw(ID3D11DeviceContext* ctx, const DrawCall& dc)
 {
-    if (g_p[P_TRAFFIC].v <= 0 && !TvOn() && !g_sprayCars) return;   // (dev.58l: or the traffic's paths; 2.2.0-dev.202: or the spray)
+    bool dcAsk = GetTickCount() - g_dcCarsAsk < 3000;   // (2.2.0-dev.523: DroneCam's near miss)
+    if (g_p[P_TRAFFIC].v <= 0 && !TvOn() && !g_sprayCars && !dcAsk) return;   // (dev.58l: or the traffic's paths; 2.2.0-dev.202: or the spray)
     // 1.98j: the two copies a car draw (~580 draws a frame with traffic) cost ~1 ms of GPU (the frame map: the main
     // G-buffer +1.0 ms with traffic, +0.13 with the mod off): none in full day (the lamps are off then, the cars' too)
     // 1.98c: by day the CPU's capture kept (the cars' places: the shader's OnCar, without them the sky light under a
     // full deck was taken off the cars' paint too: colours inverted), the GPU list (the lamps) not
     bool dayOnly = g_ssFullDay && g_p[P_LAMP_DAY].v <= 0 && g_viewR != 24 && !g_weOn;
-    if (dayOnly && ((g_frame & 1) || (g_p[271].v < 0.5f && g_viewR != 39 && !TvOn() && !g_sprayCars))) return;   // (2.2.0-dev.202: + the spray)   // (dev.58l: or the traffic's paths)   // (by day only for CarCare / view 39)
+    if (dayOnly && ((g_frame & 1) || (g_p[271].v < 0.5f && g_viewR != 39 && !TvOn() && !g_sprayCars && !dcAsk))) return;   // (2.2.0-dev.202: + the spray)   // (dev.58l: or the traffic's paths)   // (by day only for CarCare / view 39)
     VsInfo* e = DrawVs(ctx);   // (1.65: asked once a draw)
     if (!e || !(e->carBits & 2) || (e->carBits & 5) || e->wSlot < 0 || !MainTarget(ctx)) return;
     if (!g_carMatBuf) {

@@ -4,6 +4,325 @@ Game: Need for Speed: Most Wanted (2012), Steam 1262560, NFS13.exe 1.5.0.0 (x86,
 `um scan`: no anti-cheat, ASI loader present (HD Effects' dinput8.dll), route = proxy DLL / native hooks.
 Loader: Ultimate ASI Loader (dinput8.dll from NFSMW2012 HD Effects). Our plugin: `scripts\NFSLight.asi` + `.hlsl` + `.ini`.
 
+## 2.2.0-dev.541 (2026-12-08) - stopped time at 0: 0.0001 while the camera moves, 0 when idle (DroneCam 1.1.1-dev.12)
+- The author: at exactly 0 the camera jerks when moved; at 0.0001 the photo average is a little worse; wanted 0.0001 while
+  moving, 0 after 0.7 s untouched, back at once on a move.
+- DroneCam 1.1.1-dev.12 (dronecam.cpp; backup src/dronecam.cpp.v1.1.1-dev.11.bak2): with FreeCamFreeze 0, Photo_Watch
+  (now every 20 ms; its old checks every 100 ms) watches the input (any key, the cursor, a pad) with the game in front:
+  0.0001 written at once on input, 0 after 0.7 s without (not while the camera has stopped: a menu); Photo_Time writes
+  the same; at its idle 0 the camera's stop is not taken for a menu, and dev.0's "0 stopped the camera: 1e-4 from now on"
+  only for FreeCamFreeze above 0.
+- NewLook: DC_FreeCamFreeze's text says so (lang_p2). Backups: scripts/NewLook.asi.bak_dev540, version.dll.bak_dc11.
+
+## 2.2.0-dev.540 (2026-12-08) - photo motion blur: the still average works at DroneCam's 0.0001
+- The author: at stop-time speed exactly 0 the camera jerks when moved (the game stops drawing new pictures: DroneCam's
+  own note on DC_FreeCamFreeze), at 0.0001 the average worked worse: the car / a following camera creep ~0.1 mm a frame
+  and dev.538/539 reset the average on any change (the car's position was in the key).
+- Still now: the photo / blur settings as last frame, time stopped (under 0.001), a frame's step of the car and the
+  camera under 2 mm, the camera's axes within 2e-4. The kept average reused (no passes) while the drift since the last
+  pass is under 3 mm; past it, one pass blends in (the average stays full).
+
+## 2.2.0-dev.539 (2026-12-08) - photo motion blur: the average's length a setting, the car over the blur, cheaper when still
+- The author: a little grain left; the blur still on the bumper; the tyre's bottom pixel row stuck out; the fps fell.
+- 798 MotionBlurAverage "Motion blur: still frames averaged" 1..255 (64; dev.538: 32), in the photo menu after taps.
+- The car over the blur: the car's own pixels (X.w > 0.25) as they are, and no tap on the car streaked onto the world
+  round it (dev.536: the road under the bumper, level in depth, smeared over it).
+- The tyre's bottom: a car pixel in the disc spins down to its edge (dev.536's 0.97 R floor only for pixels not on the car).
+- Cost: once the average is full and nothing changed, no pass runs again: the kept average (g_mbHist, file scope now)
+  put on the picture (PS_MbAlpha) - one draw.
+
+## 2.2.0-dev.538 (2026-12-08) - photo motion blur: no grain on a still photo
+- The author: the blur's grain (each pixel's taps jittered by a fixed pattern, IgnStill) shows in the photo.
+- A still photo (time stopped, the camera, the car and the photo / blur settings as last frame) averages its frames:
+  the gather drawn into a history (W x H RGBA16F) blended by 1 / (n + 1) (n up to 31; anything changed: n 0), its
+  jitter turned each frame (Mb[3].w, golden ratio); PS_MbAlpha (the dead driving path's) now puts the history on the
+  picture with its alpha. Moving camera / running time: as before.
+
+## 2.2.0-dev.537 (2026-12-08) - tyre smoke stops with the game's time; its settings back in the menu
+- The author: with DroneCam's camera holding time (the photo mode, the free camera: stopped or slowed) our tyre smoke
+  kept pouring out at real speed; its settings (411-415) were nowhere to be found.
+- g_timeMul (newlook.cpp, set in PhotoRead): DroneCam_GetPhoto active and fresh: 0 when frozen (and under 0.001: its
+  1e-4 "stopped"), else its timeScale (slow motion), at most 1; else 1. The smoke / spray sim's step x it (stopped:
+  nothing born, nothing moves, the cloud held as it is), the lens drops' LensTick x it, and the shaders' clock P29.x now
+  a game clock (real dt x it): the falling rain, ripples and the drops' beads stop with time too.
+- Menu: the tyre smoke (411 on, 412 amount, 413 size, 415 brightness, 414 lasts) out of DroneCam's list (only shown
+  with its advanced rows) into CARS, under "tyre smoke" after tyres; 411 marked changed (kParamVer { 411, 537, 1 }).
+- The hlsl not changed (no NewLookCC). Backups: src/*_pre537.bak.*; scripts/NewLook.asi.bak_dev536.
+
+## 2.2.0-dev.536 (2026-12-08) - photo motion blur: the bumper kept, the wheels' ghost and glow gone, their discs held
+- The author on dev.535: part of the front bumper smeared; the rims' blur laid over a ghost of the spokes; the disc
+  reached the road; a tyre's glint spread round the whole tyre (it glowed); the wheel discs slid off with the camera close;
+  the glass not the car.
+- Bumper: PhOnCar drops low up-facing surfaces (the road) - a lip's top too; now a car-mask pixel at its own depth inside
+  the car's box is the car.
+- Wheels: taps kept unless nearer than the wheel (the arch) or 45 cm behind it (dev.535 kept only taps at the very depth:
+  the spokes, never the gaps: the ghost); the disc only across 0.45..1.15 m and above the ground; mixed as shown (not
+  linear) with each tap held under 1.6x the pixel's brightness (no glow); WheelB keeps last frame's wheel (WB / WB2
+  swapped, t15) while the new one is cut by the screen's edge or not found; forgotten after 3 frames without.
+- Glass: not changed (the world seen through it streaks, as it would).
+
+## 2.2.0-dev.535 (2026-12-08) - photo motion blur: the rims spin too, no tile squares
+- dev.534 worked; the author: the wheels found without their rims (the car mask marks the tyre and what is behind the
+  spokes only), and a long streak (434) showed big unconnected squares (each K x K tile's own direction and length).
+- The wheels: any pixel inside a found wheel's disc (centre / radius from PS_MbWheelB), on the car's outer side
+  (|x| > 0.45 m), spins; its taps kept by depth (the rotated point seen at its own distance) instead of the mask.
+  Debug view 4 shows that disc.
+- The tiles: the neighbourhood's tile read at a jittered point (+-half a tile, McGuire 2013) and every other tap along
+  the pixel's own streak (Guertin 2014).
+
+## 2.2.0-dev.534 (2026-12-08) - motion blur: the passes read each other at last; 6 debug views
+- dev.533 in the photo mode: the debug view all black (no streak, no wheel mark anywhere) while its log said it ran
+  (travel 0.78 m). The cause, there since dev.529: each pass's target was bound as the next one's input while still bound
+  as its output; D3D11 nulls such an input, so the tiles, neighbours, wheels and the gather all read zeros. MbDraw now
+  unbinds its target right after the draw.
+- 797 MotionBlurDebug 0-6: 1 the streak (red across, green up / down, blue wheels), 2 the tiles' longest with the grid,
+  3 distance in 20 m bands, 4 the car (red) and wheels (blue), 5 the picture as read, 6 green moving / red still.
+
+## 2.2.0-dev.533 (2026-12-08) - motion blur: the photo mode's only, the game's left alone
+- dev.532's counts: the two known game MB shaders were never drawn (game MB draws 0) while other post shaders were, every
+  frame; dev.531 ran on the first frame only: HD Effects (MotionBlurStrength 5) swaps the game's MB shader after it. The
+  author then: the blur is wanted in the photo mode only, as its own feature, the game's not replaced.
+- MbBefore / MbAfter no longer called (the game's MB pass untouched; HD Effects' ini put back as it was: 5.0). MbPhoto
+  (mblur.inc), from PhotoPass on the finished picture in PS_PhotoBlur's place: the same passes (velocity from the car's
+  travel over the photo's shutter, tiles, neighbours, wheels), PS_MbGather mixing linear (ToLin / ToDisp, Mb[2].w) and
+  writing the picture. 789 now "Motion blur: new method" (off: the old PS_PhotoBlur). The photo menu's motion blur:
+  432-434, 789, 792 taps, 793 / 796 wheels, 795 soft depth, 797 the streaks shown (790 / 791 / 794 out of the menu).
+
+## 2.2.0-dev.532 (2026-12-08) - motion blur: why it stops, in the log
+- dev.531 in the game: "ours" ran one frame (21:48:20, its MB draws 1) and then never again, with no reason logged; the
+  author saw only the game's blur. Now MbBefore counts, every 10 s: the game's MB draws seen, ours drawn, and each skip
+  (done this frame, off, shaders, not ready, no source, no fit, other); no line at all = MbBefore not called.
+
+## 2.2.0-dev.531 (2026-12-08) - motion blur: no game streak over ours, the settings in the photo mode, a streak view
+- dev.530 ran (log "ours ... driving / photo") but the author saw it hardly, the photo mode hatched (the game's streak)
+  and blur only with the camera moving. dev.529/530 put the source's alpha back right after the first game MB draw: a
+  further MB pass in the frame drew the game's own streak over ours again. Now the alpha goes back at the first game
+  draw that is not an MB pass (MbFlush), into the source and every MB pass's target noted (MbAfter); the log says how
+  many MB draws a frame ("the game's MB draws this frame N").
+- The settings moved from COLOUR to the photo mode's "motion blur" (the author: wanted there): 789 on (driving + photo),
+  790 / 791 driving's shutter / longest streak (791 default 10 %, up to 25), the rest shared. In the photo mode the
+  shutter is the photo's (1/s) and the longest streak the photo's own (434, capped at 25 %).
+- 797 MotionBlurDebug: each pixel's streak as colour (red across, green up / down, blue the player's wheels).
+
+## 2.2.0-dev.530 (2026-12-08) - our motion blur now runs: the live game's MB shaders known
+- dev.529 drew nothing (the author: no blur in driving nor in the photo mode): its log, "motion blur: the game's shader
+  4EA49B38 / 4EE88E78 of unknown code". dev.529 knew only the DbgSkipPS dumps' kind (the light accumulation at t1, 2
+  taps, tone mapping in it); the live game's two (NewLook_mb.txt) are another: GenericSamplerB (t0) the HDR scene, 6
+  taps along the camera streak each weighted by its alpha, the streak x the pixel's alpha, GenericSamplerA (an overlay)
+  laid over, alpha out = the source's. The same trick holds: the source's alpha 0 = no streak, the taps' weights 0 (the
+  centre's 0.1 alone).
+- MbNote: a MotionBlurPixe shader is known by either kind; for the new one its GenericSamplerB texture slot is read from
+  the code's bindings and checked (sampled at the pixel into r0, the streak x r0.w, alpha out r0.w). The slot kept per
+  shader (log: "known (ours in its place), source tN").
+- MbBefore: the source is whatever the game binds at that slot (a 2D float target the depth's size, single sample), our
+  own render view on it (dev.529 wanted the air's scene and its view); the alpha put back there after the game's draw.
+- The author's blurred "brick" in the sky (shot 71): not ours (dev.529's path never ran); the game's object under the
+  game's streak.
+- The photo mode: PS_PhotoBlur is skipped only on frames ours ran (unchanged); ours covers the photo mode itself.
+
+## 2.2.0-dev.529 (2026-12-08) - our motion blur (McGuire 2012 reconstruction) in the game's MB pass's place
+- The hub's frame 69 (hatched, stepped streaks, ragged trees, the road hardly blurred) was the game's own MotionBlurPixel
+  in driving (not the photo mode). Its code (the DbgSkipPS dumps, NewLook_mb.txt now): the tone mapping with 2 taps of a
+  camera streak (1/42 of it, one tap jittered by a fixed pattern), the streak x the HDR scene's alpha; HD Effects'
+  MotionBlurStrength = 5 (scripts/NFSMW2012HDEffects.ini) stretches it into the steps.
+- mblur.inc + NewLook.hlsl PS_Mb*: right before that draw (BeforeDraw, the game's MB shader known by its code at
+  creation: MbNote; an unknown one left alone), our passes on a copy of the linear HDR scene (before the tone mapping):
+  PS_MbVel each pixel's streak over the shutter (its world point by the depth + camera records, where it was last frame:
+  the player's car by its own motion (PlayerPrev), the traffic by NewLook's car list (velocity x frame time, 12 nearest
+  boxes), the sky by the camera's turn; the photo mode: the camera riding with the car, its shutter), PS_MbTile the
+  longest per K x K tile (K = half the longest streak), PS_MbNbr per 3 x 3 tiles, PS_MbGather 8..32 taps along it,
+  jittered per pixel (interleaved gradient noise: no steps), McGuire's cone / cylinder weights with a soft depth test
+  (the sharp car not smeared over the world, the world behind its outline smeared). Written into the scene with alpha 0:
+  the game's draw then tones ours with its own streak x 0; after it (AfterDraw) PS_MbAlpha puts the alpha back in the
+  scene and in its output (alpha-only blend).
+- The player's wheels: the car mask's wheel pixels (negative, carBits 1), each checked against this pixel's depth
+  (1 cm + 2 %); PS_MbWheelA / B find each wheel's centre and radius in the car's frame (8 x 8 tiles, then 4 x 1), the
+  gather spins its pixels round the axle by the turn over the shutter (travel / radius), taps on the wheel's own pixels.
+- The photo mode: our blur in HDR replaces PS_PhotoBlur (skipped the frames ours ran).
+- Settings 789-795 (COLOUR, "motion blur"): MotionBlur (on), MotionBlurShutter (270 deg), MotionBlurMax (6 % of the
+  height), MotionBlurTaps (16), MotionBlurWheels, MotionBlurCars, MotionBlurSoftZ (5 %), MotionBlurWheelK 796 (the discs'
+  radial blur x the real turn, up to a full turn). Profile: "motion blur" (PR_MBLUR).
+- Not seen in the game yet: whether the live MB shader matches the known code (log: "motion blur: the game's shader ...
+  known"); the cost (the bench profile before / after).
+
+## 2.2.0-dev.528 (2026-12-08) - trees no longer show through walls (the leaf mask by depth)
+- The author's shot: tree crowns as grainy blotches on a wall. dev.499's leaf mask (foliage.inc, written by the leaves'
+  redraw, depth equal) held only "a leaf" (R8G8): a tree drawn before the wall left its mask behind the wall, and
+  FolTaaPass (725, the 3 x 3 grown mask: history blend / blur) and FolTransPass (726, sun through the leaves) worked on
+  the wall there. The same kind of fault as CarSeparation (dev.515) and 1.98c's paint mask.
+- Now the mask is R32G32_FLOAT, x = the leaf's depth (pos.z), y = FoliageTranslucency; LeafAt: a leaf only where the
+  mask's depth is this pixel's surface (1 % + 3 cm, by the view ray record), in PsTaa for each of the 3 x 3 taps and in
+  PsTrans. Both shaders checked with fxc (ps_4_0).
+- The other masks checked: the cars' / paint (t120, t76) go through CarHere / PaintAt / PaintNewHere / WheelHere /
+  TyreHere / CarMaskAt / GradeCarVis; the snow's leaves / paving (t125) test the depth; the bricks have no mask. Left
+  without a depth test (not a show-through: neighbours of a pixel already tested, or exclusions only): NSmooth's and
+  PS_Sun's neighbour taps, the SSR's car exclusion, PS_CarBlk16 tiles, StarBright's car glints, Thermal's car heat
+  (Thermal only), the surface scan and the grass scatter's "not a car".
+
+## 2.2.0-dev.527 (2026-12-08) - the compute tiles' bench item runs with it on too (lamp-opt worker)
+- The author's pass profile (03:55, night, ProfileOnly lamps) had LampTilesCS on (set at 03:52:24 in the log): dev.526's
+  item (alt 1) was then "off" = as set and PpOn left it out. Now alt -1 (the other value): it runs either way, renamed
+  "lamps: tiles by the other way (compute / pixel)": + = the other way is cheaper.
+- Read from the log's 10 s timing lines meanwhile: "tiles (in half)" 0.23 ms with the pixel passes (03:52:04) against
+  0.17 / 0.14 / 0.14 with CS_Tiles; the profile's "half-res: camera record, lamp tiles" 0.13 ms with it on. So ~0.06 -
+  0.09 ms saved: small, as expected (the tiles were never a big part). Lamps at night in that profile: full size before
+  the sun 2.09 ms, A 1.16, B 0.38, glow 0.21; "lamps (all)" 3.26 ms.
+- Files: bench.inc, newlook.cpp (NL_VERSION). Installed (asi only). Backup NewLook_v526_installed.asi.bak.
+
+## 2.2.0-dev.526 (2026-12-08) - lamp tiles by compute at feature level 11 (LampTilesCS 788, off by default) (lamp-opt worker)
+- Task from the idle-cost session (the author's ask): lamp culling (and later maybe lighting) in compute at D3D 11.0.
+  Step 1 only: CS_Tiles (cs_5_0, NewLook.hlsl after PS_Tiles) does PS_TileZ + PS_Tiles in one dispatch, a 16 x 16 group
+  per 32 x 32 tile: each thread 2 x 2 depth pixels into its 8 x 8 block (groupshared InterlockedMin / Max on the float
+  bits, Or for bins / sky), the blocks written to g_tileZ as PS_TileZ did (TzCopy, the hidden lamps, unchanged); then one
+  lamp a thread with PS_Tiles' tests copied as they are (sphere vs 4 planes, LampCutoff reach, depth range, bins test 11,
+  LampTileCone, glow set), bits ORed into 24 groupshared words, thread 0 writes the 6 tile textures. View rays from the
+  camera record t28 (A + B u + C v, u = (pixel + 0.5) / (32 x tiles): PS_TileZ's own rays). shstat: CS_Tiles 13 temps /
+  620 slots (PS_Tiles 42 / 1371 looping 256 lamps in one pixel, PS_TileZ 56 / 1778).
+- C++: g_csTiles; Fl11(); EnsureTiles makes the 7 targets with BIND_UNORDERED_ACCESS at FL 11 (MakeRT's g_mkBind) +
+  g_tileUav[7]; TilesCS() binds PS's b5 / b6 / t17 as they are + t28 / t33 to the CS, u0..u6, Dispatch(tileW, tileH),
+  unbinds all. The tiles pass: tcs = g_csTiles && UAVs && LampTilesCS; else PS_TileZ + PS_Tiles as before (FL 10 path
+  untouched). Log once "lamp tiles: by compute".
+- Shaders: shlist.inc kShN 116 + { "CS_Tiles", "cs_5_0" }; ShWorker skips 'c' targets below FL 11 (code 0); CompileShaders
+  makes compute shaders with CreateComputeShader and never fails the set over one. nlcc.cpp: g_fl11 (featurelevel.txt
+  >= b000) compiles cs_5_0, else skips it. NewLookCC run with featurelevel.txt = b000 (the author's ini FeatureLevel=110):
+  116 compiled (CS_Tiles 0.4 s).
+- Setting LampTilesCS (788, STREET LAMPS, Quality, after LampTileCone; kParamVer 526; lang_p2), bench item "lamps: tiles
+  by compute (FL 11; + = it saves)" (alt 1: as set 0 vs on). Not yet seen in game: check the picture (no lamps gone, no
+  tile seams; view 49 lamps per tile on / off the same) and the profile's "tiles (in half)".
+- Files: NewLook.hlsl, newlook.cpp, shlist.inc, nlcc.cpp, bench.inc, sections.inc, menu.inc, lang_p2.inc. Backups
+  *.dev525L.bak, NewLook_v525_installed.asi/.hlsl.bak. Installed with the game closed.
+
+## 2.2.0-dev.525 (2026-12-08) - FL 11 start crash: ShWorker's macro list had no end
+- dev.524 with FeatureLevel=110: the device came up at b000, then the game closed 0.7 s later (event log: NewLook.asi
+  +0x1fe90, c0000005, twice). Relinked build\newlook.obj with /MAP: CachedCompile's strlen(m->Name) in the macro loop.
+  ShWorker's D3D_SHADER_MACRO mac[4]: PS_Sun's depth + blend + lean + LS_CMP (10.1 and up) filled all 4: no {0,0}
+  end, D3DCompile / the cache key read past it. Never hit at 10.0 (3 at most). mac[5] now (nlcc.cpp had 5 already).
+- Files: newlook.cpp. Installed with the game closed.
+- The author (one spot, one look each): FeatureLevel=110 starts and runs (no crash): 54.1 FPS, GPU frame 18.68, mod GPU
+  10.22, mod CPU 2.40; FeatureLevel=0: 56.9 / 17.70 / 9.52 / 2.23. Within noise: no gain from 11.0 by itself (our
+  shaders are SM4 either way). ini back at 0. 11.0 matters only if we write SM5 / compute passes later.
+
+## 2.2.0-dev.524 (2026-12-08) - a test: the game's device at feature level 11.0 (ini FeatureLevel)
+- The author: try the game on D3D feature level 11.0 (it asks for 10.0 only: "levels 1 (a000)", from NFS13.exe+99bbba).
+- ini [NewLook] FeatureLevel = 0 (default, release: the game's own list) / 100 / 101 / 110 / 111: HkCreateDeviceSC
+  passes that level down to 10.0 instead, only for the call that makes the swap chain (NFS13Fix's probe devices
+  untouched); if it fails, the game's own list again. Log: "FeatureLevel=110 (ini): ... asked for b000 down to a000",
+  then "hooked the game's D3D11 device (feature level b000)". Not in the menu.
+- Ours on 11.0: g_fl >= 10.1, so the pixel shaders compile as ps_4_1 + LS_CMP (dev.86 path, as on a 10.1 device);
+  the cache key has the target + macros, not the level: NewLookCC warmed for both (featurelevel.txt b000 by hand).
+  Runtime compiles (water.inc ps_4_0, vs/gs 4_0) are valid on 11.0.
+- The author's NewLook.ini: FeatureLevel=110 (backup scripts\NewLook.ini.before_fl110.bak). Back: FeatureLevel=0.
+- The install also brought the source hlsl (dev.519's near-miss edge flash, Gr10.y) that the installed one lacked.
+- Files: newlook.cpp. Installed with the game closed. Backup newlook.cpp.dev523.bak. Not verified in game.
+
+## 2.2.0-dev.523 + DroneCam 1.1.1-dev.11 (2026-12-08) - near miss: the side from NewLook's car list
+- The user: the camera always went the same way. Log: NearMissSide's object-table search ([0x10EDB68], matrix +0xE0)
+  found no car at all, ever; oncoming fell back to "left" (so always right), others to no shift.
+- NewLook exports NewLook_GetCars(out, max): the cars it follows from their draws (carlights.inc g_car), 6 floats
+  each (place extrapolated by velocity x age, age < 0.6 s; velocity). It follows them while asked (g_dcCarsAsk,
+  3 s) even with car lights / traffic paths / spray off; DroneCam pings it each second at > 8 m/s (NearMissPing).
+- The passed car: 1..10 m across, 30 m behind .. 15 m ahead, |dy| < 4, score |across| + 0.3 |along|. Log "near miss:
+  the car on the left/right (x m across, y along; n cars from NewLook)".
+
+## 2.2.0-dev.522 + DroneCam 1.1.1-dev.10 (2026-12-08) - near miss: a smooth swing with settings
+- The user: the spring still a poke (its impulse starts at full speed). Now each near miss is a bell: smootherstep
+  (zero speed and acceleration at both ends) up over NearMissIn (0.35 s), held NearMissHold (0.1), down over
+  NearMissOut (0.8); up to 4 overlapping added (sideways signed), then a low-pass NearMissSoft (0.08 s). Shift, lean
+  and FOV ride on it. NearMissTime no longer used (out of the menu).
+- Menu: 784 NearMissIn, 785 NearMissHold, 786 NearMissOut, 787 NearMissSoft.
+- (a patch script truncated dronecam.cpp on a non-latin-1 comment: restored from dronecam.cpp.v1.1.1-dev.9.bak first)
+
+## 2.2.0-dev.521 + DroneCam 1.1.1-dev.9 (2026-12-08) - near miss: a smooth push
+- The user: the dodge was jerky (0.06 s in, then straight back). Now two critically damped springs (w = 1 /
+  NearMissTime): each near miss kicks the sideways one (signed: away from the car, so two quick ones blend) and the
+  punch-in one; x = v0 t e^-wt, the kick sized so the peak = 1 (x NearMissOncoming) at t = NearMissTime, settled in
+  ~5x. The shift, lean and FOV ride on them.
+- NearMissTime (777) now = the time to the push's peak (0.3 s default, 0.08..1.5), marked changed.
+
+## 2.2.0-dev.520 + DroneCam 1.1.1-dev.8 (2026-12-08) - near miss: the camera dodges and leans; idle kept away for real
+- The user: the game's AFK screen still came. Log: the camera went off after 30 s without input ("kept away"), but
+  "idle camera: end" 2 s later: the game's idle scene moves the camera object's look-at point (T), our speed from T
+  read it as the car moving = input. Now the idle input uses the car's own place (PlayerCarFrame) and, while the
+  game's scene is kept away, T = the car's place + the offset T had before (no message 0x15 was seen this time).
+- Near miss (dev.7 counts confirmed: 0 -> 1 per event, back to 0 ~0.5 s later): the camera dodges NearMissShift
+  (0.4 m) along the car's right, away from the passed car, and leans NearMissRoll (3 deg, sign settable). The side:
+  NearMissSide() searches the object table [0x10EDB68 + i*4] (i < 2048, matrix at +0xE0) for the closest car-like
+  object beside us (|lateral| 1..9 m, |along| < 14 m); none + oncoming = left. Logged "near miss: the car on the
+  right/left (object i ...)". The edge flash off (NearMissFlash 0, out of the menu; the user: distracting).
+- Menu: 782 NearMissShift, 783 NearMissRoll (778 NearMissFlash removed from the list).
+
+## 2.2.0-dev.519 + DroneCam 1.1.1-dev.7 (2026-12-08) - near miss, finish scene, the game's idle screen kept away
+- Near miss: the nitrous block (world + 0x264E0, per player 0xC8) +0x9C near misses, +0xB4 oncoming ones (ints; the
+  HUD's NitrousViewModel 0x6634F0 adds them at 0x663801 / 0x663852). A rise = the effect: FOV NearMissFov (-4) in
+  0.06 s and back over NearMissTime (0.35 s), the frame's edges flash (DroneCam_GetEdgeFlash -> grade Gr10.y,
+  NewLook.hlsl after the hit's flash); oncoming x NearMissOncoming. Log "near miss: count a -> b" (first 60 changes):
+  the counts' meaning (per race / per chain) not seen in game yet.
+- Finish: the player's race car (rc + 0xA5D0[pidx]) +0x5C8 / +0x5CC = the finish time, (0, 0x80000000) before
+  (HasFinishedRace 0x6B8060, set 0x6D0CE0, cleared 0x6D3500). Its change = our scene on the crash replay's machinery
+  (CrashPhoto kind 1): time down to FinishScale over FinishSlowIn, a shot from beside the road ahead (the car goes
+  by, FinishPass), a wide one riding with the car and pulling back / up (FinishWide), time back over FinishOut; the
+  gameplay camera bit forced; the game's finish screen hidden meanwhile (FinishHideHud, via DroneCam_GetCrashPhoto).
+  No crash replay for 5 s after the finish (its outro turns the camera off at speed).
+- Idle: the user's ini had IdleCam=0, so nothing kept the game's idle scene (message 0x15, ~60 s) away.
+  IdleBlockGame (1): drops it and keeps the gameplay camera on with our idle shots off too; IdleHideHud (1): the
+  game's screen / HUD left out while idle (same export). InactiveCountdown (+0x460, 0x6C1680) is the online kick
+  timer, not this.
+- Menu: 766-774 "race finish scene", 775-779 "near miss", 780-781 under the idle camera.
+
+## DroneCam 1.1.1-dev.6 (2026-12-08) - billboard scene on every billboard (from the game's TriggerData)
+- dev.5 never fired: the count stayed 76 (every smash was of a billboard found before: the game counts only new ones).
+- HAWAII/TRIGGERS.BNDL = one TriggerData resource (type 0x202, v8): header 0x38 (version, first offset, count/offset
+  pairs, grid origin -4794.6 / -4303.2, 250 m cells, 45 x 39), 6404 boxes x 0x30 (centre, id, type, word, X axis,
+  size), 53 x 0x18 (points, radius), 2585 x 0x20 (points + quaternion). Type 50 = billboards: 216 boxes, all
+  10.5 x 5.5 x 2 (one model), 3-4 m up (one 30 m from the author's billboard shot); 48 = security gates (2.8 high,
+  road-wide); 5 / 18 / 25 = 18 m planes (checkpoints?).
+- _DroneCam/tools/billboards_gen.py writes src/billboards.inc (216 boxes). Each update the car's move (look-at target,
+  prev -> now) is tested against every board: the plane crossed within its width + 1.5 m and height + 1.5 m = the
+  scene (speed > 8 m/s; the count trigger kept). Log "billboard: through #N (id ...)" and, at each jump start,
+  "billboard: a jump D m from #N" (< 80 m) for tuning.
+
+## 2.2.0-dev.518 + DroneCam 1.1.1-dev.5 (2026-12-08) - billboard scene from the game's own count
+- dev.4 missed the author's smash: through a billboard at ~36 m/s the car lost < 2 m/s, the same as a landing.
+- Found (image dump _DroneCam/research/NFS13_image_00400000.bin; the exe on disk is encrypted): CollectablesManager =
+  [[0x1177868] + 0x14E40]; its properties registered at 0x6FD2F0 (TotalBillboardsHitAllPacks getter 0x719C10 = hit
+  counts of types 3, 7, 10, 16, 19 via 0x718C30; LastCollectableID getter 0x70E040 reads +0x2C28). Per type a 0x90-byte
+  bit set of the ones hit at +0x420 + type * 0x94; +0x10D8 = type count. Is-it-hit checks: 0x6FD0A0, 0x6FA600.
+  0x759410 = the nearest collectable of kind 3 (list +0xC4, stride 0xA0, count +0x73F0; position via 0x573420): a
+  way to also catch billboards smashed before (not done).
+- DroneCam polls the popcount each update; one up (within 0.5 s of the last read, speed > 8 m/s) = the scene. Only
+  billboards not smashed before in the save count (the game's rule). The speed-lost guess is now BillboardPhysics=0
+  (menu 765, "Billboard: also by speed lost"). Log: "billboard: the game's count N smashed so far" / "N -> N+1".
+
+## 2.2.0-dev.517 + DroneCam 1.1.1-dev.4 (2026-12-08) - billboard jump scene
+- The author: smashing a billboard in a jump should look like a scene: 0.4 s time down to 40 % (stronger toward the
+  end), over ~0.6 s from the smash the view widens and the camera eases back and up a little still on the car, then
+  0.2 s quickly but smoothly back. Plus our own touches, short and not annoying.
+- The game gives no billboard event outside Smash and Grab (JustHitBillboard / LastItemBillboard are that DLC's HSM
+  properties; the stat strings have no code refs: hashed names). So it is seen in the car's motion: in flight (jump
+  falling, or climbed > 3 m/s in the last 0.6 s: just off a ramp) the horizontal speed drops at once by more than
+  BillboardMinDrop (2.5 m/s) and 7 %, above BillboardMinSpeed (15), the car flying on (> 50 % kept), no brake, no
+  crash answer in the last 1 s, cooldown 3 s. Log "billboard probe:" lists every in-air drop > 1.5 m/s for tuning.
+- The scene (DroneCam, as the cop scene: the clock scale written every update, restored when done or cut off):
+  scale 1 - 0.6 u^Ease over SlowIn, Hold, smooth back over Out; envelope w over FovTime: eye + (up Up + back Back) w,
+  look kept on the car, FOV + Fov w, tilt Roll w (sides alternate). Our touches: the landing jolt (Shake 0.4), a short
+  flash (0.25, 80 ms), a light photo look (0.25) through DroneCam_GetState. s.time runs in game time while slowed
+  (the car's speed true: the speed FOV does not sag). The cop scene waits while it runs.
+- Menu DRONE CAM: new sub-headings "crash replay (Crash: 2)" (735-747 moved under it) and "billboard jump" 748-764
+  (P_DC5_N 30). Not yet seen in game.
+
+## 2.2.0-dev.516 + DroneCam 1.1.1-dev.3 (2026-12-08) - crash replay: no x6, shots 0.31 s, the crash frame hidden, menu settings
+- The author: after a crash the camera "went mad" and came off the car; the game's crash frame (16:9 bevel, black sides
+  in 32:9, the CRASH text) wanted gone; shots 0.31 s, not 0.25; every replay value in the NewLook menu.
+- The camera off the car was dev.2's x6 for the rest of the game's crash: it did not shorten it (still ~5.9 s) and left
+  the game's camera 65-71 m from the car (DroneCam.log). CrashPhotoSkip now 1 (off) by default; after our replay the
+  game's crash camera runs at normal speed (cutting the game's crash short still needs RE: race car +0x23F crashed flag).
+- CrashPhotoShotMin 0.31. New CrashPhotoHideHud=1 and export DroneCam_GetCrashPhoto (version.def: stdcall) = 1 while the
+  replay, its hold, or the game's crash camera after it runs (cleared when the gameplay camera is back).
+- NewLook photo.inc: g_cpHud from it; PhotoHudSkip leaves out the blended draws after the game's last post pass then
+  (as the photo mode's HUD). Opaque bars, if any, would stay: check in 32:9.
+- Menu DRONE CAM, Crash sub-heading: DC_CrashMode 0..2 (343, changed), new 735-747 (P_DC5, DcIdx / kR 5 ranges):
+  SlowIn, Scale, Shots, ShotMin, ShotMax, Last, Out, Ease, Flash, Look, HideHud, Skip (1..6, warned), HoldMax.
+
 ## 2.2.0-dev.515 (2026-12-07) - cars no longer show through walls (CarSeparation by depth); release rebuilt
 - The author's shot: a car's outline, a dark vertical band and hatching on a wall. dev.504's CarSeparation (732) read the
   cars' mask (t120) in PS_Grade with no depth test (its own MODLOG note: "The mask has no occlusion test"): a car behind
@@ -9334,3 +9653,26 @@ Untested in the game.
   mode/focus back when it ends (FreeCamStream=1; log "streaming focus taken (game mode N ...)").
 - Mouse: read once per 60 Hz step, steps land on frames (10..23 ms apart at 100-200 fps), FPS Unlock shows each step
   1/60 s long -> turning juddered. The counts are now spread at the steps' pace (FreeCamMouseEven=1).
+
+## DroneCam 1.1.1-dev.1 (2026-12-08) — CrashMode 2: a photo replay over the game's own crash
+- The game's crash is no longer cancelled (mode 1 did: no reset near the rivals in races). Mode 2: when the gameplay
+  camera goes off right after a crash of our car (crash answer for the player object, or crash answers + our speed
+  lost, or a damage hit + hard stop), the camera's active bit is kept on (as the free camera vs the idle scene) and our
+  camera is drawn over the game's crash camera; the game's crash, damage and reset run as before.
+- Replay (real seconds): time 1 -> CrashPhotoScale 0.1 over CrashPhotoSlowIn 0.3 s (smoothstep, our camera coasting),
+  CrashPhotoShots 3 shots of CrashPhotoShotMin..Max 0.25..0.35 s from preset sides of the car (sides alternate, random
+  jitter, slow push in, small roll), a last wide low shot CrashPhotoLast 0.5 s, then time back to 1 over CrashPhotoOut
+  0.7 s, ease-in power CrashPhotoEase 2. A white flash at each cut (CrashPhotoFlash) and a photo grade (CrashPhotoLook:
+  colour gone, contrast, dark edges) through DroneCam_GetState (NewLook's nitro / flash fields).
+- After it our chase camera stays until the game's crash is over (CrashPhotoKeepDrone, at most CrashPhotoHoldMax 8 s).
+  The pause menu (clock paused 4 updates) ends it. F2 plays it as a test, F4 cycles CrashMode 0 / 1 / 2.
+- Untested in game. Backups: _DroneCam/src/dronecam.cpp.v1.1.0-release.bak, _DroneCam/version_1.1.0_installed.dll.bak,
+  DroneCam.ini.bak_1.1.0.
+
+## DroneCam 1.1.1-dev.2 (2026-12-08) — crash photo replay after the first test
+- Log of the test: after our 2.4 s the game's crash ran 3-4 s more (our drone with the game's crash fov: "the last shot
+  does not end"). Now the rest runs at CrashPhotoSkip x6 game speed under the last shot (fixed camera), ending when the
+  gameplay camera comes back (CrashPhotoHoldMax 3 s, then the game's camera).
+- Wall crashes: no crash answer and no damage "yes" at all, the camera just goes off at speed. Now: off at > 12 m/s with
+  no crash answers = started at once, called off at 0.25 s if the car kept 60 % of its speed (a race's end).
+- Shots farther (x1.5..2) and wider (fov 50..68), the push in no longer changes the fov look (slower, 4 %/s).

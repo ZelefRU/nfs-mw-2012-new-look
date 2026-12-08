@@ -237,6 +237,7 @@ static void SmokeDraw(ID3D11DeviceContext* ctx, int cur, ID3D11ShaderResourceVie
     float dt = g_smLast.QuadPart && g_qpf.QuadPart ? (float)((now.QuadPart - g_smLast.QuadPart) / (double)g_qpf.QuadPart) : 0.0f;
     g_smLast = now;
     if (dt > 0.1f) dt = 0.1f;
+    dt *= g_timeMul;   // (2.2.0-dev.537: the game's time: stopped, nothing born or moved; slow motion, slowed)
     bool sprayOn = g_p[533].v > 0;
     g_sprayCars = sprayOn && g_p[536].v > 0 && SprayWet() > 0.05f;   // (2.2.0-dev.202: the traffic's places wanted by day too)
     if (g_p[411].v < 0.5f && !sprayOn) { g_smN = 0; return; }

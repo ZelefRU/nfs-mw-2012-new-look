@@ -24,7 +24,7 @@
 // 2.0.0: the version, one place (the menu's title, the log, the bench / profile files). MAJOR.MINOR.PATCH, and
 // "-dev.N" for the test builds before it is published (_NFSLight/VERSIONING.md)
 #include <intrin.h>
-#define NL_VERSION "2.2.0-dev.515"
+#define NL_VERSION "2.2.0-dev.541"
 
 #pragma comment(lib, "d3d11.lib")
 #pragma comment(lib, "dxguid.lib")
@@ -467,7 +467,7 @@ static Param g_p[] = {
     { "DC_DroneTurbulence", "Drone: air wobble, m", 0.04f, 0.0f, 0.3f, 0.005f, 0 },
     { "DC_DroneTurbulenceRot", "Drone: wobble turn, deg", 0.2f, 0.0f, 2.0f, 0.02f, 0 },
     { "DC_MinCarDistance", "Never closer to the car, m", 4.0f, 1.0f, 10.0f, 0.1f, 0 },
-    { "DC_CrashMode", "Crash: drone scene", 1.0f, 0.0f, 1.0f, 1.0f, 0 },
+    { "DC_CrashMode", "Crash: 0 game, 1 drone, 2 replay", 2.0f, 0.0f, 2.0f, 1.0f, 0 },   // (2.2.0-dev.516: 0..2, DroneCam 1.1.1)
     // dev.24c (344..352): the drone's presets (DroneCam 0.24 writes their values) and the pilot (RealDrone)
     { "DC_DronePreset", "Drone preset", 2.0f, 0.0f, 3.0f, 1.0f, 0 },
     { "DC_DronePilot", "Pilot: how much a person flies it", 0.0f, 0.0f, 1.0f, 0.05f, 0 },
@@ -877,6 +877,70 @@ static Param g_p[] = {
     { "CarSeparation", "Cars stand out (edges, wheels)", 0.5f, 0.0f, 1.0f, 0.05f, 0 },   // 2.2.0-dev.504 (732)
     { "OvercastDepth", "Overcast: depth (flat light)", 0.6f, 0.0f, 1.0f, 0.05f, 0 },   // 2.2.0-dev.506 (733)
     { "WetSheen", "Wet ground: glancing sky sheen", 0.7f, 0.0f, 1.0f, 0.05f, 0 },   // 2.2.0-dev.507 (734)
+    { "DC_CrashPhotoSlowIn", "Replay: slow-down, s", 0.3f, 0.0f, 2.0f, 0.05f, 0 },   // 2.2.0-dev.516 (735): DroneCam 1.1.1-dev.3 crash replay
+    { "DC_CrashPhotoScale", "Replay: slowed game speed", 0.1f, 0.02f, 1.0f, 0.02f, 0 },   // 2.2.0-dev.516 (736): DroneCam 1.1.1-dev.3 crash replay
+    { "DC_CrashPhotoShots", "Replay: short shots", 3.0f, 0.0f, 8.0f, 1.0f, 0 },   // 2.2.0-dev.516 (737): DroneCam 1.1.1-dev.3 crash replay
+    { "DC_CrashPhotoShotMin", "Replay: shot length from, s", 0.31f, 0.1f, 1.5f, 0.01f, 0 },   // 2.2.0-dev.516 (738): DroneCam 1.1.1-dev.3 crash replay
+    { "DC_CrashPhotoShotMax", "Replay: shot length to, s", 0.35f, 0.1f, 1.5f, 0.01f, 0 },   // 2.2.0-dev.516 (739): DroneCam 1.1.1-dev.3 crash replay
+    { "DC_CrashPhotoLast", "Replay: last shot, s", 0.5f, 0.0f, 3.0f, 0.05f, 0 },   // 2.2.0-dev.516 (740): DroneCam 1.1.1-dev.3 crash replay
+    { "DC_CrashPhotoOut", "Replay: back to normal speed, s", 0.7f, 0.0f, 3.0f, 0.05f, 0 },   // 2.2.0-dev.516 (741): DroneCam 1.1.1-dev.3 crash replay
+    { "DC_CrashPhotoEase", "Replay: speed-up curve", 2.0f, 1.0f, 5.0f, 0.25f, 0 },   // 2.2.0-dev.516 (742): DroneCam 1.1.1-dev.3 crash replay
+    { "DC_CrashPhotoFlash", "Replay: white flash at cuts", 0.8f, 0.0f, 1.0f, 0.05f, 0 },   // 2.2.0-dev.516 (743): DroneCam 1.1.1-dev.3 crash replay
+    { "DC_CrashPhotoLook", "Replay: photo look", 0.6f, 0.0f, 1.0f, 0.05f, 0 },   // 2.2.0-dev.516 (744): DroneCam 1.1.1-dev.3 crash replay
+    { "DC_CrashPhotoHideHud", "Replay: hide game's crash frame", 1.0f, 0.0f, 1.0f, 1.0f, 0 },   // 2.2.0-dev.516 (745): DroneCam 1.1.1-dev.3 crash replay
+    { "DC_CrashPhotoSkip", "Replay: rest of crash sped up", 1.0f, 1.0f, 6.0f, 0.5f, 0 },   // 2.2.0-dev.516 (746): DroneCam 1.1.1-dev.3 crash replay
+    { "DC_CrashPhotoHoldMax", "Replay: sped-up rest at most, s", 3.0f, 0.0f, 10.0f, 0.5f, 0 },   // 2.2.0-dev.516 (747): DroneCam 1.1.1-dev.3 crash replay
+    { "DC_BillboardScene", "Billboard: slow-motion scene", 1.0f, 0.0f, 1.0f, 1.0f, 0 },   // 2.2.0-dev.517 (748): DroneCam 1.1.1-dev.4 billboard scene
+    { "DC_BillboardSlowIn", "Billboard: slow-down, s", 0.4f, 0.05f, 2.0f, 0.05f, 0 },   // 2.2.0-dev.517 (749): DroneCam 1.1.1-dev.4 billboard scene
+    { "DC_BillboardScale", "Billboard: slowed game speed", 0.4f, 0.05f, 1.0f, 0.05f, 0 },   // 2.2.0-dev.517 (750): DroneCam 1.1.1-dev.4 billboard scene
+    { "DC_BillboardEase", "Billboard: slow-down curve", 2.0f, 1.0f, 5.0f, 0.25f, 0 },   // 2.2.0-dev.517 (751): DroneCam 1.1.1-dev.4 billboard scene
+    { "DC_BillboardHold", "Billboard: held slow, s", 0.2f, 0.0f, 3.0f, 0.05f, 0 },   // 2.2.0-dev.517 (752): DroneCam 1.1.1-dev.4 billboard scene
+    { "DC_BillboardOut", "Billboard: back to normal, s", 0.2f, 0.05f, 2.0f, 0.05f, 0 },   // 2.2.0-dev.517 (753): DroneCam 1.1.1-dev.4 billboard scene
+    { "DC_BillboardFovTime", "Billboard: camera eases off, s", 0.6f, 0.05f, 3.0f, 0.05f, 0 },   // 2.2.0-dev.517 (754): DroneCam 1.1.1-dev.4 billboard scene
+    { "DC_BillboardFov", "Billboard: view wider, deg", 8.0f, -20.0f, 30.0f, 1.0f, 0 },   // 2.2.0-dev.517 (755): DroneCam 1.1.1-dev.4 billboard scene
+    { "DC_BillboardBack", "Billboard: camera back, m", 1.0f, -3.0f, 6.0f, 0.1f, 0 },   // 2.2.0-dev.517 (756): DroneCam 1.1.1-dev.4 billboard scene
+    { "DC_BillboardUp", "Billboard: camera up, m", 0.5f, -2.0f, 4.0f, 0.1f, 0 },   // 2.2.0-dev.517 (757): DroneCam 1.1.1-dev.4 billboard scene
+    { "DC_BillboardRoll", "Billboard: camera tilt, deg", 2.5f, 0.0f, 15.0f, 0.5f, 0 },   // 2.2.0-dev.517 (758): DroneCam 1.1.1-dev.4 billboard scene
+    { "DC_BillboardShake", "Billboard: hit jolt", 0.4f, 0.0f, 2.0f, 0.05f, 0 },   // 2.2.0-dev.517 (759): DroneCam 1.1.1-dev.4 billboard scene
+    { "DC_BillboardFlash", "Billboard: white flash", 0.25f, 0.0f, 1.0f, 0.05f, 0 },   // 2.2.0-dev.517 (760): DroneCam 1.1.1-dev.4 billboard scene
+    { "DC_BillboardLook", "Billboard: photo look", 0.25f, 0.0f, 1.0f, 0.05f, 0 },   // 2.2.0-dev.517 (761): DroneCam 1.1.1-dev.4 billboard scene
+    { "DC_BillboardMinSpeed", "Billboard: from speed, m/s", 15.0f, 3.0f, 80.0f, 1.0f, 0 },   // 2.2.0-dev.517 (762): DroneCam 1.1.1-dev.4 billboard scene
+    { "DC_BillboardMinDrop", "Billboard: speed lost, m/s", 2.5f, 0.5f, 20.0f, 0.1f, 0 },   // 2.2.0-dev.517 (763): DroneCam 1.1.1-dev.4 billboard scene
+    { "DC_BillboardCooldown", "Billboard: not again for, s", 3.0f, 0.0f, 60.0f, 0.5f, 0 },   // 2.2.0-dev.517 (764): DroneCam 1.1.1-dev.4 billboard scene
+    { "DC_BillboardPhysics", "Billboard: also by speed lost", 0.0f, 0.0f, 1.0f, 1.0f, 0 },   // 2.2.0-dev.518 (765): DroneCam 1.1.1-dev.5
+    { "DC_FinishScene", "Finish: our scene", 1.0f, 0.0f, 1.0f, 1.0f, 0 },   // 2.2.0-dev.519 (766): DroneCam 1.1.1-dev.7
+    { "DC_FinishHideHud", "Finish: hide game's screen", 1.0f, 0.0f, 1.0f, 1.0f, 0 },   // 2.2.0-dev.519 (767): DroneCam 1.1.1-dev.7
+    { "DC_FinishSlowIn", "Finish: slow-down, s", 0.3f, 0.05f, 2.0f, 0.05f, 0 },   // 2.2.0-dev.519 (768): DroneCam 1.1.1-dev.7
+    { "DC_FinishScale", "Finish: time, x", 0.3f, 0.05f, 1.0f, 0.05f, 0 },   // 2.2.0-dev.519 (769): DroneCam 1.1.1-dev.7
+    { "DC_FinishPass", "Finish: shot from the line, s", 1.2f, 0.2f, 5.0f, 0.1f, 0 },   // 2.2.0-dev.519 (770): DroneCam 1.1.1-dev.7
+    { "DC_FinishWide", "Finish: wide shot, s", 0.8f, 0.2f, 5.0f, 0.1f, 0 },   // 2.2.0-dev.519 (771): DroneCam 1.1.1-dev.7
+    { "DC_FinishOut", "Finish: time back, s", 0.9f, 0.05f, 3.0f, 0.05f, 0 },   // 2.2.0-dev.519 (772): DroneCam 1.1.1-dev.7
+    { "DC_FinishFlash", "Finish: white flash", 0.5f, 0.0f, 1.0f, 0.05f, 0 },   // 2.2.0-dev.519 (773): DroneCam 1.1.1-dev.7
+    { "DC_FinishLook", "Finish: photo look", 0.35f, 0.0f, 1.0f, 0.05f, 0 },   // 2.2.0-dev.519 (774): DroneCam 1.1.1-dev.7
+    { "DC_NearMiss", "Near miss: effect", 1.0f, 0.0f, 1.0f, 1.0f, 0 },   // 2.2.0-dev.519 (775): DroneCam 1.1.1-dev.7
+    { "DC_NearMissFov", "Near miss: zoom, deg", -4.0f, -20.0f, 20.0f, 0.5f, 0 },   // 2.2.0-dev.519 (776): DroneCam 1.1.1-dev.7
+    { "DC_NearMissTime", "Near miss: push to peak, s", 0.3f, 0.08f, 1.5f, 0.02f, 0 },   // 2.2.0-dev.519 (777): DroneCam 1.1.1-dev.7; 2.2.0-dev.521: the spring's time to its peak
+    { "DC_NearMissFlash", "Near miss: edge flash", 0.0f, 0.0f, 1.0f, 0.05f, 0 },   // 2.2.0-dev.519 (778): DroneCam 1.1.1-dev.7
+    { "DC_NearMissOncoming", "Near miss: oncoming, x", 1.5f, 0.0f, 3.0f, 0.1f, 0 },   // 2.2.0-dev.519 (779): DroneCam 1.1.1-dev.7
+    { "DC_IdleBlockGame", "Idle: keep game's scene away", 1.0f, 0.0f, 1.0f, 1.0f, 0 },   // 2.2.0-dev.519 (780): DroneCam 1.1.1-dev.7
+    { "DC_IdleHideHud", "Idle: hide game's screen", 1.0f, 0.0f, 1.0f, 1.0f, 0 },   // 2.2.0-dev.519 (781): DroneCam 1.1.1-dev.7
+    { "DC_NearMissShift", "Near miss: dodge, m", 0.4f, 0.0f, 3.0f, 0.05f, 0 },   // 2.2.0-dev.520 (782): DroneCam 1.1.1-dev.8
+    { "DC_NearMissRoll", "Near miss: lean, deg", 3.0f, -15.0f, 15.0f, 0.5f, 0 },   // 2.2.0-dev.520 (783): DroneCam 1.1.1-dev.8
+    { "DC_NearMissIn", "Near miss: swing out, s", 0.35f, 0.05f, 2.0f, 0.05f, 0 },   // 2.2.0-dev.522 (784): DroneCam 1.1.1-dev.10
+    { "DC_NearMissHold", "Near miss: held, s", 0.1f, 0.0f, 2.0f, 0.05f, 0 },   // 2.2.0-dev.522 (785)
+    { "DC_NearMissOut", "Near miss: swing back, s", 0.8f, 0.05f, 3.0f, 0.05f, 0 },   // 2.2.0-dev.522 (786)
+    { "DC_NearMissSoft", "Near miss: extra smoothing, s", 0.08f, 0.0f, 0.5f, 0.01f, 0 },   // 2.2.0-dev.522 (787)
+    { "LampTilesCS", "Lamp tiles: compute (FL 11)", 0.0f, 0.0f, 1.0f, 1.0f, 0 },   // 2.2.0-dev.526 (788): CS_Tiles for PS_TileZ + PS_Tiles
+    { "MotionBlur", "Motion blur: new method", 1.0f, 0.0f, 1.0f, 1.0f, 0 },   // 2.2.0-dev.529 (789): mblur.inc
+    { "MotionBlurShutter", "Motion blur: shutter angle, deg", 270.0f, 0.0f, 720.0f, 15.0f, 0 },   // 2.2.0-dev.529 (790)
+    { "MotionBlurMax", "Motion blur: longest streak, %", 10.0f, 1.0f, 25.0f, 0.5f, 0 },   // 2.2.0-dev.529 (791): of the screen height
+    { "MotionBlurTaps", "Motion blur: samples", 16.0f, 8.0f, 32.0f, 4.0f, 0 },   // 2.2.0-dev.529 (792)
+    { "MotionBlurWheels", "Motion blur: wheels spin", 1.0f, 0.0f, 1.0f, 1.0f, 0 },   // 2.2.0-dev.529 (793)
+    { "MotionBlurCars", "Motion blur: traffic's own motion", 1.0f, 0.0f, 1.0f, 1.0f, 0 },   // 2.2.0-dev.529 (794)
+    { "MotionBlurSoftZ", "Motion blur: soft depth, %", 5.0f, 1.0f, 20.0f, 1.0f, 0 },   // 2.2.0-dev.529 (795)
+    { "MotionBlurWheelK", "Motion blur: wheel spin, x", 1.0f, 0.0f, 6.0f, 0.25f, 0 },   // 2.2.0-dev.529 (796): the discs' radial blur x
+    { "MotionBlurDebug", "Motion blur: debug view", 0.0f, 0.0f, 6.0f, 1.0f, 0 },   // 2.2.0-dev.531 (797): each pixel's streak as colour
+    { "MotionBlurAverage", "Motion blur: still frames averaged", 64.0f, 1.0f, 255.0f, 1.0f, 0 },   // 2.2.0-dev.539 (798): a still photo's frames averaged (no grain)
 };
 static bool PhotoStill();   // 2.2.0-dev.5 (photo.inc): the photo mode with time stopped
 enum { P_BOUNCE = 21,P_BOUNCE_R = 22, P_FAST = 23, P_BOUNCE_ALL = 24, P_BOUNCE_HIST = 25, P_LAMP = 26, P_LAMP_THR = 27,
@@ -888,7 +952,7 @@ enum { P_BOUNCE = 21,P_BOUNCE_R = 22, P_FAST = 23, P_BOUNCE_ALL = 24, P_BOUNCE_H
        P_NOISE = 168,     // 1.43: 168 smoothing, 169 dots cut, 170 history, 171 jitter, 172 bumps, 173 spec AA, 174 wet light gloss; 175 wet sharpness; 1.46: 176 history clip
        P_PUDDLE_BIG = 177, P_SSR_EARLY = 180, P_SSR_SHARP = 265, P_SKY_VIEWS = 267, P_EYE_ADAPT = 268,
        P_HALF_CB = 292, P_SSR_CB = 293, P_SKY_HALF = 294, P_SUN_LEAN = 295, P_AIR_MERGE = 296,
-       P_SS_MASK_HALF = 297, P_REL_SKY2 = 298, P_SSR_EARLY_OUT = 299, P_SSR_ONE = 300, P_SKY_HUE = 301, P_PUD_TEX = 302, P_PUD_SLOPE = 303, P_PUD_LOW = 304, P_SSR_GRAZE = 305, P_PUD_RIM = 306, P_SEASON = 307, P_AUT_LEAVES = 308, P_AUT_AWAY = 313, P_AUT_FALL = 314, P_AUT_KICK = 315, P_AUT_WHIRL = 316, P_AUT_UNDER = 317, P_AUT_DEBUG = 318, P_AUT_RANGE = 319, P_WIN_SNOW = 320, P_AUT_DETAIL = 324, P_DC0 = 325, P_DC_N = 67, P_LANG = 392, P_DC2 = 393, P_DC2_N = 18, P_DC3 = 427, P_DC3_N = 2, P_DC4 = 439, P_DC4_N = 5, P_PHOTO_ON = 442 };   // 1.47: 177 big matte puddles, 178 their size, 179 their gloss; 180 the reflections' source before the effects; 1.48: 181 their water; 1.49: 182..184 the small ones' size, gloss, water
+       P_SS_MASK_HALF = 297, P_REL_SKY2 = 298, P_SSR_EARLY_OUT = 299, P_SSR_ONE = 300, P_SKY_HUE = 301, P_PUD_TEX = 302, P_PUD_SLOPE = 303, P_PUD_LOW = 304, P_SSR_GRAZE = 305, P_PUD_RIM = 306, P_SEASON = 307, P_AUT_LEAVES = 308, P_AUT_AWAY = 313, P_AUT_FALL = 314, P_AUT_KICK = 315, P_AUT_WHIRL = 316, P_AUT_UNDER = 317, P_AUT_DEBUG = 318, P_AUT_RANGE = 319, P_WIN_SNOW = 320, P_AUT_DETAIL = 324, P_DC0 = 325, P_DC_N = 67, P_LANG = 392, P_DC2 = 393, P_DC2_N = 18, P_DC3 = 427, P_DC3_N = 2, P_DC4 = 439, P_DC4_N = 5, P_PHOTO_ON = 442, P_DC5 = 735, P_DC5_N = 53 };   // 1.47: 177 big matte puddles, 178 their size, 179 their gloss; 180 the reflections' source before the effects; 1.48: 181 their water; 1.49: 182..184 the small ones' size, gloss, water
 static void LookApplyPreset(int k);
 static const int kParams = sizeof(g_p) / sizeof(g_p[0]);
 static bool g_teOn;   // dev.58z7: the traffic editor (Ctrl+T, trafficviz.inc)
@@ -1302,6 +1366,7 @@ static void ExamineShader(const void* code, SIZE_T size, ID3D11PixelShader* ps)
 // Short description of every pixel shader (first bound textures / constants), for the frame trace.
 struct PsName { ID3D11PixelShader* ps; char name[96]; };
 static ID3D11PixelShader* volatile g_postPS[16];
+static float g_timeMul = 1.0f;   // 2.2.0-dev.537: the game's time against real (DroneCam's camera: 0 stopped, its slow motion; else 1; photo.inc PhotoRead)
 static ID3D11PixelShader* volatile g_tonePS[8];   // the game's shaders that read the 1x1 HDRToneMapping texture (exposure)
 static ID3D11Texture2D *g_expoTex, *g_expoStage;   // our copy of it (t56: the debug views divide by its w), a readback
 static ID3D11ShaderResourceView* g_expoSrv;
@@ -1448,6 +1513,7 @@ static void NlReflect(ID3D11ShaderReflection* r, ID3D11PixelShader* ps)
         return;
     }
 }
+static void MbNote(const void* code, SIZE_T size, ID3D11PixelShader* ps, const char* name);   // 2.2.0-dev.529 (mblur.inc)
 static void NameShader(const void* code, SIZE_T size, ID3D11PixelShader* ps)
 {
     LONG n = g_psNameCount;
@@ -1529,6 +1595,7 @@ static void NameShader(const void* code, SIZE_T size, ID3D11PixelShader* ps)
     if (strstr(buf, "MotionBlurPixe") || strstr(buf, "HDRToneMapping")) {
         for (int k = 0; k < 16; ++k) if (!g_postPS[k]) { g_postPS[k] = ps; Log("post-processing shader %p: %s", ps, buf); break; }
     }
+    MbNote(code, size, ps, buf);   // 2.2.0-dev.529: the game's motion blur (mblur.inc)
     NoteFinalPS(ps, buf);
     InterlockedIncrement(&g_psNameCount);
 }
@@ -1922,6 +1989,8 @@ static ID3D11PixelShader *g_psSunMask, *g_psSunTemporal, *g_psSunUp;   // our su
 static const int kLampsUp = 256;          // lamps sent a frame (shader buffer t33)
 static ID3D11Buffer* g_lampBuf;
 static ID3D11ShaderResourceView* g_lampSrv;
+static ID3D11UnorderedAccessView* g_tileUav[7];   // 2.2.0-dev.526: g_tileRT[0..5], g_tileZ (FL 11)
+static bool Fl11();
 static HalfRT g_tileRT[6];                // which lamps light which screen tile (256 bits: t31, t32; 1.96j: cut by the tile's depth: t81, t82; 1.96k: their glow: t83, t84)
 static UINT g_tileW, g_tileH, g_tileFor[2];
 static void TileCBind(ID3D11DeviceContext* ctx)   // 1.96j: the depth-cut tiles at t81, t82 (LampShade); 1.96k: the glow's at t83, t84
@@ -1982,6 +2051,7 @@ static void TileStats(ID3D11DeviceContext* ctx)
     g_tileStCone = g_p[594].v > 0.5f;
 }
 static ID3D11PixelShader* g_psTiles;
+static ID3D11ComputeShader* g_csTiles;   // 2.2.0-dev.526 (LampTilesCS 788, FL 11 only)
 static ID3D11PixelShader* g_psTileZ;       // 1.98f: the tiles' depth range in 8 x 8 blocks first
 static HalfRT g_tileZ;                     // its target (the tiles' size x 4: nearest, furthest, sky)
 static UINT g_halfW, g_halfH;
@@ -2006,11 +2076,12 @@ static void FreeRT(HalfRT& r)
     memset(&r, 0, sizeof(r));
 }
 
+static UINT g_mkBind;   // 2.2.0-dev.526: extra bind flags for MakeRT (EnsureTiles: UAV at FL 11)
 static bool MakeRT(HalfRT& r, UINT w, UINT h, DXGI_FORMAT f, bool mips)
 {
     D3D11_TEXTURE2D_DESC d = {};
     d.Width = w; d.Height = h; d.MipLevels = mips ? 0 : 1; d.ArraySize = 1; d.Format = f;
-    d.SampleDesc.Count = 1; d.Usage = D3D11_USAGE_DEFAULT; d.BindFlags = D3D11_BIND_RENDER_TARGET | D3D11_BIND_SHADER_RESOURCE;
+    d.SampleDesc.Count = 1; d.Usage = D3D11_USAGE_DEFAULT; d.BindFlags = D3D11_BIND_RENDER_TARGET | D3D11_BIND_SHADER_RESOURCE | g_mkBind;
     d.MiscFlags = mips ? D3D11_RESOURCE_MISC_GENERATE_MIPS : 0;
     if (SUCCEEDED(NlTex2D(__FILE__, __LINE__, &d, 0, &r.t)) && SUCCEEDED(g_dev->CreateRenderTargetView(r.t, 0, &r.rtv)) &&
         SUCCEEDED(g_dev->CreateShaderResourceView(r.t, 0, &r.srv))) {
@@ -2274,10 +2345,20 @@ static bool EnsureTiles(UINT rtW, UINT rtH)
     if (failed) return false;
     for (int k = 0; k < 6; ++k) FreeRT(g_tileRT[k]);
     FreeRT(g_tileZ);
+    for (int k = 0; k < 7; ++k) if (g_tileUav[k]) { g_tileUav[k]->Release(); g_tileUav[k] = 0; }
     UINT tw = (rtW + 31) / 32, th = (rtH + 31) / 32;
-    for (int k = 0; k < 6; ++k)
-        if (!MakeRT(g_tileRT[k], tw, th, DXGI_FORMAT_R32G32B32A32_UINT, false)) { Log("lamp tiles failed"); failed = true; return false; }
-    if (!MakeRT(g_tileZ, tw * 4, th * 4, DXGI_FORMAT_R32G32B32A32_FLOAT, false)) { Log("lamp tiles failed"); failed = true; return false; }
+    bool uav = Fl11();   // (2.2.0-dev.526: written by CS_Tiles too)
+    g_mkBind = uav ? D3D11_BIND_UNORDERED_ACCESS : 0;
+    bool made = true;
+    for (int k = 0; k < 6 && made; ++k) made = MakeRT(g_tileRT[k], tw, th, DXGI_FORMAT_R32G32B32A32_UINT, false);
+    made = made && MakeRT(g_tileZ, tw * 4, th * 4, DXGI_FORMAT_R32G32B32A32_FLOAT, false);
+    g_mkBind = 0;
+    if (!made) { Log("lamp tiles failed"); failed = true; return false; }
+    if (uav) {
+        bool ok = true;
+        for (int k = 0; k < 7 && ok; ++k) ok = SUCCEEDED(g_dev->CreateUnorderedAccessView(k < 6 ? (ID3D11Resource*)g_tileRT[k].t : (ID3D11Resource*)g_tileZ.t, 0, &g_tileUav[k]));
+        if (!ok) { Log("lamp tiles: no UAVs (the compute tiles off)"); for (int k = 0; k < 7; ++k) if (g_tileUav[k]) { g_tileUav[k]->Release(); g_tileUav[k] = 0; } }
+    }
     g_tileW = tw; g_tileH = th; g_tileFor[0] = rtW; g_tileFor[1] = rtH;
     Log("lamp tiles %ux%u", tw, th);
     return true;
@@ -2326,6 +2407,9 @@ static bool EnsureSsrRT(UINT w, UINT h)
 // 2.1.0: the checkerboard's narrow targets (half as wide): the rays' 3; formats as theirs
 static ID3D11PixelShader* g_psCbFill;
 static ID3D11PixelShader* g_psSeason;   // 2.1.0: the season (season.inc)
+static volatile LONG g_mbGameN;   // 2.2.0-dev.529: the game's MB shaders seen (mblur.inc)
+static unsigned g_mbArmed;        // (frame + 1: ours drew, the alpha due back after the game's draw)
+static ID3D11PixelShader *g_psMbVel, *g_psMbTile, *g_psMbNbr, *g_psMbWheelA, *g_psMbWheelB, *g_psMbGather, *g_psMbAlpha;   // 2.2.0-dev.529: our motion blur (mblur.inc)
 static ID3D11PixelShader* g_psWetAlb;   // 2.2.0-dev.501: the wet floors' albedo by material (gamewet.inc WetAlbPass)
 static ID3D11VertexShader* g_vsLeaf;    // dev.20: the leaves in the air (season.inc)
 static ID3D11PixelShader* g_psLeaf;
@@ -4516,6 +4600,37 @@ static float g_occFar4[kOccMax / 16 + 64];
 static unsigned char g_occSky4[kOccMax / 16 + 64];
 static int g_occW4, g_occH4;
 static unsigned g_occAt;   // (the frame read: 0 none)
+// 2.2.0-dev.526: the lamp tiles by compute (CS_Tiles, LampTilesCS 788, FL 11): the constants and the depth as the pixel
+// shaders have them bound at this point (b5 LightCB, b6 LampCB, t17), this frame's camera record (t28) and the lamps
+// (t33); the 6 tile textures and the 8 x 8 blocks' texture as UAVs u0 .. u6; everything unbound again after
+static void TilesCS(ID3D11DeviceContext* ctx, ID3D11ShaderResourceView* cam, ID3D11ShaderResourceView* lamps)
+{
+    ID3D11Buffer* cbs[2] = {};
+    ctx->PSGetConstantBuffers(5, 2, cbs);
+    ID3D11ShaderResourceView* dep = 0;
+    ctx->PSGetShaderResources(17, 1, &dep);
+    ctx->CSSetShader(g_csTiles, 0, 0);
+    ctx->CSSetConstantBuffers(5, 2, cbs);
+    ctx->CSSetShaderResources(17, 1, &dep);
+    ctx->CSSetShaderResources(28, 1, &cam);
+    ctx->CSSetShaderResources(33, 1, &lamps);
+    ctx->CSSetUnorderedAccessViews(0, 7, g_tileUav, 0);
+    ctx->Dispatch(g_tileW, g_tileH, 1);
+    ID3D11UnorderedAccessView* nu[7] = {};
+    ctx->CSSetUnorderedAccessViews(0, 7, nu, 0);
+    ID3D11ShaderResourceView* ns = 0;
+    ctx->CSSetShaderResources(17, 1, &ns);
+    ctx->CSSetShaderResources(28, 1, &ns);
+    ctx->CSSetShaderResources(33, 1, &ns);
+    ID3D11Buffer* nb[2] = {};
+    ctx->CSSetConstantBuffers(5, 2, nb);
+    ctx->CSSetShader(0, 0, 0);
+    if (cbs[0]) cbs[0]->Release();
+    if (cbs[1]) cbs[1]->Release();
+    if (dep) dep->Release();
+    static bool said;
+    if (!said) { said = true; Log("lamp tiles: by compute (CS_Tiles, %ux%u groups)", g_tileW, g_tileH); }
+}
 static void TzCopy(ID3D11DeviceContext* ctx)
 {
     if (g_p[505].v < 0.5f || !g_tileZ.t) return;
@@ -5516,7 +5631,9 @@ static ID3D11ShaderResourceView* CarMapSrv();   // (carrain.inc) 1.80: the car's
 static const char* CloudCommonSrc();
 #include "shlist.inc"   // (2.2.0-dev.260: the list in its own file: NewLookCC.exe uses it too)
 // 1.59: the 28 (1.81: 29; 1.83: 33; 1.84: 35) compiled on several threads (each its own entry; d3dcompiler_47 is thread-safe), through the cache
-static D3D_FEATURE_LEVEL g_fl;   // 2.2.0-dev.86: the device's (10.1 and up: the pixel shaders as ps_4_1, LS_CMP: the lamp maps' filtered tests)
+static D3D_FEATURE_LEVEL g_fl;
+static bool Fl11() { return g_fl >= D3D_FEATURE_LEVEL_11_0; }   // (2.2.0-dev.526: compute shaders)
+// 2.2.0-dev.86: the device's (10.1 and up: the pixel shaders as ps_4_1, LS_CMP: the lamp maps' filtered tests)
 struct ShJob { const char* src; long n; ID3DBlob* code[kShN]; ID3DBlob* err[kShN]; HRESULT hr[kShN]; volatile LONG next; volatile LONG done; };   // (dev.101: + done, for the status line)
 // 2.2.0-dev.100: a PS_Sun compiled takes ~250 MB for ~50 s; 8 at once with the game loading its world left ~160 MB of
 // the 32-bit address space: a crash (dev.98, dev.99). One more starts only with 700 MB free (one always may)
@@ -5543,6 +5660,7 @@ static DWORD WINAPI ShWorker(LPVOID p)
         }
         while (orderMade != 2) Sleep(1);
         LONG k = order[kq];
+        if (kShList[k].target[0] == 'c' && !Fl11()) { j->hr[k] = S_OK; j->code[k] = 0; InterlockedIncrement(&j->done); continue; }   // (2.2.0-dev.526: compute only at FL 11)
         bool heavy = !strcmp(kShList[k].entry, "PS_Sun");
         if (heavy) {
             for (int w = 0; w < 2400; ++w) {   // (at most 10 minutes' waiting)
@@ -5552,7 +5670,7 @@ static DWORD WINAPI ShWorker(LPVOID p)
             }
             InterlockedIncrement(&g_shHeavy);
         }
-        D3D_SHADER_MACRO mac[4] = {};
+        D3D_SHADER_MACRO mac[5] = {};   // (2.2.0-dev.525: 4 + the end; depth + blend + lean + LS_CMP left no end from 10.1 up: a crash at FL 11)
         int nm = 0;
         if (kShList[k].depth) { mac[nm].Name = "WRITE_DEPTH"; mac[nm++].Definition = "1"; }
         if (kShList[k].blend) { mac[nm].Name = "BLEND_OUT"; mac[nm++].Definition = "1"; }
@@ -5776,6 +5894,14 @@ static bool CompileShaders(ID3D11Device* dev)
     bool ok = true;
     for (int k = 0; k < kShN && ok; ++k) {
         HRESULT hr = j.hr[k];
+        if (kShList[k].target[0] == 'c') {   // (2.2.0-dev.526: a compute shader: FL 11 only, never fatal)
+            if (FAILED(hr) || !j.code[k]) {
+                if (Fl11()) Log("compute shader %s not made: %s", kShList[k].entry, j.err[k] ? (const char*)j.err[k]->GetBufferPointer() : "compile failed");
+            } else if (FAILED(dev->CreateComputeShader(j.code[k]->GetBufferPointer(), j.code[k]->GetBufferSize(), 0, (ID3D11ComputeShader**)&made[k]))) {
+                Log("create compute shader %s failed", kShList[k].entry); made[k] = 0;
+            }
+            continue;
+        }
         if (FAILED(hr) || !j.code[k]) {
             _snprintf(g_compileError, sizeof(g_compileError) - 1, "%s", j.err[k] ? (const char*)j.err[k]->GetBufferPointer() : "compile failed");
             Log("shader compile error (%s%s%s): %s", kShList[k].entry, kShList[k].depth ? " depth" : "", kShList[k].blend ? " blend" : "", g_compileError);
@@ -5834,7 +5960,9 @@ static bool CompileShaders(ID3D11Device* dev)
                                    (ID3D11DeviceChild**)&g_vsBolt, (ID3D11DeviceChild**)&g_psBolt,
                                    (ID3D11DeviceChild**)&g_vsMshScatter, (ID3D11DeviceChild**)&g_psMshScatter, (ID3D11DeviceChild**)&g_vsMshFull,
                                    (ID3D11DeviceChild**)&g_psMshKeep, (ID3D11DeviceChild**)&g_vsMshMesh, (ID3D11DeviceChild**)&g_psMshMesh,
-                                   (ID3D11DeviceChild**)&g_psMshKeepF, (ID3D11DeviceChild**)&g_psMshSmooth, (ID3D11DeviceChild**)&g_psHueTone, (ID3D11DeviceChild**)&g_psRays, (ID3D11DeviceChild**)&g_psEditorOv, (ID3D11DeviceChild**)&g_psSeen, (ID3D11DeviceChild**)&g_psWetAlb };   // (2.2.0-dev.429)   // (2.2.0-dev.418)   // (2.2.0-dev.397)   // (2.2.0-dev.391)   // (2.2.0-dev.377)   // (2.2.0-dev.376)   // (2.2.0-dev.347)
+                                   (ID3D11DeviceChild**)&g_psMshKeepF, (ID3D11DeviceChild**)&g_psMshSmooth, (ID3D11DeviceChild**)&g_psHueTone, (ID3D11DeviceChild**)&g_psRays, (ID3D11DeviceChild**)&g_psEditorOv, (ID3D11DeviceChild**)&g_psSeen, (ID3D11DeviceChild**)&g_psWetAlb, (ID3D11DeviceChild**)&g_csTiles,
+                                   (ID3D11DeviceChild**)&g_psMbVel, (ID3D11DeviceChild**)&g_psMbTile, (ID3D11DeviceChild**)&g_psMbNbr, (ID3D11DeviceChild**)&g_psMbWheelA,
+                                   (ID3D11DeviceChild**)&g_psMbWheelB, (ID3D11DeviceChild**)&g_psMbGather, (ID3D11DeviceChild**)&g_psMbAlpha };   // (2.2.0-dev.529: mblur.inc)   // (2.2.0-dev.526)   // (2.2.0-dev.429)   // (2.2.0-dev.418)   // (2.2.0-dev.397)   // (2.2.0-dev.391)   // (2.2.0-dev.377)   // (2.2.0-dev.376)   // (2.2.0-dev.347)
     for (int k = 0; k < kShN; ++k) { if (*dst[k]) (*dst[k])->Release(); *dst[k] = made[k]; }
     g_compileError[0] = 0;
     Log("NewLook.hlsl compiled");
@@ -6222,17 +6350,17 @@ static void Capture(ID3D11DeviceContext* ctx, SunInfo* s, const DrawCall& dc, Li
 
 // (snap runs inside air: the mod's total counts air only)
 enum { PR_GAMESUN, PR_COPY, PR_HALF, PR_BLUR, PR_LAMPS, PR_SUN, PR_SNAP, PR_SSR, PR_AIR, PR_LOOK, PR_OVERLAY, PR_SSMASK, PR_SHPASS, PR_PAD, PR_EARLY, PR_PROBE,
-       PR_CLOUDS, PR_CSHADOW, PR_SKYDRAW, PR_GRASS, PR_TILES, PR_AO, PR_APPLY, PR_AIRPS, PR_WETGLOSS, PR_GRASSMAP, PR_SEASON, PR_LEAVES, PR_RAINFX, PR_LENS, PR_LPASS, PR_LFAR, PR_LGLOW, PR_LFULL, PR_SPANO, PR_SRAY, PR_SBLUR, PR_SSHARP, PR_GCOPY, PR_GBLADE, PR_GOUT, PR_LPA, PR_LPB, PR_EDITOR, PR_COUNT };   // (2.2.0-dev.273: the light pass's A and B apart)   // (2.2.0-dev.129: the grass in parts)   // (1.96f: the sky's: the clouds' march and resolve, their shadow map, the sky draw)
+       PR_CLOUDS, PR_CSHADOW, PR_SKYDRAW, PR_GRASS, PR_TILES, PR_AO, PR_APPLY, PR_AIRPS, PR_WETGLOSS, PR_GRASSMAP, PR_SEASON, PR_LEAVES, PR_RAINFX, PR_LENS, PR_LPASS, PR_LFAR, PR_LGLOW, PR_LFULL, PR_SPANO, PR_SRAY, PR_SBLUR, PR_SSHARP, PR_GCOPY, PR_GBLADE, PR_GOUT, PR_LPA, PR_LPB, PR_EDITOR, PR_MBLUR, PR_COUNT };   // (2.2.0-dev.529: + the motion blur)   // (2.2.0-dev.273: the light pass's A and B apart)   // (2.2.0-dev.129: the grass in parts)   // (1.96f: the sky's: the clouds' march and resolve, their shadow map, the sky draw)
 // (1.98b: parts timed apart: in half-res the camera record with the lamps' fix and tiles, its own pass with the AO blur;
 // in air the reflections onto the frame, the air itself; and the wet gloss, untimed before)
 static const char* kProfNames[PR_COUNT] = { "game sun", "copy", "half-res", "blur", "lamps", "sun", "snap", "reflections", "air (with snap, refl.)", "look", "overlay", "sun shadow mask", "shadow pass (game + ours)", "bench padding", "reflections' copy", "sky probe",
                                             "clouds", "cloud shadows", "sky", "grass", "tiles (in half)", "half pass (in half)", "refl. apply (in air)",
                                             "air itself (in air)", "wet gloss", "grass map (in grass)", "season", "leaves (in air)", "rain, trails, smoke (in air)", "lens drops (in air)", "lamp light pass (in lamps)", "far lamps (in lamps)", "lamp glow pass (in lamps)", "lamps at full size (in sun)", "refl: sky panorama (in rays)", "refl: rays (in rays)", "refl: smoothing (in rays)", "refl: sharp detail (in apply)", "grass copies (in grass)", "grass blades (in grass)", "grass depth + clearing (in grass)",
-                                            "lamps A: light, all lamps (in light pass)", "lamps B: 4 strongest shadows (in light pass)", "lamp editor marks (in air)" };
+                                            "lamps A: light, all lamps (in light pass)", "lamps B: 4 strongest shadows (in light pass)", "lamp editor marks (in air)", "motion blur" };
 // 1.98b: the mod's own passes, each once (snap, the reflections and the parts of air are in air; the sun shadow mask, the
 // tiles and the half pass in half-res). (The quick bench counted the mask twice.)
 static const int kModPass[] = { PR_COPY, PR_HALF, PR_BLUR, PR_LAMPS, PR_SUN, PR_AIR, PR_LOOK, PR_EARLY, PR_PROBE, PR_CLOUDS, PR_CSHADOW, PR_SKYDRAW,
-                                PR_GRASS, PR_WETGLOSS, PR_SEASON };
+                                PR_GRASS, PR_WETGLOSS, PR_SEASON, PR_MBLUR };
 static double ModPassMs(const double* g) { double s = 0; for (int k : kModPass) s += g[k]; return s; }
 static bool g_skyDrawTimed;   // 1.96f: the sky draw's end mark due (AfterDraw)
 // 1.98h: the frame map: marks at the game's views (their sky draws), its sun-shadow pass, its lighting, its final
@@ -7195,7 +7323,15 @@ static void SunPassLocked(ID3D11DeviceContext* ctx, SunInfo* s, const DrawCall& 
         cb.P27[3] = g_p[200].v;   // 1.73: rain drops on the player's car
         RainFrame(ctx);   // 1.84: the player's car found this frame before its constants are written (t77, P29.y)
         cb.P28[0] = g_crValid ? 1.0f : 0.0f; cb.P28[1] = g_crBlown[0]; cb.P28[2] = g_crBlown[1]; cb.P28[3] = g_crBlown[2];   // 1.74
-        { LARGE_INTEGER tq; QueryPerformanceCounter(&tq); cb.P29[0] = g_qpf.QuadPart ? (float)fmod((double)tq.QuadPart / g_qpf.QuadPart, 3600.0) : 0.0f; }
+        {   // (2.2.0-dev.537: the shader clock by the game's time (g_timeMul): rain, ripples and drops stop with it)
+            static LONGLONG last; static double clk;
+            LARGE_INTEGER tq; QueryPerformanceCounter(&tq);
+            double d = last && g_qpf.QuadPart ? (double)(tq.QuadPart - last) / g_qpf.QuadPart : 0.0;
+            last = tq.QuadPart;
+            if (d > 0.0 && d < 1.0) clk += d * g_timeMul;
+            if (clk > 3600.0) clk -= 3600.0;
+            cb.P29[0] = (float)clk;
+        }
         cb.P29[1] = g_playerGpuFrame == g_frame + 1 ? 1.0f : 0.0f;   // 1.78: t77 holds the player's car's matrix of this frame
         cb.P29[2] = CarMapSrv() ? 1.0f : 0.0f;                         // 1.80: t78 its shape (view 37 checks it)
         {   // 1.83: rain falling (rainfall.inc; the weather's rain), the wind, the camera's velocity
@@ -7313,8 +7449,16 @@ static void SunPassLocked(ID3D11DeviceContext* ctx, SunInfo* s, const DrawCall& 
                     ID3D11ShaderResourceView* nt[4] = {};
                     ctx->PSSetShaderResources(81, 4, nt);
                     ctx->PSSetShaderResources(90, 1, nt);
+                    // 2.2.0-dev.526 (LampTilesCS, FL 11): both steps in one compute pass (CS_Tiles), the same targets
+                    bool tcs = g_csTiles && g_tileUav[6] && g_p[788].v > 0.5f;
+                    if (tcs) {
+                        ID3D11RenderTargetView* nr = 0;
+                        OmSet(ctx, 1, &nr, 0);
+                        TilesCS(ctx, g_camRec[cur].srv, g_lampUseSrv ? g_lampUseSrv : g_lampSrv);
+                        if (cb.P23[3] > 0.5f) TzCopy(ctx);
+                    }
                     // 1.98f: the depth cut's ranges in 8 x 8 blocks first (PS_TileZ), then each tile reads 4 x 4 of them
-                    if (cb.P23[3] > 0.5f && g_psTileZ) {
+                    if (!tcs && cb.P23[3] > 0.5f && g_psTileZ) {
                         OmSet(ctx, 1, &g_tileZ.rtv, 0);
                         D3D11_VIEWPORT zv = { 0, 0, (float)(g_tileW * 4), (float)(g_tileH * 4), 0, 1 };
                         ctx->RSSetViewports(1, &zv);
@@ -7324,6 +7468,7 @@ static void SunPassLocked(ID3D11DeviceContext* ctx, SunInfo* s, const DrawCall& 
                     }
                     ID3D11RenderTargetView* tr[6] = { g_tileRT[0].rtv, g_tileRT[1].rtv, g_tileRT[2].rtv, g_tileRT[3].rtv,
                                                       g_tileRT[4].rtv, g_tileRT[5].rtv };   // (1.96j: + the depth-cut set, 1.96k: + the glow's)
+                    if (!tcs) {
                     OmSet(ctx, 6, tr, 0);
                     D3D11_VIEWPORT tv = { 0, 0, (float)g_tileW, (float)g_tileH, 0, 1 };
                     ctx->RSSetViewports(1, &tv);
@@ -7333,6 +7478,7 @@ static void SunPassLocked(ID3D11DeviceContext* ctx, SunInfo* s, const DrawCall& 
                     oPSSetShader(ctx, g_psTiles, 0, 0);
                     Replay(ctx, dc);
                     ctx->PSSetShaderResources(90, 1, nt);
+                    }
                     g_tileFrame = g_frame + 1;
                     if (g_viewR == 49) TileStats(ctx);   // (2.2.0-dev.275)
                 }
@@ -8883,8 +9029,11 @@ static void EarlyCopyCheck(ID3D11DeviceContext* ctx, const DrawCall& d)
     }
 }
 
+static void MbBefore(ID3D11DeviceContext* ctx);   // 2.2.0-dev.529 (mblur.inc)
+static void MbAfter(ID3D11DeviceContext* ctx);
 static bool BeforeDraw(ID3D11DeviceContext* ctx, const DrawCall& d)
 {
+    // (2.2.0-dev.533: MbBefore no longer called: the photo mode's only, mblur.inc MbPhoto)   // 2.2.0-dev.529 (dev.531: + the alpha put back at the first draw after the MB passes): our motion blur into the scene right before the game's MB pass (mblur.inc)
     HKT(0, if (g_earlyArm == g_frame + 1 && g_earlyFrame != g_frame + 1 && Immediate(ctx)) EarlyCopyCheck(ctx, d));
     HKT(1, if (g_terrN && g_grassGbFrame == g_frame + 1 && Immediate(ctx)) GrassEarly(ctx));   // 1.98c: the blades at the G-buffer's end (grass.inc)
     HKT(2, if (g_grassDrawnFrame == g_frame + 1 && Immediate(ctx)) GrassDbgAfter(ctx));   // 1.98c: the grass's debug: draws after the blades
@@ -8948,6 +9097,7 @@ static void OffNoteSwaps();   // (2.2.0-dev.138: below)
 static void PhotoIdleFinal();   // (dev.333: photo.inc)
 static void AfterDraw(ID3D11DeviceContext* ctx, const DrawCall& d, bool timed)
 {
+    // (2.2.0-dev.533: MbAfter no longer called)   // 2.2.0-dev.529: the scene's alpha back after it (mblur.inc)
     if (g_skyDrawTimed && Immediate(ctx)) { g_skyDrawTimed = false; ProfMark(ctx, PR_SKYDRAW, 1); }   // (1.96f: the sky draw)
     HKT(18, if (Immediate(ctx)) { SeasonLeafAfterDraw(ctx, d); FoliageAfterDraw(ctx, d); });   // (2.2.0-dev.212: + foliage.inc)   // 2.1.0: a leaves' draw into the autumn's mask (season.inc; with the wind's GS still on)
     HKT(19, WindAfterDraw(ctx));   // 1.87: our GS off after a leaves' draw (wind.inc)
@@ -9272,6 +9422,7 @@ static DWORD g_nextStats;
 #include "lampgraph.inc"   // 2.2.0-dev.428: the lamp count graph (LampGraph 712)
 #include "lampplace.inc"   // 2.2.0-dev.409: lamps by sample (Ctrl+M)
 #include "photo.inc"    // 2.2.0: the photo mode (DroneCam's free camera)
+#include "mblur.inc"    // 2.2.0-dev.529: our motion blur in the game's MB pass's place
 
 // dev.35: the menu's height as UpdateText draws it (two columns side by side)
 static int MenuTextHeight()
@@ -11038,7 +11189,19 @@ static HRESULT WINAPI HkCreateDeviceSC(IDXGIAdapter* a, D3D_DRIVER_TYPE t, HMODU
 {
     DXGI_SWAP_CHAIN_DESC wsd;   // (2.2.0-dev.412: window mode: the game's swap chain windowed)
     if (sd && sc && WinMode() && !sd->Windowed) { wsd = *sd; wsd.Windowed = TRUE; sd = &wsd; Log("window mode: the game's swap chain made windowed"); }
-    HRESULT hr = oCreateDeviceSC(a, t, m, fl, fls, n, sdk, sd, sc, dev, got, ctx);
+    // 2.2.0-dev.524: ini [NewLook] FeatureLevel = 0 (as the game asks: 10.0) / 100 / 101 / 110 / 111: the game's device
+    // asked for from that level down to 10.0 (a test; not in the menu). Only the call that makes the swap chain (the
+    // game's device; NFS13Fix's probes untouched); failing, the game's own list again.
+    static const D3D_FEATURE_LEVEL kFlDown[] = { D3D_FEATURE_LEVEL_11_1, D3D_FEATURE_LEVEL_11_0, D3D_FEATURE_LEVEL_10_1, D3D_FEATURE_LEVEL_10_0 };
+    int flIni = sd && sc && g_iniPath[0] ? GetPrivateProfileIntA("NewLook", "FeatureLevel", 0, g_iniPath) : 0;
+    int fl0 = flIni == 111 ? 0 : flIni == 110 ? 1 : flIni == 101 ? 2 : flIni == 100 ? 3 : -1;
+    HRESULT hr = E_FAIL;
+    if (fl0 >= 0) {
+        hr = oCreateDeviceSC(a, t, m, fl, kFlDown + fl0, 4 - fl0, sdk, sd, sc, dev, got, ctx);
+        Log("FeatureLevel=%d (ini): the game's device asked for %x down to a000: %08lx%s", flIni, (unsigned)kFlDown[fl0], hr,
+            FAILED(hr) ? " (failed: the game's own list)" : "");
+    }
+    if (fl0 < 0 || FAILED(hr)) hr = oCreateDeviceSC(a, t, m, fl, fls, n, sdk, sd, sc, dev, got, ctx);
     if (SUCCEEDED(hr) && sd && sc) WinTake(sd);
     Log("game called D3D11CreateDeviceAndSwapChain: %08lx", hr);
     {   // 2.2.0-dev.159: what tells the game's probes from its device (NFS13Fix asks for a device in all of them)

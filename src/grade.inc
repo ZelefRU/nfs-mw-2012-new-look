@@ -314,12 +314,23 @@ static void NitroFx(float& blue, float& desat, float& con, float& vig, float& fl
     con = k < 0 ? 0 : k > 1 ? 1 : k; vig = v < 0 ? 0 : v > 1 ? 1 : v; flash = fl < 0 ? 0 : fl > 1 ? 1 : fl;
 }
 
+// 2.2.0-dev.519: DroneCam 1.1.1-dev.7: a near miss's flash at the frame's edges (0..1)
+static float DcEdgeFlash()
+{
+    typedef float(__stdcall* Fn)();
+    static Fn fn; static bool tried;
+    if (!tried) { tried = true; HMODULE m = GetModuleHandleA("version.dll"); if (m) fn = (Fn)GetProcAddress(m, "DroneCam_GetEdgeFlash"); }
+    float v = 0;
+    __try { if (fn) v = fn(); } __except (EXCEPTION_EXECUTE_HANDLER) { fn = 0; }
+    return v == v && v > 0 ? (v > 1 ? 1.0f : v) : 0.0f;
+}
 // right after the game's final post pass drew
 static void GradePass(ID3D11DeviceContext* ctx)
 {
     float fxB = 0, fxD = 0, fxC = 0, fxV = 0, fxF = 0;
     NitroFx(fxB, fxD, fxC, fxV, fxF);
-    bool look = g_p[P_LOOK].v > 0.5f, fx = fxB > 0 || fxD > 0 || fxC > 0 || fxV > 0 || fxF > 0;   // (dev.27: with the look off, the nitro look alone)
+    float fxE = DcEdgeFlash();
+    bool look = g_p[P_LOOK].v > 0.5f, fx = fxB > 0 || fxD > 0 || fxC > 0 || fxV > 0 || fxF > 0 || fxE > 0;   // (dev.27: with the look off, the nitro look alone)
     bool thermal = g_p[471].v > 0.5f;   // 2.2.0-dev.76: Thermal: its palette here, the look or not
     // 2.2.0-dev.235: why it did not run (the user: no stars; "look 0.00" all session), logged every 10 s
     static unsigned whyN[8]; static DWORD whySaid;
@@ -375,6 +386,7 @@ static void GradePass(ID3D11DeviceContext* ctx)
         }
         gc[30] = g_p[701].v * g_nightF;
         gc[40] = g_p[733].v * g_flatF * (1 - g_nightF);   // 2.2.0-dev.506: OvercastDepth (Gr10.x)
+        gc[41] = fxE;   // 2.2.0-dev.519: a near miss's edge flash (Gr10.y)
         gc[31] = g_p[732].v;   // 2.2.0-dev.504: CarSeparation (Gr7.w; t120 bound for the grade draw)
         if (!look) {   // the look off: everything neutral but the nitro look
             static const float kNeutral[24] = { 0, 1, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0 };

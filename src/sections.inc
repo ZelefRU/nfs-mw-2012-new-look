@@ -22,7 +22,7 @@ static const char* kSubHeads[] = {
     "nitro: kinds, curve", "shakes", "idle camera", "tail-light trails", "tyre smoke", "nitro plate", "traffic paths",
     "photo mode (the ' key: DroneCam's free camera)", "camera", "depth of field", "motion blur", "screen", "lightning", "sound", "the kinds (edit them; saved in NewLook_weather.txt)",
     // 2.2.0-dev.464: the regrouped menu
-    "far mountains", "clouds", "the night sky", "the game's clouds", "haze", "the sun and shafts", "screen reflections", "the game's reflections", "water", "wet ground", "puddles: where", "spray from the wheels", "grass", "glow", "where they shine", "the game's lamps and effects", "on the car: drops", "on the car: running drops", "on the car: rivulets", "on the car: glints", "on the car: drying, glass", "wind", "spring", "autumn", "winter", "star filter", "lens smear", "headlight ray bursts", "special modes", "finish", "paint", "reflections on the car", "light and shade on the car", "tyres" };
+    "far mountains", "clouds", "the night sky", "the game's clouds", "haze", "the sun and shafts", "screen reflections", "the game's reflections", "water", "wet ground", "puddles: where", "spray from the wheels", "grass", "glow", "where they shine", "the game's lamps and effects", "on the car: drops", "on the car: running drops", "on the car: rivulets", "on the car: glints", "on the car: drying, glass", "wind", "spring", "autumn", "winter", "star filter", "lens smear", "headlight ray bursts", "special modes", "finish", "paint", "reflections on the car", "light and shade on the car", "tyres", "crash replay (Crash: 2)", "billboard jump", "race finish scene", "near miss", "motion blur" };
 enum { H_CLOCK = -1, H_SUN = -2, H_NIGHT = -3, H_DEBUG = -4, H_LOOK = -5, H_QUAL = -6, H_BYHAND = -7, H_GROUND = -8, H_MAPS = -9,
        H_SOFT = -10, H_GAMEMAPS = -11, H_CONTACT = -12, H_TEST = -13, H_AMB = -14, H_AO = -15, H_SKYOCC = -16, H_BOUNCE = -17,
        H_BYTIME = -18, H_RSKY = -19, H_NOISE = -20, H_PSMALL = -21, H_PBIG = -22, H_MODEL = -23, H_RELIEF = -24, H_PARALLAX = -25,
@@ -30,7 +30,7 @@ enum { H_CLOCK = -1, H_SUN = -2, H_NIGHT = -3, H_DEBUG = -4, H_LOOK = -5, H_QUAL
        H_CAR = -34, H_LIGHT = -35, H_COLOUR = -36, H_DETAIL = -37, H_LENSFX = -38, H_AA = -39, H_SEASON = -40,
        H_DCDRONE = -41, H_DCPILOT = -42, H_DCDRIFT = -43, H_DCCRASH = -44, H_DCCOP = -45, H_DCNLOOK = -46, H_DCNZOOM = -47,
        H_DCNKIND = -48, H_DCSHAKE = -49, H_DCIDLE = -50, H_DCTRAIL = -51, H_SMOKE = -52, H_PLATE = -53, H_TRPATH = -54, H_PHOTO = -55, H_PHCAM = -56, H_PHDOF = -57, H_PHBLUR = -58, H_PHSCR = -59, H_LIGHTNING = -60, H_SOUND = -61, H_WXKINDS = -62,
-       H_FAR = -63, H_CLOUDS = -64, H_NIGHTSKY = -65, H_GAMECLOUDS = -66, H_HAZE = -67, H_SUNSHAFTS = -68, H_SSRGEN = -69, H_GAMEREFL = -70, H_RIVER = -71, H_WETGROUND = -72, H_PWHERE = -73, H_SPRAY = -74, H_GRASS = -75, H_GLOW = -76, H_WHERE = -77, H_GAMELAMPS = -78, H_CARDROPS = -79, H_CARRUN = -80, H_RIVULETS = -81, H_GLINTS = -82, H_CARDRY = -83, H_WIND = -84, H_SPRING = -85, H_AUTUMN = -86, H_WINTER = -87, H_STAR = -88, H_SMEAR = -89, H_BURST = -90, H_SPECIAL = -91, H_FINISH = -92, H_PAINT = -93, H_CARREFL = -94, H_CARLIGHT = -95, H_TYRES = -96 };
+       H_FAR = -63, H_CLOUDS = -64, H_NIGHTSKY = -65, H_GAMECLOUDS = -66, H_HAZE = -67, H_SUNSHAFTS = -68, H_SSRGEN = -69, H_GAMEREFL = -70, H_RIVER = -71, H_WETGROUND = -72, H_PWHERE = -73, H_SPRAY = -74, H_GRASS = -75, H_GLOW = -76, H_WHERE = -77, H_GAMELAMPS = -78, H_CARDROPS = -79, H_CARRUN = -80, H_RIVULETS = -81, H_GLINTS = -82, H_CARDRY = -83, H_WIND = -84, H_SPRING = -85, H_AUTUMN = -86, H_WINTER = -87, H_STAR = -88, H_SMEAR = -89, H_BURST = -90, H_SPECIAL = -91, H_FINISH = -92, H_PAINT = -93, H_CARREFL = -94, H_CARLIGHT = -95, H_TYRES = -96, H_DCREPLAY = -97, H_DCBB = -98, H_DCFIN = -99, H_DCNM = -100, H_MBLUR = -101 };
 
 struct SecDef {
     const char* name;            // in both views
@@ -71,7 +71,7 @@ static const SecDef kSec[kSecN] = {
       { H_MODEL, 121, 122, 123, 124, 548, 544, 545, 725, 726, 111, H_RELIEF, 125, 126, 127, 128, H_PARALLAX, 129, 130, 131, 132, 727, 728, H_GRASS, 261, 262, 263, 264, 291, 695, 696, 697, 698, 493 }, 34 },   // (1.99: 290 GrassDebug out: a test)
     { "STREET LAMPS (night)", "the city's lamps light the streets at night, with shadows; off: the game's own baked light",
       { 26, 68 }, { 0, 0 }, 2, { 26, 39, 44 }, 3,
-      { 26, 39, 44, H_LIGHT, 35, 28, 714, 457, 30, 546, 547, 469, 715, H_GLOW, 68, 453, 454, 455, 498, 499, 501, 502, 503, H_SHADOWS, 36, 468, 458, 470, 467, 465, 463, 464, 461, 466, 37, 711, 40, 514, 515, 41, 42, 259, H_WHERE, 34, 33, 456, 500, 713, 592, H_GAMELAMPS, 448, 449, 459, 451, 452, 553, 552, 551, 450, 444, 445, H_LGROUPS, 156, 157, 160, 158, 159, 161, 162, 163, 472, H_QUAL, 164, 473, 589, 258, 594, 595, 596, 490, 505, 510, 512, 511, 509, 506, 507, 508, 591, 494, H_DEBUG, 504, 712, 716, 717, 718, 624, 593, 446, 447 }, 100 },   // (2.2.0-dev.423: 710 to the top group, by Quality; dev.425: + 711; dev.428: the debug ones last, own sub-heading, + 712)
+      { 26, 39, 44, H_LIGHT, 35, 28, 714, 457, 30, 546, 547, 469, 715, H_GLOW, 68, 453, 454, 455, 498, 499, 501, 502, 503, H_SHADOWS, 36, 468, 458, 470, 467, 465, 463, 464, 461, 466, 37, 711, 40, 514, 515, 41, 42, 259, H_WHERE, 34, 33, 456, 500, 713, 592, H_GAMELAMPS, 448, 449, 459, 451, 452, 553, 552, 551, 450, 444, 445, H_LGROUPS, 156, 157, 160, 158, 159, 161, 162, 163, 472, H_QUAL, 164, 473, 589, 258, 594, 788, 595, 596, 490, 505, 510, 512, 511, 509, 506, 507, 508, 591, 494, H_DEBUG, 504, 712, 716, 717, 718, 624, 593, 446, 447 }, 101 },   // (2.2.0-dev.423: 710 to the top group, by Quality; dev.425: + 711; dev.428: the debug ones last, own sub-heading, + 712)
     { "CAR LIGHTS", "headlight beams in the air, soft headlight shadows, the traffic's lights on the road; off: the game's",
       { 71, 73, 75, 72 }, { 0, 0, 0, 1 }, 4, { 71, 75 }, 2,
       { H_PLAYER, 72, 73, 71, 74, H_TRAFFIC, 75, 76, 77, 78, 79, 80, 81, 82, 83, 84, H_AIMED, 85, 86, 87, 88, 89, 90 }, 23 },
@@ -86,7 +86,7 @@ static const SecDef kSec[kSecN] = {
       { 61, H_LIGHT, 46, 272, 268, 273, 274, 426, 549, 275, 276, 277, 47, 106, 699, 700, 48, 49, H_COLOUR, 50, 51, 107, 108, 52, 53, 702, 733, 701, 58, H_DETAIL, 54, 732, 55, 56, H_LENSFX, 57, 59, 60, H_STAR, 562, 563, 564, 565, 566, 584, 568, 569, 567, H_SMEAR, 570, 571, 572, 573, 574, 575, 576, H_BURST, 578, 579, 580, 581, 582, 583, H_QUAL, 577, H_AA, 195, 196, H_SPECIAL, 471, H_DEBUG, 585 }, 72 },   // (2.2.0-dev.391: + 699-702)
     { "CARS (paint, tyres)", "the player's car: the paint finish (chameleon, chrome, matte...), clear coat and flakes, the sky and city in the paint, tyres; off: the game's paint",   // 2.2.0-dev.464
       { 605, 285, 586 }, { 0, 0, 0 }, 3, { 285, 605, 109 }, 3,
-      { H_FINISH, 285, 286, 287, 288, 289, H_PAINT, 605, 197, 198, 199, 610, 609, 606, 608, H_CARREFL, 109, 284, 604, 607, 485, 558, H_CARLIGHT, 556, 557, 560, 561, 554, 480, 271, H_TYRES, 586, 587, 588, 590 }, 35 },
+      { H_FINISH, 285, 286, 287, 288, 289, H_PAINT, 605, 197, 198, 199, 610, 609, 606, 608, H_CARREFL, 109, 284, 604, 607, 485, 558, H_CARLIGHT, 556, 557, 560, 561, 554, 480, 271, H_TYRES, 586, 587, 588, 590, H_SMOKE, 411, 412, 413, 415, 414 }, 41 },   // (2.2.0-dev.537: + the tyre smoke, out of every section since dev.464)
 };
 static bool g_qbForceRain, g_qbHold;   // (bench.inc: the quick bench's rain (weather.inc), the sun path's guard held (sunshadow.inc))
 static float g_secKeep[kSecN][6];   // the player's values of a section's kill list while it is off
@@ -114,12 +114,12 @@ static bool DcOk()
     }
     return g_dcGetP != 0;
 }
-static int DcIdx(int p) { return (p >= P_DC0 && p < P_DC0 + P_DC_N) || (p >= P_DC2 && p < P_DC2 + P_DC2_N) || (p >= P_DC3 && p < P_DC3 + P_DC3_N) || (p >= P_DC4 && p < P_DC4 + P_DC4_N) ? p - P_DC0 : -1; }   // (dev.36: two ranges; 2.2.0: three)   // (dev.36: two ranges)
+static int DcIdx(int p) { return (p >= P_DC0 && p < P_DC0 + P_DC_N) || (p >= P_DC2 && p < P_DC2 + P_DC2_N) || (p >= P_DC3 && p < P_DC3 + P_DC3_N) || (p >= P_DC4 && p < P_DC4 + P_DC4_N) || (p >= P_DC5 && p < P_DC5 + P_DC5_N) ? p - P_DC0 : -1; }   // (2.2.0-dev.516: + the crash replay)   // (dev.36: two ranges; 2.2.0: three)   // (dev.36: two ranges)
 static void DcPull()
 {
     if (!DcOk()) return;
-    static const short kR[4][2] = { { P_DC0, P_DC_N }, { P_DC2, P_DC2_N }, { P_DC3, P_DC3_N }, { P_DC4, P_DC4_N } };
-    for (int r = 0; r < 4; ++r) for (int q = 0; q < kR[r][1]; ++q) {
+    static const short kR[5][2] = { { P_DC0, P_DC_N }, { P_DC2, P_DC2_N }, { P_DC3, P_DC3_N }, { P_DC4, P_DC4_N }, { P_DC5, P_DC5_N } };
+    for (int r = 0; r < 5; ++r) for (int q = 0; q < kR[r][1]; ++q) {
         Param& P = g_p[kR[r][0] + q];
         float v;
         if (g_dcGetP(P.key + 3, &v)) P.v = v < P.mn ? P.mn : v > P.mx ? P.mx : v;

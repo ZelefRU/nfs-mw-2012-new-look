@@ -307,7 +307,7 @@ static void WeatherTick()
         }
         g_wxWasOn = on;
     }
-    LensTick(dt);   // 1.84: rain on the lens (rainfall.inc)
+    LensTick(dt * g_timeMul);   // (2.2.0-dev.537: by the game's time)   // 1.84: rain on the lens (rainfall.inc)
     bool winter = SnowWinter();   // 2.2.0-dev.375: the fall is snow: no lightning, no rain sound, no puddles filling
     LightningTick(dt, on && g_wxWasOn, winter ? 0.0f : g_wxRain, g_wxK[3]);   // 2.2.0-dev.346 (lightning.inc)
     RainSoundTick(dt, on && g_wxWasOn && !winter ? g_wxRain : 0.0f, g_wxK[3], on && g_wxWasOn ? g_wxWet : 0.0f);      // 2.2.0-dev.353 (rainsound.inc)

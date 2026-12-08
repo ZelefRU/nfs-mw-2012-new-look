@@ -14,7 +14,11 @@ struct DcPhoto { unsigned long tick; int active, frozen, follow; float fov, fovG
 static ID3D11Buffer* g_cbPhoto;
 static DcPhoto g_ph;                 // a copy of DroneCam's this frame
 static bool g_phOn;                  // the photo mode now
+// (g_timeMul: newlook.cpp)   // 2.2.0-dev.537: the game's time against real time (DroneCam's camera: 0 stopped, its slow motion; 1 else): our smoke, spray, lens drops and shader clock
+static bool g_cpHud;                 // 2.2.0-dev.516: DroneCam's crash replay (CrashMode 2) on: the game's crash frame and "CRASH" text left out
 static unsigned g_phFinal;           // frame + 1 when the game's last post pass drew (what comes after: the HUD)
+static bool MbPhoto(ID3D11DeviceContext* ctx, ID3D11RenderTargetView* rtv, ID3D11Resource* res, UINT mip, UINT W, UINT H);   // 2.2.0-dev.533 (mblur.inc)
+static unsigned g_mbDone;            // 2.2.0-dev.529: frame + 1 of our motion blur (mblur.inc: the photo mode's too, in HDR)
 static unsigned g_phDone;            // frame + 1 of our passes
 static float g_phFocusNow;           // the focus used (m)
 static bool g_phPanelHide;           // V
@@ -53,8 +57,27 @@ static void PhotoRead()
         for (int j = 0; j < 3; ++j) { g_dcCarP[j] = g_ph.carPos[j]; g_dcCarV[j] = g_ph.frozen || !(g_ph.carVel[j] == g_ph.carVel[j]) ? 0.0f : g_ph.carVel[j]; }
         g_dcCarAt = GetTickCount() | 1;
     }
+    {   // (2.2.0-dev.516: DroneCam 1.1.1-dev.3, its own setting CrashPhotoHideHud)
+        typedef int (__stdcall* CpFn)();
+        static CpFn cp; static bool cpTried;
+        if (!cpTried) { cpTried = true; HMODULE m = GetModuleHandleA("version.dll"); if (m) cp = (CpFn)GetProcAddress(m, "DroneCam_GetCrashPhoto"); }
+        bool c = false;
+        if (cp) { __try { c = cp() != 0; } __except (EXCEPTION_EXECUTE_HANDLER) { cp = 0; } }
+        if (c != g_cpHud) Log("crash replay: the game's crash frame %s", c ? "left out" : "back");
+        g_cpHud = c;
+    }
     if (on != g_phOn) { Log("photo mode %s", on ? "on" : "off"); if (on) g_phPanelHide = false; }
     g_phOn = on;
+    {   // (2.2.0-dev.537: the game's time while DroneCam's camera holds it, its photo setting on or not)
+        float m = 1.0f;
+        if (get && g_ph.active && GetTickCount() - lastChange < 300) {
+            m = g_ph.frozen ? 0.0f : g_ph.timeScale;
+            if (!(m == m) || m < 0.0f) m = 0.0f;
+            if (m < 0.001f) m = 0.0f;   // (DroneCam's "stopped" may run the game at 1e-4)
+            if (m > 1.0f) m = 1.0f;
+        }
+        g_timeMul = m;
+    }
 }
 
 // the vertical FOV (deg) from our camera record (the CPU's copy); 0: not known
@@ -86,7 +109,7 @@ static float PhotoAutoFocus()
 // is not, and leaving it out froze the screen: the old picture kept, the menu leaving trails)
 static bool PhotoHudSkip(ID3D11DeviceContext* ctx)
 {
-    if (!(g_phOn && g_userOn && g_p[P_PHOTO + 6].v > 0.5f && g_phFinal == g_frame + 1 && Immediate(ctx))) return false;
+    if (!(((g_phOn && g_p[P_PHOTO + 6].v > 0.5f) || g_cpHud) && g_userOn && g_phFinal == g_frame + 1 && Immediate(ctx))) return false;
     ID3D11BlendState* bs = 0; FLOAT bf[4]; UINT bm;
     ctx->OMGetBlendState(&bs, bf, &bm);
     if (!bs) return false;
@@ -187,7 +210,7 @@ static void PhotoDraw(ID3D11DeviceContext* ctx, ID3D11RenderTargetView* rtv, ID3
     for (int i = 0; i < 8; ++i) if (sRtv[i]) sRtv[i]->Release();
 }
 
-static void PhotoIdleFinal() { if (g_phOn) g_phFinal = g_frame + 1; }   // dev.333: every section off (g_enabled 0): the HUD still left out
+static void PhotoIdleFinal() { if (g_phOn || g_cpHud) g_phFinal = g_frame + 1; }   // dev.333: every section off (g_enabled 0): the HUD still left out
 static bool PhotoStill() { return g_phOn && g_ph.active && g_ph.timeScale <= 0.0f; }
 
 // right after the game's last post pass drew (before our grading)
@@ -208,7 +231,7 @@ static void PhotoPass(ID3D11DeviceContext* ctx)
     }
     if (!g_cbPhoto) {
         D3D11_BUFFER_DESC bd = {};
-        bd.ByteWidth = 96; bd.Usage = D3D11_USAGE_DYNAMIC; bd.BindFlags = D3D11_BIND_CONSTANT_BUFFER; bd.CPUAccessFlags = D3D11_CPU_ACCESS_WRITE;
+        bd.ByteWidth = 800; bd.Usage = D3D11_USAGE_DYNAMIC; bd.BindFlags = D3D11_BIND_CONSTANT_BUFFER; bd.CPUAccessFlags = D3D11_CPU_ACCESS_WRITE;
         if (FAILED(NlBuf(__FILE__, __LINE__, &bd, 0, &g_cbPhoto))) return;
     }
     ID3D11RenderTargetView* rtv = 0;
@@ -236,7 +259,8 @@ static void PhotoPass(ID3D11DeviceContext* ctx)
         if (SUCCEEDED(ctx->Map(g_cbPhoto, 0, D3D11_MAP_WRITE_DISCARD, 0, &m))) { memcpy(m.pData, c, sizeof(c)); ctx->Unmap(g_cbPhoto, 0); }
         ID3D11ShaderResourceView* pm = g_playerGpuFrame == g_frame + 1 ? g_playerGpuSrv : 0;
         float sp2 = c[0] * c[0] + c[1] * c[1] + c[2] * c[2];
-        if (blur && sp2 > 1e-6f) PhotoDraw(ctx, rtv, res, rd.Texture2D.MipSlice, g_psPhotoBlur, td.Width, td.Height, g_air.depth, g_camRec[cur].srv, pm);
+        bool mbDone = blur && sp2 > 1e-6f && g_p[789].v > 0.5f && MbPhoto(ctx, rtv, res, rd.Texture2D.MipSlice, td.Width, td.Height);   // (2.2.0-dev.533: ours, else the old one)
+        if (blur && sp2 > 1e-6f && !mbDone) PhotoDraw(ctx, rtv, res, rd.Texture2D.MipSlice, g_psPhotoBlur, td.Width, td.Height, g_air.depth, g_camRec[cur].srv, pm);
         if (dof) PhotoDraw(ctx, rtv, res, rd.Texture2D.MipSlice, g_psPhotoDof, td.Width, td.Height, g_air.depth, g_camRec[cur].srv, pm);
     }
     if (tex) tex->Release();

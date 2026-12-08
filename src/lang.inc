@@ -188,7 +188,7 @@ static const UiRow kUi[] = {
     { "autumn", "осень" },
     { "winter", "зима" },
     { "star filter", "звёздный фильтр" },
-    { "lens smear", "смаз линзы" },
+    { "lens smear", "смаз линзы" }, { "motion blur", "размытие в движении" },   // (2.2.0-dev.529)
     { "headlight ray bursts", "лучи от фар" },
     { "special modes", "особые режимы" },
     { "finish", "покрытие" },
@@ -196,6 +196,8 @@ static const UiRow kUi[] = {
     { "reflections on the car", "отражения на машине" },
     { "light and shade on the car", "свет и тени на машине" },
     { "tyres", "шины" },
+    { "crash replay (Crash: 2)", "повтор аварии (Авария: 2)" }, { "billboard jump", "прыжок через плакат" },   // 2.2.0-dev.517
+    { "race finish scene", "сцена финиша гонки" }, { "near miss", "почти задел" },   // 2.2.0-dev.519
     // 2.2.0-dev.462: the choices that had no Russian
     { "everything", "всё" }, { "the grass", "трава" }, { "day and night", "день и ночь" }, { "day only", "только день" }, { "night only", "только ночь" },
     { "25% of the screen", "25% экрана" }, { "50% of the screen", "50% экрана" }, { "80% of the screen", "80% экрана" }, { "100% (full)", "100% (полное)" },

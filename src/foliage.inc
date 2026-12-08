@@ -16,7 +16,7 @@ static int g_folTexN;
 static const char* kFolSrc = R"HLSL(
 struct O { float4 n : SV_Target0; float4 s : SV_Target1; float4 m : SV_Target2; };
 cbuffer FolCB : register(b0) { float4 F0; };
-O main(float4 pos : SV_Position) { O o; o.n = float4(0, 0, 0, F0.x); o.s = 0; o.m = float4(1, F0.y, 0, 0); return o; }   // (dev.498: + the leaf mask)
+O main(float4 pos : SV_Position) { O o; o.n = float4(0, 0, 0, F0.x); o.s = 0; o.m = float4(pos.z, F0.y, 0, 0); return o; }   // (dev.498: + the leaf mask; dev.528: x the leaf's depth)
 )HLSL";
 static ID3D11Buffer* g_folCb;
 
@@ -122,7 +122,7 @@ static int FolSlot(ID3D11RenderTargetView** rtv, int n, ID3D11ShaderResourceView
 // ---------------------------------------------------------------- 2.2.0-dev.499: leaves smoothed, sunlight through them
 // The user: the trees' leaves shimmer and grain at their edges (the game's alpha test, no MSAA in its G-buffer: no
 // alpha-to-coverage possible), no light through them. FoliageAfterDraw's replay also writes our leaf mask (G-buffer
-// size, R8G8: x a leaf, y FoliageTranslucency). Then:
+// size, R8G8: x a leaf, y FoliageTranslucency; 2.2.0-dev.528: R32G32F, x the leaf's depth). Then:
 // - FolTransPass (SunPass, right after our sun draw, its target): a lit leaf (our sun maps' visibility, g_ssUp) seen
 //   against the sun, or from its shade side, gets the sun through it, its colour deepened; added.
 // - FolTaaPass (before the photo / look passes, the final picture): on the mask (grown a pixel) each pixel is blended
@@ -184,11 +184,24 @@ bool Reproject(float3 world, float sgn, out float2 uv)
     float s = dot(c0, cross(c1, b)) / det;
     return s * sgn > 0 && all(uv > 0) && all(uv < 1);
 }
+// 2.2.0-dev.528 (the user's shot: tree crowns through a wall, grainy edges): the mask is written by the leaves' redraw
+// (depth equal), and a wall drawn later over the tree left it there. A leaf only where the mask's depth is this pixel's
+// surface (1 % + 3 cm, as the cars' masks)
+float LeafAt(float2 uv)
+{
+    float mz = tMask.SampleLevel(sP, uv, 0).x;
+    if (mz <= 0) return 0;
+    float ds, dm;
+    float3 rs = RelAt(uv, tDep.SampleLevel(sP, uv, 0), ds), rm = RelAt(uv, mz, dm);
+    if (abs(ds) < 1e-9 || abs(dm) < 1e-9) return 0;
+    float a = length(rs);
+    return abs(length(rm) - a) < a * 0.01 + 0.03 ? 1 : 0;
+}
 float4 PsTaa(float4 pos : SV_Position, float2 uv : TEXCOORD0) : SV_Target
 {
     float m = 0;
     [unroll] for (int y = -1; y <= 1; ++y) [unroll] for (int x = -1; x <= 1; ++x)
-        m = max(m, tMask.SampleLevel(sP, uv + float2(x, y) * Q3.xy, 0).x);
+        m = max(m, LeafAt(uv + float2(x, y) * Q3.xy));
     if (m < 0.5) discard;
     int2 p = int2(pos.xy);
     float4 c0 = tCur.Load(int3(p, 0));
@@ -214,7 +227,7 @@ float4 PsTaa(float4 pos : SV_Position, float2 uv : TEXCOORD0) : SV_Target
 float4 PsTrans(float4 pos : SV_Position, float2 uv : TEXCOORD0) : SV_Target
 {
     float2 mk = tMask.SampleLevel(sP, uv, 0);
-    if (mk.x < 0.5 || mk.y <= 0) discard;
+    if (mk.y <= 0 || LeafAt(uv) < 0.5) discard;   // (2.2.0-dev.528: by depth)
     float vis = tVis.SampleLevel(sP, uv, 0).x;
     if (vis <= 0.01) discard;
     float dd;
@@ -296,7 +309,7 @@ static ID3D11RenderTargetView* FolMaskTarget(ID3D11DeviceContext* ctx, ID3D11Ren
         static int fails;
         if (fails > 3) return 0;
         FreeRT(g_folMask);
-        if (!MakeRT(g_folMask, td.Width, td.Height, DXGI_FORMAT_R8G8_UNORM, false)) { ++fails; Log("foliage: no leaf mask (%ux%u)", td.Width, td.Height); return 0; }
+        if (!MakeRT(g_folMask, td.Width, td.Height, DXGI_FORMAT_R32G32_FLOAT, false)) { ++fails; Log("foliage: no leaf mask (%ux%u)", td.Width, td.Height); return 0; }
         g_folMaskW = td.Width; g_folMaskH = td.Height; g_folMaskFrame = 0;
         Log("foliage: the leaf mask %ux%u", td.Width, td.Height);
     }

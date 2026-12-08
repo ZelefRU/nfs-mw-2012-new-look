@@ -20,7 +20,8 @@ static D3DCompileFn g_compile;
 static char g_cache[MAX_PATH];
 static char* g_src;
 static size_t g_n;
-static bool g_fl41 = false;   // (the game asks for feature level 10.0: ps_4_0; NewLook.asi notes the real one in featurelevel.txt)
+static bool g_fl41 = false, g_fl11 = false;   // (2.2.0-dev.526: g_fl11: the compute shaders, cs_5_0)
+// (the game asks for feature level 10.0: ps_4_0; NewLook.asi notes the real one in featurelevel.txt)
 static volatile LONG g_next, g_made, g_had, g_failed;
 static FILE* g_log;
 // 2.2.0-dev.310: the progress for the game's status line (NewLook.asi reads it): a shared page "Local\\NewLookCCProgress",
@@ -55,6 +56,7 @@ static DWORD WINAPI Worker(LPVOID)
         LONG q = InterlockedIncrement(&g_next) - 1;
         if (q >= kShN) return 0;
         int k = g_order[q];
+        if (kShList[k].target[0] == 'c' && !g_fl11) continue;   // (2.2.0-dev.526: compute only at FL 11, as the game's ShWorker)
         D3D_SHADER_MACRO mac[5] = {};
         int nm = 0;
         if (kShList[k].depth) { mac[nm].Name = "WRITE_DEPTH"; mac[nm++].Definition = "1"; }
@@ -122,7 +124,7 @@ int main(int argc, char** argv)
     g_log = fopen(lp, "w");
     char fp[MAX_PATH];
     sprintf(fp, "%sfeaturelevel.txt", g_cache);
-    if (FILE* f = fopen(fp, "r")) { unsigned v = 0; if (fscanf(f, "%x", &v) == 1) g_fl41 = v >= 0xa100; fclose(f); }
+    if (FILE* f = fopen(fp, "r")) { unsigned v = 0; if (fscanf(f, "%x", &v) == 1) { g_fl41 = v >= 0xa100; g_fl11 = v >= 0xb000; } fclose(f); }
     HMODULE m = LoadLibraryA("d3dcompiler_47.dll");
     g_compile = m ? (D3DCompileFn)GetProcAddress(m, "D3DCompile") : 0;
     if (!g_compile) { Log("d3dcompiler_47.dll not found"); return 2; }
